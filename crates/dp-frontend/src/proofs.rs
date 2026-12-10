@@ -163,11 +163,11 @@ pub use dp_formats::proofjson::proof_file;
 mod tests {
     use super::*;
 
-    fn entry(label: &str) -> DpEntry {
+    pub(super) fn entry(label: &str) -> DpEntry {
         DpEntry { label: label.into(), replay: vec![], imports_hash: Hash([0; 32]), certificate: None, conflict: false, invalid: vec![] }
     }
 
-    fn goal(name: &str, steps: &[(&str, u32)], label: &str) -> GoalLabel {
+    pub(super) fn goal(name: &str, steps: &[(&str, u32)], label: &str) -> GoalLabel {
         GoalLabel {
             theory: "T".into(),
             name: name.into(),
@@ -177,7 +177,7 @@ mod tests {
         }
     }
 
-    const FILE: &str = r#"{ "profile": [], "proofs": { "T": {
+    pub(super) const FILE: &str = r#"{ "profile": [], "proofs": { "T": {
         "A": { "prover": "z3", "time": 0.5 },
         "B": null,
         "C": { "tactic": "split_vc", "children": [ { "prover": "z3", "time": 0.25 }, null ] },
@@ -338,5 +338,64 @@ mod winner_tests {
         assert_eq!(file["proofs"]["T"]["A"]["prover"], "z3");
         assert_eq!(file["proofs"]["T"]["A"]["time"], 0.5);
         assert_eq!(file["proofs"]["T"]["B"]["prover"], "z3@4.12.4");
+    }
+}
+
+#[cfg(test)]
+mod prior_label_tests {
+    use super::tests::{entry, goal, FILE};
+    use super::*;
+
+    // P-ID: P7.2.7
+    //
+    // Labels that a proof file already holds are no input of the final
+    // write: files that differ only in their `dp` members and their
+    // `dp-lock` are written to the same text, whatever those members say.
+    #[test]
+    fn labels_that_the_file_already_holds_change_nothing() {
+        let goals = [
+            goal("A", &[], "proved-standalone"),
+            goal("B", &[], "timeout"),
+            goal("C", &[("split_vc", 0)], "proved-standalone"),
+            goal("C", &[("split_vc", 1)], "unknown"),
+            // D: why3find says proved, the Session has no proof label.
+            goal("D", &[], "unchecked"),
+        ];
+        let (expected, report) = extend(FILE, Hash([7; 32]), &goals, &entry("unresolved")).unwrap();
+        // What an earlier Session, or anyone else, may have left: every
+        // label at every goal, text that is no entry, and another Lock_File.
+        let forged = entry("certified").to_member();
+        let members: Vec<String> = ["proved-standalone", "certified", "unknown", "unresolved"]
+            .iter()
+            .map(|label| entry(label).to_member())
+            .chain(["".to_string(), "not base64".to_string(), forged.to_uppercase()])
+            .collect();
+        for member in &members {
+            let mut file: Value = serde_json::from_str(FILE).unwrap();
+            file["dp-lock"] = Value::String("sha256:another".into());
+            let theory = file["proofs"]["T"].as_object_mut().unwrap();
+            for (_, node) in theory.iter_mut() {
+                // On the goal, and on each child of a tactic node.
+                if let Some(children) = node.get_mut("children").and_then(Value::as_array_mut) {
+                    for child in children.iter_mut().filter(|c| c.is_object()) {
+                        child["dp"] = Value::String(member.clone());
+                    }
+                }
+                if node.is_object() {
+                    node["dp"] = Value::String(member.clone());
+                } else {
+                    // A goal that why3find left unproved, with a label on it.
+                    *node = serde_json::json!({ "dp": member });
+                }
+            }
+            let text = serde_json::to_string(&file).unwrap();
+            let (out, again) = extend(&text, Hash([7; 32]), &goals, &entry("unresolved")).unwrap();
+            assert_eq!(out, expected, "a file with the member {member:?}");
+            assert_eq!(again, report);
+        }
+        // And the write is its own fixed point: a second final write of
+        // the same Session changes nothing.
+        let (twice, _) = extend(&expected, Hash([7; 32]), &goals, &entry("unresolved")).unwrap();
+        assert_eq!(twice, expected);
     }
 }

@@ -1,6 +1,7 @@
 // Feature: creusot-distributed-proving, Property 1: Proof labels come only from the two routes
 // Feature: creusot-distributed-proving, Property 3: The label of a Result is decided by its facts alone
-// P-ID: P7.1.1, P7.1.3, P7.1.5, P7.1.6, P5.3.1, P7.2.3, P7.2.4, P7.2.8, P7.12.2
+// Feature: creusot-distributed-proving, Property 30: proof.json and the Creusot_CLI report labels faithfully
+// P-ID: P7.1.1, P7.1.3, P7.1.5, P7.1.6, P5.3.1, P7.2.3, P7.2.4, P7.2.6, P7.2.7, P7.2.8, P7.12.2
 
 //! Tests of the Verdict_Recorder's decision functions (`verdict.rs`,
 //! `labels.rs`). Where the inputs are few, every combination is tried; the
@@ -200,6 +201,170 @@ proptest! {
         // A recorded Verdict wins; without one the label is no proof.
         prop_assert_eq!(final_label(Some(Label::Certified), &outcomes), Label::Certified);
         prop_assert_eq!(final_label(None, &outcomes), Label::NonProof(best));
+    }
+}
+
+// ---- Property 30, the label functions (P7.2.4, P7.2.6, P7.2.7) --------------
+
+fn answer() -> impl Strategy<Value = ProverAnswer> {
+    (0usize..8).prop_map(|i| ANSWERS[i])
+}
+
+/// What unmodified why3find makes of a prover answer, transcribed from the
+/// pinned why3find (89dd8721, `src/runner.ml`, the match on `pr.pr_answer`
+/// of a finished prover):
+///
+/// ```text
+/// | Valid -> Result.Valid
+/// | Timeout -> Result.Timeout
+/// | Invalid | Unknown _ | OutOfMemory | StepLimitExceeded -> Result.Unknown
+/// | Failure _ | HighFailure _ -> Result.Failed
+/// ```
+fn why3find_result(answer: ProverAnswer) -> frontend::Reply {
+    match answer {
+        ProverAnswer::Valid => frontend::Reply::Valid,
+        ProverAnswer::Timeout => frontend::Reply::Timeout,
+        ProverAnswer::Invalid
+        | ProverAnswer::Unknown
+        | ProverAnswer::OutOfMemory
+        | ProverAnswer::StepLimitExceeded => frontend::Reply::Unknown,
+        ProverAnswer::Failure | ProverAnswer::HighFailure => frontend::Reply::Failed,
+    }
+}
+
+// P-ID: P7.2.6
+#[test]
+fn every_other_answer_maps_as_why3find_maps_it() {
+    for a in ANSWERS {
+        for dependent in [false, true] {
+            match classify(a, dependent) {
+                // A reported proof has no classification: its label decides.
+                None => assert_eq!(a, ProverAnswer::Valid),
+                Some(outcome) => {
+                    // What why3find is told is what it would have made of
+                    // the answer itself.
+                    assert_eq!(frontend::reply_of(outcome), why3find_result(a), "{a:?}");
+                    if a != ProverAnswer::Invalid {
+                        // Failed, unknown or timeout, whatever else is
+                        // known of the run.
+                        assert!(matches!(outcome, Outcome::Failed | Outcome::Unknown | Outcome::Timeout), "{a:?}");
+                        assert_eq!(classify(a, !dependent), Some(outcome));
+                    }
+                }
+            }
+        }
+    }
+    // No outcome is told to why3find as a proof.
+    for o in OUTCOMES {
+        assert_ne!(frontend::reply_of(o), frontend::Reply::Valid, "{o:?}");
+    }
+    // Through `label`, with every condition of proved-standalone met or
+    // not: an answer that is no proof is labelled with its classification.
+    for a in ANSWERS.into_iter().filter(|a| *a != ProverAnswer::Valid) {
+        for bits in [0, (1 << 9) - 1, 0b1_0101_0101] {
+            let (fields, ctx) = case(a, bits);
+            let Label::NonProof(outcome) = label(fields, &ctx) else { panic!("{a:?} was labelled as a proof") };
+            assert_eq!(frontend::reply_of(outcome), why3find_result(a), "{a:?} {bits:b}");
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(dp_testkit::config::cases("prop_verdict_labels", 500))]
+
+    /// P7.2.4: `most_informative` is a function of the multiset of its
+    /// outcomes, and of the set: the order and the number of times an
+    /// outcome occurs do not matter.
+    #[test]
+    fn the_most_informative_outcome_does_not_depend_on_the_order(
+        outcomes in prop::collection::vec(outcome(), 0..12),
+        order in prop::collection::vec(any::<u64>(), 12),
+        again in prop::collection::vec(any::<prop::sample::Index>(), 0..6),
+    ) {
+        let best = most_informative(&outcomes);
+        // Any permutation: sorted by keys that have nothing to do with the outcomes.
+        let mut keyed: Vec<(u64, Outcome)> = order.iter().copied().zip(outcomes.iter().copied()).collect();
+        keyed.sort_by_key(|(key, _)| *key);
+        let permuted: Vec<Outcome> = keyed.into_iter().map(|(_, o)| o).collect();
+        prop_assert_eq!(most_informative(&permuted), best);
+        let mut reversed = outcomes.clone();
+        reversed.reverse();
+        prop_assert_eq!(most_informative(&reversed), best);
+        // Outcomes that occur again change nothing.
+        let mut more = outcomes.clone();
+        if !outcomes.is_empty() {
+            for index in &again {
+                more.insert(index.index(more.len() + 1), outcomes[index.index(outcomes.len())]);
+            }
+        }
+        prop_assert_eq!(most_informative(&more), best);
+        // The empty multiset, and the single outcome.
+        prop_assert_eq!(most_informative(&[]), Outcome::Unresolved);
+        if let Some(first) = outcomes.first() {
+            prop_assert_eq!(most_informative(&[*first]), *first);
+        }
+    }
+
+    /// The minimum of a union is the minimum of the minima: a further run
+    /// never makes the outcome of a Goal less informative.
+    #[test]
+    fn a_further_outcome_never_makes_the_result_less_informative(
+        a in prop::collection::vec(outcome(), 0..8), b in prop::collection::vec(outcome(), 0..8),
+    ) {
+        let both: Vec<Outcome> = a.iter().chain(&b).copied().collect();
+        let (best_a, best_b, best) = (most_informative(&a), most_informative(&b), most_informative(&both));
+        prop_assert_eq!(best.rank_u8(), best_a.rank_u8().min(best_b.rank_u8()));
+        prop_assert!(best.rank_u8() <= best_a.rank_u8());
+        prop_assert_eq!(best, most_informative(&[best_a, best_b]));
+    }
+
+    /// P7.2.6 with P7.2.4: the outcome of a Goal whose runs gave these
+    /// answers is the minimum of their classifications, and an answer that
+    /// is neither Valid nor Invalid contributes failed, unknown or timeout.
+    #[test]
+    fn the_outcome_of_a_goal_is_the_minimum_of_its_classified_answers(
+        answers in prop::collection::vec((answer(), any::<bool>()), 0..10),
+    ) {
+        let outcomes: Vec<Outcome> = answers.iter().filter_map(|(a, dependent)| classify(*a, *dependent)).collect();
+        let best = most_informative(&outcomes);
+        let expected = answers
+            .iter()
+            .filter(|(a, _)| *a != ProverAnswer::Valid)
+            .map(|(a, dependent)| match a {
+                ProverAnswer::Invalid if *dependent => 3,
+                ProverAnswer::Invalid => 0,
+                ProverAnswer::Timeout => 4,
+                ProverAnswer::Failure | ProverAnswer::HighFailure => 6,
+                _ => 5,
+            })
+            .min()
+            .unwrap_or(7);
+        prop_assert_eq!(best.rank_u8(), expected);
+    }
+
+    /// P7.2.7, for the functions: a label that was read from a file is no
+    /// input of a recorded label. `decode_label` is for the replay tool;
+    /// whatever it reads, the label of a Result and the label of a Goal at
+    /// the end of a Session are what they are without it.
+    #[test]
+    fn a_label_read_from_a_file_is_no_input_of_a_recorded_label(
+        name in prop_oneof![Just("proved-standalone".to_string()), Just("certified".to_string()), "[a-z-]{0,20}"],
+        e in evidence(),
+        outcomes in prop::collection::vec(outcome(), 0..6),
+        all in any::<bool>(),
+    ) {
+        let read = decode_label(name.as_bytes(), b"proved-standalone", b"certified");
+        // Only the two exact names read as proof labels.
+        prop_assert_eq!(read == Label::ProvedStandalone, name == "proved-standalone");
+        prop_assert_eq!(read == Label::Certified, name == "certified");
+        // The functions that give recorded labels take no label: their
+        // inputs are the Result, the context and the outcomes of the runs.
+        let fresh = label(e.fields, &context_of(&e, all));
+        prop_assert_eq!(fresh == Label::ProvedStandalone, meets_criterion_2(&e, all));
+        // Without a Verdict recorded in this Session, a Goal has no proof
+        // label at its end, whatever a file said of it.
+        let last = final_label(None, &outcomes);
+        prop_assert!(!matches!(last, Label::ProvedStandalone | Label::Certified));
     }
 }
 
