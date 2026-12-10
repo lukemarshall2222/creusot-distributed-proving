@@ -12,7 +12,7 @@
 use dp_core::{
     frontend::{Evidence, Input, Pass},
     labels::ProverAnswer,
-    verdict::{Hash, ResultFields},
+    verdict::{CheckFacts, Hash, RemoteFacts, ResultFields},
 };
 use proptest::prelude::*;
 
@@ -104,4 +104,124 @@ pub fn session() -> impl Strategy<Value = Vec<Input>> {
         all.append(&mut inputs);
         all
     })
+}
+
+/// The facts of a checker run: mostly an acceptance that certifies, with
+/// each fact failing some of the time.
+pub fn check_facts() -> impl Strategy<Value = CheckFacts> {
+    let mostly = || prop::bool::weighted(0.93);
+    (mostly(), mostly(), mostly(), mostly(), mostly(), mostly(), mostly()).prop_map(
+        |(produced, checker_pinned, signature_pinned, bound_to_local_print, accepted, complete, stored)| CheckFacts {
+            produced,
+            checker_pinned,
+            signature_pinned,
+            bound_to_local_print,
+            accepted,
+            complete,
+            stored,
+        },
+    )
+}
+
+/// The facts of a stored Result of a Worker, checked again in this Session.
+pub fn remote_facts() -> impl Strategy<Value = RemoteFacts> {
+    let mostly = || prop::bool::weighted(0.93);
+    (mostly(), mostly(), prop::bool::weighted(0.07), mostly(), mostly(), mostly()).prop_map(
+        |(signature_valid, registered, revoked, submitted, limits_consistent, imports_consistent)| RemoteFacts {
+            signature_valid,
+            registered,
+            revoked,
+            submitted,
+            limits_consistent,
+            imports_consistent,
+        },
+    )
+}
+
+/// One input of a Session with a Result_Cache and certification: those of
+/// `input`, and cache hits of local and of Workers' entries with every
+/// kind of evidence, the outcomes of checker runs, and signs of life of
+/// the Coordinator.
+pub fn full_input() -> impl Strategy<Value = Input> {
+    let rid = 0u64..4;
+    let now = 0u64..60;
+    prop_oneof![
+        12 => input(),
+        3 => (now.clone(), rid.clone(), evidence(), prop::option::weighted(0.4, remote_facts()))
+            .prop_map(|(now, rid, evidence, remote)| Input::CacheHit { now, rid, evidence, remote }),
+        4 => (now.clone(), rid, check_facts()).prop_map(|(now, rid, facts)| Input::Certificate { now, rid, facts }),
+        1 => now.clone().prop_map(|now| Input::ClusterHeard { now }),
+        // An authentic Result of the first seed, run with the limit that
+        // the reference Calibration gives: `input` alone seldom makes one
+        // that every check of the Front_End lets through.
+        3 => (now, 0u64..4, 1u64..3, evidence(), prop_oneof![Just(5u64), Just(10u64)]).prop_map(
+            |(now, rid, prover, evidence, local_micros)| Input::RemoteResult {
+                now, rid, seed: 0, prover, evidence, signature_valid: true, registered: true, revoked: false,
+                velocity: 1_000_000, local_micros, imports_consistent: true,
+            }
+        ),
+    ]
+}
+
+/// The life of one call, in order: the call, its print or a cache hit,
+/// some ends of its runs, and the outcome of a checker run. Inputs in any
+/// order seldom take a call this far.
+fn episode() -> impl Strategy<Value = Vec<Input>> {
+    let now = 0u64..60;
+    (
+        (now.clone(), 0u64..4, 0u64..3, 1u64..3, prop::bool::weighted(0.3), prop_oneof![Just(5u64), Just(10u64)]),
+        prop::bool::weighted(0.25),
+        (evidence(), prop::option::weighted(0.4, remote_facts())),
+        proptest::collection::vec((0u8..6, evidence(), 0u64..3, prop::bool::weighted(0.9)), 0..4),
+        prop::option::weighted(0.8, check_facts()),
+    )
+        .prop_map(|((now, rid, goal, prover, fast, micros), cached, (hit, hit_remote), ends, checked)| {
+            let pass = if fast { Pass::Fast } else { Pass::Later };
+            let mut out = vec![Input::ProverCall { now, rid, goal, prover, pass, micros }];
+            if cached {
+                out.push(Input::CacheHit { now, rid, evidence: hit, remote: hit_remote });
+            } else {
+                out.push(Input::PrintFacts { now, rid, task_count: 1 });
+            }
+            for (kind, evidence, seed, authentic) in ends {
+                out.push(match kind {
+                    0 | 1 => Input::LocalRun { now, rid, evidence },
+                    2 | 3 | 4 => Input::RemoteResult {
+                        now, rid, seed, prover, evidence,
+                        signature_valid: authentic, registered: true, revoked: false,
+                        // The limit that the reference Calibration gives.
+                        velocity: 1_000_000, local_micros: micros, imports_consistent: true,
+                    },
+                    _ => Input::JobNotRun { now, rid, seed },
+                });
+            }
+            out.extend(checked.map(|facts| Input::Certificate { now, rid, facts }));
+            out
+        })
+}
+
+/// A Session with a Result_Cache and certification: the lives of some
+/// calls one after the other, with `full_input`s in any order between
+/// their steps, started as `session` starts one.
+pub fn full_session() -> impl Strategy<Value = Vec<Input>> {
+    let part = prop_oneof![
+        3 => episode(),
+        2 => proptest::collection::vec(full_input(), 0..6),
+    ];
+    (any::<bool>(), proptest::collection::vec((part, proptest::collection::vec(full_input(), 0..3)), 0..12)).prop_map(
+        |(cluster, parts)| {
+            let mut all = vec![Input::SessionStart { now: 0, cluster }];
+            all.extend((0..3).map(|goal| Input::GoalAnnounced { now: 0, goal }));
+            for (part, noise) in parts {
+                // The noise goes between the steps of the part.
+                let mut noise = noise.into_iter();
+                for input in part {
+                    all.push(input);
+                    all.extend(noise.next());
+                }
+                all.extend(noise);
+            }
+            all
+        },
+    )
 }

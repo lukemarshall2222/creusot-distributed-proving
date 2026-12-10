@@ -8,7 +8,7 @@ Generated from `docs/traceability.toml` by `traceability-check --write`; do not 
 | R1.2 | Performance | deferred | 7 | 2 of 6 | `crates/dp-core/src/escalation.rs`, `crates/dp-core/tests/prop_escalation.rs`, `tests/integration/fast_pass/`, `eval/scripts/rq7_escalation/` |
 | R1.3 | Soundness-critical | in scope | 11 | 7 of 7 |  |
 | R1.4 | Robustness | deferred | 6 | 4 of 5 | `eval/scripts/rq6_instability/` |
-| R1.5 | Liveness | deferred | 15 | 3 of 9 | `verification/tla/traces/`, `verification/kani/coordinator.rs`, `tests/integration/cluster/cancel.rs`, `tests/integration/cluster/deadline.rs`, `crates/dp-core/tests/prop_cancel.rs`, `crates/dp-core/tests/prop_record.rs` |
+| R1.5 | Liveness | deferred | 15 | 4 of 9 | `verification/tla/traces/`, `verification/kani/coordinator.rs`, `tests/integration/cluster/cancel.rs`, `tests/integration/cluster/deadline.rs`, `crates/dp-core/tests/prop_cancel.rs` |
 | R1.6 | Robustness | deferred | 15 | 3 of 5 | `tests/sim/faults/`, `crates/dp-core/tests/prop_idempotent.rs` |
 | R1.7 | Functional | in scope | 10 | 6 of 6 |  |
 | R2.1 | Functional | deferred | 5 | 3 of 4 | `tests/integration/config/` |
