@@ -14,6 +14,8 @@ dp-shell = { workspace = true, features = ["cluster"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [dev-dependencies]
+dp-testkit = { path = "../dp-testkit" }
+proptest = "1"
 
 [lints]
 workspace = true

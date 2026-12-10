@@ -30,6 +30,8 @@ fn config(local_jobs: u64, seeds: u64) -> Config {
         silence_limit: 0,
         beat_period: u64::MAX,
         certify_all: false,
+        fallback_unresolved: false,
+        stop_on_invalid: false,
         unpatched: vec![UnpatchedSolver { prover: 1, version: 1, binary_hash: h(1) }],
         empty_imports_hash: h(0),
     }
@@ -631,4 +633,174 @@ fn the_local_member_of_a_race_can_win_it_or_lose_it() {
     assert!(out.effects.is_empty(), "{:?}", out.effects);
     let out = step(out.state, Input::LocalRun { now: 3, rid: 9, evidence: good() });
     assert_eq!(out.effects, vec![Effect::Answer { rid: 9, reply: Reply::Valid }]);
+}
+
+/// `racing`, with a changed configuration.
+fn racing_with(change: impl Fn(&mut Config)) -> State {
+    let mut cfg = config(1, 3);
+    change(&mut cfg);
+    let (state, _) = run(
+        FrontEnd::init(&cfg),
+        &[
+            Input::SessionStart { now: 0, cluster: true },
+            Input::GoalAnnounced { now: 0, goal: 5 },
+            Input::GoalAnnounced { now: 0, goal: 6 },
+            Input::ProverCall { now: 0, rid: 9, goal: 5, prover: 1, pass: Pass::Later, micros: 4 },
+            Input::PrintFacts { now: 0, rid: 9, task_count: 1 },
+        ],
+    );
+    state
+}
+
+fn invalid() -> Evidence {
+    let mut e = good();
+    e.fields.answer = ProverAnswer::Invalid;
+    e
+}
+
+fn timeout() -> Evidence {
+    let mut e = good();
+    e.fields.answer = ProverAnswer::Timeout;
+    e
+}
+
+// P-ID: P1.6.9
+//
+// R1.6 criterion 6: with the fallback `unresolved`, a call that the lost
+// Cluster was answering gets the most informative outcome of its race so
+// far, and nothing of it runs on this machine; and a later call that the
+// Cluster would have answered is unresolved at once.
+#[test]
+fn the_fallback_unresolved_answers_and_runs_nothing() {
+    let unresolved = |c: &mut Config| c.fallback_unresolved = true;
+    // Nothing came back yet: unresolved, which why3find hears as unknown.
+    for lost in [Input::ClusterLost { now: 1 }] {
+        let (state, effects) = run(racing_with(unresolved), &[lost]);
+        assert_eq!(effects, vec![Effect::Answer { rid: 9, reply: Reply::Unknown }]);
+        assert!(state.calls.is_empty() && !state.cluster && state.fell_back && state.verdicts.entries.is_empty());
+    }
+    // One Job timed out before: the most informative outcome is timeout.
+    let (state, effects) = run(racing_with(unresolved), &[result(1, timeout(), true), Input::ClusterLost { now: 2 }]);
+    assert_eq!(effects, vec![Effect::Answer { rid: 9, reply: Reply::Timeout }]);
+    // A silent Coordinator is a lost Cluster in the same way.
+    let silent = |c: &mut Config| {
+        c.fallback_unresolved = true;
+        c.silence_limit = 5;
+        c.beat_period = 2;
+    };
+    let (_, effects) = run(racing_with(silent), &[Input::Tick { now: 6 }]);
+    assert_eq!(effects, vec![Effect::LeaveCluster, Effect::Answer { rid: 9, reply: Reply::Unknown }]);
+    // After the switch: a call of a later pass is answered and not run;
+    // a call of the first pass, which is local anyway, runs.
+    let (state, effects) = run(
+        state,
+        &[
+            Input::ProverCall { now: 3, rid: 10, goal: 6, prover: 1, pass: Pass::Later, micros: 4 },
+            Input::PrintFacts { now: 3, rid: 10, task_count: 1 },
+            Input::ProverCall { now: 3, rid: 11, goal: 6, prover: 1, pass: Pass::Fast, micros: 4 },
+            Input::PrintFacts { now: 3, rid: 11, task_count: 1 },
+        ],
+    );
+    assert_eq!(
+        effects,
+        vec![
+            Effect::Print { rid: 10 },
+            Effect::Answer { rid: 10, reply: Reply::Unknown },
+            Effect::Print { rid: 11 },
+            Effect::StartLocal { rid: 11 },
+        ]
+    );
+    assert_eq!(state.calls.len(), 1);
+    // A cached proof still answers such a call: it is a Verdict.
+    let (state, effects) = run(
+        state,
+        &[
+            Input::ProverCall { now: 4, rid: 12, goal: 5, prover: 1, pass: Pass::Later, micros: 4 },
+            Input::CacheHit { now: 4, rid: 12, evidence: good(), remote: None },
+        ],
+    );
+    assert_eq!(effects, vec![Effect::Print { rid: 12 }, Effect::Answer { rid: 12, reply: Reply::Valid }]);
+    assert_eq!(state.verdicts.entries.len(), 1);
+    // The fallback `local`, the default, runs the call here instead.
+    let (_, effects) = run(racing_with(|_| {}), &[Input::ClusterLost { now: 1 }]);
+    assert_eq!(effects, vec![Effect::StartLocal { rid: 9 }]);
+    // A Session that never had a Cluster did not fall back: its calls run.
+    let mut cfg = config(1, 1);
+    cfg.fallback_unresolved = true;
+    let (state, effects) = run(
+        FrontEnd::init(&cfg),
+        &[
+            Input::SessionStart { now: 0, cluster: false },
+            Input::GoalAnnounced { now: 0, goal: 5 },
+            Input::ProverCall { now: 0, rid: 9, goal: 5, prover: 1, pass: Pass::Later, micros: 4 },
+            Input::PrintFacts { now: 0, rid: 9, task_count: 1 },
+        ],
+    );
+    assert_eq!(effects, vec![Effect::Print { rid: 9 }, Effect::StartLocal { rid: 9 }]);
+    assert!(!state.fell_back);
+}
+
+// P-ID: P2.2.13
+//
+// R2.2 criterion 16: with the invalid-answer policy `stop`, an accepted
+// Invalid answer of an Unpatched_Solver ends the race without a winner.
+#[test]
+fn the_policy_stop_ends_a_race_at_an_invalid_answer() {
+    let stop = |c: &mut Config| c.stop_on_invalid = true;
+    let (state, effects) = run(racing_with(stop), &[result(1, invalid(), true)]);
+    assert_eq!(
+        effects,
+        vec![
+            Effect::CancelJob { rid: 9, seed: 0 },
+            Effect::CancelJob { rid: 9, seed: 2 },
+            Effect::Answer { rid: 9, reply: Reply::Unknown },
+        ]
+    );
+    assert!(state.calls.is_empty() && state.verdicts.entries.is_empty());
+    // What the other Jobs still send is of an ended race.
+    assert_eq!(step(state, result(0, good(), true)).action, TlaAction::Discard);
+    // The policy `continue`, the default: the race goes on and can be won.
+    let (state, effects) = run(racing_with(|_| {}), &[result(1, invalid(), true)]);
+    assert!(effects.is_empty() && state.calls.len() == 1);
+    let (_, effects) = run(state, &[result(0, good(), true)]);
+    assert_eq!(effects, vec![Effect::CancelJob { rid: 9, seed: 2 }, Effect::Answer { rid: 9, reply: Reply::Valid }]);
+    // Under `stop`: an Invalid answer that is lemma-dependent (here, of a
+    // binary that is not pinned) does not stop the race, an answer that is
+    // not accepted does not, and neither does one that is not Invalid.
+    let mut dependent = invalid();
+    dependent.fields.binary_hash = h(9);
+    for other in [result(1, dependent, true), result(1, invalid(), false), result(1, unknown(), true), result(1, timeout(), true)] {
+        let (state, effects) = run(racing_with(stop), &[other]);
+        assert!(effects.is_empty() && state.calls.len() == 1, "{other:?}");
+    }
+    // The local member of a race is stopped with it.
+    let with_member = |c: &mut Config| {
+        c.stop_on_invalid = true;
+        c.local_racer = true;
+    };
+    let (state, effects) = run(racing_with(with_member), &[result(2, invalid(), true)]);
+    assert_eq!(
+        effects,
+        vec![
+            Effect::CancelJob { rid: 9, seed: 0 },
+            Effect::CancelJob { rid: 9, seed: 1 },
+            Effect::CancelLocal { rid: 9 },
+            Effect::Answer { rid: 9, reply: Reply::Unknown },
+        ]
+    );
+    assert_eq!(state.local_running, 0);
+    // A call that is no race is not ended by this rule: its one run ended.
+    let mut cfg = config(1, 1);
+    cfg.stop_on_invalid = true;
+    let (_, effects) = run(
+        FrontEnd::init(&cfg),
+        &[
+            Input::SessionStart { now: 0, cluster: false },
+            Input::GoalAnnounced { now: 0, goal: 5 },
+            Input::ProverCall { now: 0, rid: 9, goal: 5, prover: 1, pass: Pass::Later, micros: 4 },
+            Input::PrintFacts { now: 0, rid: 9, task_count: 1 },
+            Input::LocalRun { now: 1, rid: 9, evidence: invalid() },
+        ],
+    );
+    assert_eq!(effects, vec![Effect::Print { rid: 9 }, Effect::StartLocal { rid: 9 }, Effect::Answer { rid: 9, reply: Reply::Unknown }]);
 }

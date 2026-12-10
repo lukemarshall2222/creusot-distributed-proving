@@ -142,6 +142,14 @@ pub struct Config {
     /// Every reported proof needs a certificate, also one of an
     /// Unpatched_Solver (R5.5). Only with certification.
     pub certify_all: bool,
+    /// The fallback option is `unresolved` (R1.6 criterion 6).
+    pub fallback_unresolved: bool,
+    /// The invalid-answer policy is `stop` (R2.2 criterion 16).
+    pub stop_on_invalid: bool,
+    /// The Local_Fast_Pass time budget (R1.2 criteria 5 and 6): no prover
+    /// call of the first pass gets a longer reference time limit. Without
+    /// one the limit is the one that why3find asks for.
+    pub fast_budget: Option<Duration>,
     /// When set, every Printed_Goal that a prover call runs on is written to
     /// this directory, named by its Task_Hash.
     pub export: Option<PathBuf>,
@@ -318,6 +326,10 @@ pub struct Session<E: Env, W: Why3find> {
     /// Inputs waiting for the machine, oldest first.
     inputs: VecDeque<(Input, Option<Finished>)>,
     trace: TraceWriter,
+    /// The Local_Fast_Pass time budget in microseconds.
+    fast_budget: Option<u64>,
+    /// The cluster option was set and the Coordinator was not reached.
+    unreachable: bool,
     provers: Option<BTreeMap<String, Prover>>,
     names: BTreeMap<String, u64>,
     goals: BTreeMap<String, Goal>,
@@ -1821,6 +1833,13 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 let prover_id = self.intern(&format!("call-prover:{prover}"));
                 self.call_ids.insert(rid.clone(), call);
                 self.measure(&gid)?;
+                // The budget of the first pass is the limit of its calls
+                // from here on: for the run, for the Cache_Key and for the
+                // answer (R1.2 criterion 6).
+                let micros = match (step, self.fast_budget) {
+                    (StrategyStep::Fast, Some(budget)) => micros.min(budget),
+                    _ => micros,
+                };
                 self.calls.insert(call, Call { rid, gid, prover, step, micros });
                 let pass = if step == StrategyStep::Fast { Pass::Fast } else { Pass::Later };
                 self.inputs.push_back((
@@ -1923,7 +1942,16 @@ impl<E: Env, W: Why3find> Session<E, W> {
             self.started = true;
             let now = self.now();
             let cluster = self.cluster.is_some();
-            self.inputs.push_back((Input::SessionStart { now, cluster }, None));
+            if self.unreachable {
+                // The cluster option is set and the Coordinator could not
+                // be reached (R1.1 criterion 5): the Session starts on the
+                // Cluster and loses it at once, so that the fallback
+                // option decides what happens to its calls.
+                self.inputs.push_back((Input::SessionStart { now, cluster: true }, None));
+                self.inputs.push_back((Input::ClusterLost { now }, None));
+            } else {
+                self.inputs.push_back((Input::SessionStart { now, cluster }, None));
+            }
         }
         self.drain()?;
         match self.bridge.poll(wait)? {
@@ -1995,6 +2023,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
             Some(key) => crate::revocations::load(&mut env, &config.dir, key),
             None => BTreeSet::new(),
         };
+        let configured = config.cluster.is_some();
+        let fallback = if config.fallback_unresolved { "its calls are unresolved" } else { "proving locally" };
         let cluster = config.cluster.and_then(|c| match env.connect(&c.address) {
             Ok(peer) => {
                 env.send(peer, &Message::FrontEndHello { session: session_id.clone() });
@@ -2002,12 +2032,13 @@ impl<E: Env, W: Why3find> Session<E, W> {
             }
             Err(e) => {
                 eprintln!(
-                    "dp-frontend: no connection to the Coordinator at {}: {e}; proving locally",
+                    "dp-frontend: no connection to the Coordinator at {}: {e}; {fallback}",
                     c.address
                 );
                 None
             }
         });
+        let unreachable = configured && cluster.is_none();
         let trace = match &config.trace {
             Some((path, retention)) => TraceWriter::to_file(&mut env, "front-end", path.clone(), *retention)?,
             // On by default: the most recent steps, in memory (D-11).
@@ -2060,6 +2091,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
             certs: Vec::new(),
             cert_runs: 0,
             cert_sources: BTreeMap::new(),
+            fast_budget: config.fast_budget.map(|d| (d.as_micros() as u64).max(1)),
+            unreachable,
             job_margin: config.job_margin.as_micros() as u64,
             stored: BTreeMap::new(),
             matrix: Matrix {
@@ -2084,6 +2117,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
             beat_period: beat,
             certify,
             certify_all: config.certify_all && certify,
+            fallback_unresolved: config.fallback_unresolved,
+            stop_on_invalid: config.stop_on_invalid,
             unpatched,
             empty_imports_hash: core_hash(hash::imports_hash(&[])),
         }));

@@ -52,6 +52,13 @@ pub struct Settings {
     /// records.
     pub trace_bounded: bool,
     pub trace_keep: u64,
+    /// A Local_Fast_Pass time budget is configured, in microseconds
+    /// (R1.2 criterion 5).
+    pub fast_budget_given: bool,
+    pub fast_budget: u64,
+    /// The two sharing options (R4.2 criterion 8).
+    pub within_goal_sharing: bool,
+    pub cross_goal_sharing: bool,
 }
 
 /// What is wrong with a configuration; each names one option.
@@ -87,6 +94,13 @@ pub enum ConfigError {
     CheckLimit,
     /// The bounded retention setting keeps at least one record.
     TraceRetention,
+    /// The Local_Fast_Pass time budget is a positive duration (R1.2
+    /// criterion 7).
+    FastPassBudget,
+    /// Cross-goal sharing needs within-goal sharing (R4.2 criterion 8).
+    CrossGoalWithoutWithinGoal,
+    /// Sharing is not part of this build: the option cannot be on.
+    SharingNotBuilt,
 }
 
 #[logic(open)]
@@ -106,6 +120,8 @@ pub fn valid(s: Settings) -> bool {
         && (s.certify ==> 1 <= s.proof_megabytes@ && s.proof_megabytes@ <= MAX_PROOF_MEGABYTES@)
         && (s.certify && s.check_limit_given ==> s.check_limit@ >= 1)
         && (s.trace_bounded ==> s.trace_keep@ >= 1)
+        && (s.fast_budget_given ==> s.fast_budget@ >= 1)
+        && !s.within_goal_sharing && !s.cross_goal_sharing
     }
 }
 
@@ -153,6 +169,15 @@ pub fn validate_config(s: &Settings) -> Option<ConfigError> {
     }
     if s.trace_bounded && s.trace_keep < 1 {
         return Some(ConfigError::TraceRetention);
+    }
+    if s.fast_budget_given && s.fast_budget < 1 {
+        return Some(ConfigError::FastPassBudget);
+    }
+    if s.cross_goal_sharing && !s.within_goal_sharing {
+        return Some(ConfigError::CrossGoalWithoutWithinGoal);
+    }
+    if s.within_goal_sharing {
+        return Some(ConfigError::SharingNotBuilt);
     }
     None
 }

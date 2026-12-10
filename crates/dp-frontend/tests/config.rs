@@ -31,7 +31,9 @@ fn prove(dir: &PathBuf, env: &[(&str, &str)]) -> Output {
     for name in [
         "DP_CLUSTER", "DP_REGISTRY", "DP_OPERATOR_KEY", "DP_PORTFOLIO_SEEDS", "DP_JOBS", "DP_SILENCE_SECONDS",
         "DP_BEAT_SECONDS", "DP_JOB_MARGIN_SECONDS", "DP_CERTIFY_ALL", "DP_TRACE", "DP_TRACE_RETENTION", "DP_TRACE_KEEP",
-        "DP_FIRST_PASS", "DP_CERTIFY", "DP_ETHOS", "DP_CPC_SIGNATURE",
+        "DP_FIRST_PASS", "DP_CERTIFY", "DP_ETHOS", "DP_CPC_SIGNATURE", "DP_FAST_PASS_SECONDS", "DP_FALLBACK",
+        "DP_INVALID_ANSWER", "DP_SHARING_WITHIN_GOAL", "DP_SHARING_CROSS_GOAL", "DP_CHECK_SECONDS", "DP_PROOF_MEGABYTES",
+        "DP_LOCAL_MEMBER",
     ] {
         command.env_remove(name);
     }
@@ -74,11 +76,11 @@ fn invalid_values_in_the_file_are_named_and_start_nothing() {
         ("[cluster]\nportfolio_seeds = 0\n", "cluster.portfolio_seeds (dp.toml) = 0"),
         ("[cluster]\nportfolio_seeds = 65\n", "cluster.portfolio_seeds (dp.toml) = 65: between 1 and 64"),
         ("[cluster]\nportfolio_seeds = 3\n", "a race of several seeds needs the cluster option"),
-        ("[cluster]\naddress = \"nowhere\"\nregistry = \"r\"\noperator_key = \"k\"\n", "cluster.address (dp.toml) = \"nowhere\": not HOST:PORT"),
-        ("[cluster]\naddress = \"host:0\"\nregistry = \"r\"\noperator_key = \"k\"\n", "not HOST:PORT"),
-        ("[cluster]\naddress = \"host:1\"\n", "needs cluster.registry"),
+        ("[cluster]\naddress = \"nowhere\"\nregistry = \"r\"\noperator_key = \"k\"\n", "cluster.address (dp.toml) = \"nowhere\": not a Proof_Server address"),
+        ("[cluster]\naddress = \"tcp://host:0\"\nregistry = \"r\"\noperator_key = \"k\"\n", "not a Proof_Server address"),
+        ("[cluster]\naddress = \"tcp://host:1\"\n", "needs cluster.registry"),
         (
-            "[cluster]\naddress = \"host:1\"\nregistry = \"r\"\noperator_key = \"k\"\nsilence_seconds = 3\nbeat_seconds = 2\n",
+            "[cluster]\naddress = \"tcp://host:1\"\nregistry = \"r\"\noperator_key = \"k\"\nsilence_seconds = 3\nbeat_seconds = 2\n",
             "cluster.beat_seconds (dp.toml) = 2 with cluster.silence_seconds (dp.toml) = 3",
         ),
         ("[certification]\ncertify_all = true\n", "certification.certify_all (dp.toml) = true: needs certification.enabled"),
@@ -144,11 +146,98 @@ fn a_cluster_needs_a_registry_that_the_operator_signed() {
     // A well-formed cluster option whose registry file does not exist: the
     // error names the option, and nothing is started.
     let key = "00".repeat(32);
-    let text = format!("[cluster]\naddress = \"127.0.0.1:1\"\nregistry = \"missing\"\noperator_key = \"{key}\"\n");
+    let text = format!("[cluster]\naddress = \"tcp://127.0.0.1:1\"\nregistry = \"missing\"\noperator_key = \"{key}\"\n");
     let dir = project("registry", Some(&text));
     rejected(&dir, &prove(&dir, &[]), "cluster.registry (dp.toml) = \"missing\"");
-    let text = "[cluster]\naddress = \"127.0.0.1:1\"\nregistry = \"lock.toml\"\noperator_key = \"zz\"\n";
+    let text = "[cluster]\naddress = \"tcp://127.0.0.1:1\"\nregistry = \"lock.toml\"\noperator_key = \"zz\"\n";
     fs::write(dir.join("dp.toml"), text).unwrap();
     rejected(&dir, &prove(&dir, &[]), "cluster.operator_key (dp.toml) = \"zz\": not a verification key");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+// P-ID: P1.2.6, P1.6.9, P2.2.13, P4.2.6, P5.5.6
+//
+// The options of R1.2 criterion 7, R1.6 criterion 7, R2.2 criterion 17,
+// R4.2 criterion 8 and R5.5 criterion 5: a value that the option does not
+// have is named, the exit status is 2, and nothing is started or written.
+#[test]
+fn values_that_an_option_does_not_have_are_named_and_start_nothing() {
+    for (text, expected) in [
+        ("[local]\nfast_pass_seconds = 0\n", "local.fast_pass_seconds (dp.toml) = 0: the Local_Fast_Pass budget must be a positive time"),
+        ("[local]\nfast_pass_seconds = -1.5\n", "local.fast_pass_seconds = -1.5"),
+        ("[cluster]\nfallback = \"remote\"\n", "remote"),
+        ("[portfolio]\ninvalid_answer = \"halt\"\n", "halt"),
+        ("[certification]\ncertify_all = \"maybe\"\n", "certify_all"),
+        ("[sharing]\ncross_goal = true\n", "sharing.cross_goal (dp.toml) = true with sharing.within_goal (default) = false: cross-goal sharing needs within-goal sharing"),
+        ("[sharing]\nwithin_goal = true\n", "sharing.within_goal (dp.toml) = true: sharing is not part of this build"),
+    ] {
+        let dir = project("values", Some(text));
+        rejected(&dir, &prove(&dir, &[]), expected);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    let dir = project("values-env", None);
+    for (env, expected) in [
+        (("DP_FAST_PASS_SECONDS", "0"), "local.fast_pass_seconds (DP_FAST_PASS_SECONDS) = 0"),
+        (("DP_FAST_PASS_SECONDS", "soon"), "local.fast_pass_seconds (DP_FAST_PASS_SECONDS) = \"soon\""),
+        (("DP_FALLBACK", "remote"), "cluster.fallback (DP_FALLBACK) = \"remote\": not local or unresolved"),
+        (("DP_INVALID_ANSWER", "halt"), "portfolio.invalid_answer (DP_INVALID_ANSWER) = \"halt\": not continue or stop"),
+        (("DP_CERTIFY_ALL", "maybe"), "certification.certify_all (DP_CERTIFY_ALL) = \"maybe\""),
+        (("DP_SHARING_CROSS_GOAL", "true"), "cross-goal sharing needs within-goal sharing"),
+    ] {
+        rejected(&dir, &prove(&dir, &[env]), expected);
+    }
+    // The values that the options have are accepted.
+    for env in [
+        vec![("DP_FAST_PASS_SECONDS", "0.25")],
+        vec![("DP_FALLBACK", "unresolved")],
+        vec![("DP_FALLBACK", "local"), ("DP_INVALID_ANSWER", "stop")],
+        vec![("DP_INVALID_ANSWER", "continue"), ("DP_CERTIFY_ALL", "off")],
+        vec![("DP_SHARING_WITHIN_GOAL", "false"), ("DP_SHARING_CROSS_GOAL", "false")],
+    ] {
+        accepted(&prove(&dir, &env));
+    }
+    fs::write(
+        dir.join("dp.toml"),
+        "[local]\nfast_pass_seconds = 0.5\n[cluster]\nfallback = \"unresolved\"\n[portfolio]\ninvalid_answer = \"stop\"\n[sharing]\nwithin_goal = false\ncross_goal = false\n",
+    )
+    .unwrap();
+    accepted(&prove(&dir, &[]));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+// P-ID: P1.1.8, P1.1.9
+//
+// The cluster option: the command-line flag before `DP_CLUSTER` before
+// `dp.toml`; and only `tcp://HOST:PORT` is an address.
+#[test]
+fn the_flag_goes_before_the_variable_and_the_variable_before_the_file() {
+    let file = "[cluster]\naddress = \"tcp://from-the-file:0\"\n";
+    let dir = project("flag", Some(file));
+    let run = |flag: &[&str], env: &[(&str, &str)]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_dp-frontend"));
+        command.arg("prove").args(flag).current_dir(&dir).env("DP_WHY3FIND", "/bin/sh").env("DP_LOCK", dir.join("lock.toml"));
+        if !flag.contains(&"x.mlw") {
+            command.arg("x.mlw");
+        }
+        command.env_remove("DP_CLUSTER").env_remove("DP_REGISTRY").env_remove("DP_OPERATOR_KEY");
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        command.output().unwrap()
+    };
+    // Each source alone, and each before the ones after it. Every value is
+    // malformed, so the error says which one was taken.
+    rejected(&dir, &run(&[], &[]), "cluster.address (dp.toml) = \"tcp://from-the-file:0\"");
+    rejected(&dir, &run(&[], &[("DP_CLUSTER", "from-the-variable")]), "cluster.address (DP_CLUSTER) = \"from-the-variable\"");
+    rejected(&dir, &run(&["--cluster", "from-the-flag"], &[("DP_CLUSTER", "from-the-variable")]), "cluster.address (--cluster) = \"from-the-flag\"");
+    rejected(&dir, &run(&["--cluster=127.0.0.1:80"], &[]), "cluster.address (--cluster) = \"127.0.0.1:80\": not a Proof_Server address");
+    // A flag that is set and well formed is the option, although the file
+    // has a malformed one: the next thing missing is the registry.
+    rejected(&dir, &run(&["--cluster", "tcp://[::1]:7000"], &[]), "cluster.address (--cluster) = \"tcp://[::1]:7000\": the cluster option needs cluster.registry");
+    rejected(&dir, &run(&["x.mlw", "--cluster"], &[]), "--cluster needs a Proof_Server address");
+    // The flag is not passed on: without a cluster option in the file, a
+    // flag after other arguments is taken as well.
+    fs::write(dir.join("dp.toml"), "").unwrap();
+    rejected(&dir, &run(&["-f", "--cluster", "nowhere"], &[]), "cluster.address (--cluster) = \"nowhere\"");
     fs::remove_dir_all(dir).unwrap();
 }

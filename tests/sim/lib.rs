@@ -279,6 +279,12 @@ pub struct Setup {
     /// The Session uses the Result_Cache, in the simulated file store of
     /// its machine: what one Session stores, the next one finds.
     pub cache: bool,
+    /// The fallback option is `unresolved`, and the invalid-answer policy
+    /// is `stop`.
+    pub fallback_unresolved: bool,
+    pub stop_on_invalid: bool,
+    /// The Local_Fast_Pass time budget in microseconds.
+    pub fast_budget: Option<u64>,
 }
 
 impl Setup {
@@ -292,6 +298,9 @@ impl Setup {
             certify: false,
             local_member: false,
             cache: false,
+            fallback_unresolved: false,
+            stop_on_invalid: false,
+            fast_budget: None,
         }
     }
 }
@@ -395,7 +404,10 @@ impl Cluster {
     }
 
     pub fn with(seed: u64, faults: Faults, workers: u32, strangers: u32, script: Vec<Call>, setup: Setup) -> Cluster {
-        let Setup { seeds, speeds, portfolio, first_pass_on_cluster, other_prints, certify, local_member, cache } = setup;
+        let Setup {
+            seeds, speeds, portfolio, first_pass_on_cluster, other_prints, certify, local_member, cache,
+            fallback_unresolved, stop_on_invalid, fast_budget,
+        } = setup;
         let world = World::new(seed, faults);
         world.borrow_mut().listen(COORDINATOR, ADDRESS);
         world.borrow_mut().set_velocity(FRONT_END, speeds.front_end);
@@ -439,6 +451,9 @@ impl Cluster {
                 .map(|p| session::Member { name: p.clone(), prover: p.trim_end_matches('@').to_string(), seed: None })
                 .collect(),
             fast_remote: first_pass_on_cluster,
+            fallback_unresolved,
+            stop_on_invalid,
+            fast_budget: fast_budget.map(Duration::from_micros),
             local_racer: local_member,
             certification: certify.then(|| session::Certification {
                 ethos: "ethos".into(),

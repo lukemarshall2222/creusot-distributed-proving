@@ -4,8 +4,8 @@
 
 use dp_core::config::{Settings, MAX_PROOF_MEGABYTES, MAX_SEEDS};
 use dp_formats::dptoml::{
-    CertificationOptions, ClusterOptions, FirstPass, LocalOptions, PortfolioOptions, ProjectConfig, RetentionOption,
-    SolverOption, TracingOptions,
+    CertificationOptions, ClusterOptions, Fallback, FirstPass, InvalidAnswer, LocalOptions, PortfolioOptions,
+    ProjectConfig, RetentionOption, SharingOptions, SolverOption, TracingOptions,
 };
 use proptest::prelude::*;
 
@@ -21,9 +21,10 @@ pub fn valid_settings() -> impl Strategy<Value = Settings> {
         prop_oneof![1 => Just((0u64, 0u64)), 4 => (1u64..1_000_000).prop_flat_map(|beat| (2 * beat..4_000_000, Just(beat)))],
         (any::<bool>(), any::<bool>(), 1u64..=MAX_PROOF_MEGABYTES, any::<bool>(), 1u64..1_000_000),
         (any::<bool>(), 1u64..100_000),
+        (any::<bool>(), 1u64..60_000_000),
     )
         .prop_map(
-            |(cluster, local_jobs, seeds, portfolio, fast_remote, (silence_limit, beat_period), certification, trace)| {
+            |(cluster, local_jobs, seeds, portfolio, fast_remote, (silence_limit, beat_period), certification, trace, fast)| {
                 let (certify, certify_all, proof_megabytes, check_limit_given, check_limit) = certification;
                 // A Portfolio is not combined with the seeds option.
                 let portfolio = if cluster && seeds == 1 { portfolio } else { 0 };
@@ -46,13 +47,18 @@ pub fn valid_settings() -> impl Strategy<Value = Settings> {
                     check_limit,
                     trace_bounded: trace.0,
                     trace_keep: trace.1,
+                    fast_budget_given: fast.0,
+                    fast_budget: fast.1,
+                    // Sharing is not built: no valid configuration has it.
+                    within_goal_sharing: false,
+                    cross_goal_sharing: false,
                 }
             },
         )
 }
 
 /// The ways in which one option of a valid configuration is made wrong.
-pub const BREAKS: usize = 16;
+pub const BREAKS: usize = 19;
 
 /// A valid configuration with one of its options changed; the change may
 /// leave it valid (a broken address is no fault without the cluster
@@ -76,6 +82,9 @@ pub fn broken_settings() -> impl Strategy<Value = Settings> {
             12 => s.checker_given = false,
             13 => (s.certify, s.certify_all) = (false, true),
             14 => s.proof_megabytes = if n % 2 == 0 { 0 } else { MAX_PROOF_MEGABYTES + 1 + n % 100 },
+            15 => (s.fast_budget_given, s.fast_budget) = (true, 0),
+            16 => s.cross_goal_sharing = true,
+            17 => (s.within_goal_sharing, s.cross_goal_sharing) = (true, n % 2 == 0),
             _ => {
                 if n % 2 == 0 {
                     (s.check_limit_given, s.check_limit) = (true, 0)
@@ -115,8 +124,9 @@ pub fn project_config() -> impl Strategy<Value = ProjectConfig> {
         prop::option::of(seconds()),
         prop::option::of(seconds()),
         prop::option::of(seconds()),
+        prop::option::of(prop_oneof![Just(Fallback::Local), Just(Fallback::Unresolved)]),
     )
-        .prop_map(|(address, registry, operator_key, portfolio_seeds, job_margin_seconds, silence_seconds, beat_seconds)| {
+        .prop_map(|(address, registry, operator_key, portfolio_seeds, job_margin_seconds, silence_seconds, beat_seconds, fallback)| {
             ClusterOptions {
                 address,
                 registry,
@@ -125,6 +135,7 @@ pub fn project_config() -> impl Strategy<Value = ProjectConfig> {
                 job_margin_seconds,
                 silence_seconds,
                 beat_seconds,
+                fallback,
             }
         });
     let tracing = (
@@ -149,16 +160,27 @@ pub fn project_config() -> impl Strategy<Value = ProjectConfig> {
         prop::option::of(proptest::collection::vec(name(), 0..4)),
         prop::option::of(prop_oneof![Just(FirstPass::Local), Just(FirstPass::Cluster)]),
         opt_bool(),
+        prop::option::of(prop_oneof![Just(InvalidAnswer::Continue), Just(InvalidAnswer::Stop)]),
     )
-        .prop_map(|(race, first_pass, local_member)| PortfolioOptions { race, first_pass, local_member });
-    (cluster, prop::option::of(0u64..64), tracing, certification, solver, portfolio).prop_map(
-        |(cluster, jobs, tracing, certification, solver, portfolio)| ProjectConfig {
+        .prop_map(|(race, first_pass, local_member, invalid_answer)| PortfolioOptions {
+            race,
+            first_pass,
+            local_member,
+            invalid_answer,
+        });
+    let local = (prop::option::of(0u64..64), prop::option::of(seconds()))
+        .prop_map(|(jobs, fast_pass_seconds)| LocalOptions { jobs, fast_pass_seconds });
+    let sharing = (prop::option::weighted(0.3, prop::bool::weighted(0.2)), prop::option::weighted(0.3, prop::bool::weighted(0.2)))
+        .prop_map(|(within_goal, cross_goal)| SharingOptions { within_goal, cross_goal });
+    (cluster, local, tracing, certification, solver, portfolio, sharing).prop_map(
+        |(cluster, local, tracing, certification, solver, portfolio, sharing)| ProjectConfig {
             cluster,
-            local: LocalOptions { jobs },
+            local,
             tracing,
             certification,
             solver,
             portfolio,
+            sharing,
         },
     )
 }
@@ -194,9 +216,25 @@ pub fn print(config: &ProjectConfig) -> String {
             c.job_margin_seconds.map(|v| ("job_margin_seconds", time(v))),
             c.silence_seconds.map(|v| ("silence_seconds", time(v))),
             c.beat_seconds.map(|v| ("beat_seconds", time(v))),
+            c.fallback.map(|v| ("fallback", quoted(if v == Fallback::Local { "local" } else { "unresolved" }))),
         ],
     );
-    table(&mut out, "[local]", vec![config.local.jobs.map(|v| ("jobs", v.to_string()))]);
+    table(
+        &mut out,
+        "[local]",
+        vec![
+            config.local.jobs.map(|v| ("jobs", v.to_string())),
+            config.local.fast_pass_seconds.map(|v| ("fast_pass_seconds", time(v))),
+        ],
+    );
+    table(
+        &mut out,
+        "[sharing]",
+        vec![
+            config.sharing.within_goal.map(|v| ("within_goal", v.to_string())),
+            config.sharing.cross_goal.map(|v| ("cross_goal", v.to_string())),
+        ],
+    );
     let t = &config.tracing;
     table(
         &mut out,
@@ -228,6 +266,7 @@ pub fn print(config: &ProjectConfig) -> String {
             p.race.as_ref().map(|v| ("race", format!("[{}]", v.iter().map(|n| quoted(n)).collect::<Vec<_>>().join(", ")))),
             p.first_pass.map(|v| ("first_pass", quoted(if v == FirstPass::Local { "local" } else { "cluster" }))),
             p.local_member.map(|v| ("local_member", v.to_string())),
+            p.invalid_answer.map(|v| ("invalid_answer", quoted(if v == InvalidAnswer::Stop { "stop" } else { "continue" }))),
         ],
     );
     for solver in &config.solver {
@@ -256,7 +295,7 @@ pub struct Refused {
 /// have, in a table of the format or as a table of its own; a value of the
 /// wrong type; a time that is negative or longer than a day.
 pub fn refused_text() -> impl Strategy<Value = Refused> {
-    let tables = ["cluster", "local", "tracing", "certification", "portfolio"];
+    let tables = ["cluster", "local", "tracing", "certification", "portfolio", "sharing"];
     let fault = prop_oneof![
         (prop::sample::select(tables.to_vec()), name()).prop_map(|(table, key)| {
             let key = format!("x-{key}");
@@ -269,6 +308,12 @@ pub fn refused_text() -> impl Strategy<Value = Refused> {
         Just(("[local]\njobs = \"four\"\n".to_string(), Some("local"), "jobs".to_string())),
         Just(("[cluster]\nportfolio_seeds = -1\n".to_string(), Some("cluster"), "portfolio_seeds".to_string())),
         Just(("[tracing]\nretention = \"some\"\n".to_string(), Some("tracing"), "retention".to_string())),
+        // Values that an option does not have (R1.6 criterion 7, R2.2
+        // criterion 17): the error names the rejected value.
+        Just(("[cluster]\nfallback = \"remote\"\n".to_string(), Some("cluster"), "remote".to_string())),
+        Just(("[portfolio]\ninvalid_answer = \"halt\"\n".to_string(), Some("portfolio"), "halt".to_string())),
+        Just(("[local]\nfast_pass_seconds = -2.5\n".to_string(), Some("local"), "fast_pass_seconds".to_string())),
+        Just(("[certification]\ncertify_all = \"maybe\"\n".to_string(), Some("certification"), "certify_all".to_string())),
         prop_oneof![Just("-0.5"), Just("86400.5"), Just("inf"), Just("nan")].prop_map(|time| {
             (format!("[cluster]\nbeat_seconds = {time}\n"), Some("cluster"), "beat_seconds".to_string())
         }),
@@ -281,6 +326,7 @@ pub fn refused_text() -> impl Strategy<Value = Refused> {
             Some("tracing") => config.tracing = TracingOptions::default(),
             Some("certification") => config.certification = CertificationOptions::default(),
             Some("portfolio") => config.portfolio = PortfolioOptions::default(),
+            Some("sharing") => config.sharing = SharingOptions::default(),
             _ => {}
         }
         // Tables of arrays come last in a TOML text, so the fault goes first.

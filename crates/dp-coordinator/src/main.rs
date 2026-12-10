@@ -146,6 +146,14 @@ fn main() -> ExitCode {
         retries: options.get("--retries").and_then(|v| v.parse().ok()).unwrap_or(2),
         serial: 0,
     };
+    // R1.6 criterion 18: two heartbeats fit into the silence limit, so
+    // that one late heartbeat is not a lost peer.
+    if config.silence_limit > 0 && (config.beat_period == 0 || config.beat_period > config.silence_limit / 2) {
+        eprintln!(
+            "dp-coordinator: --beat-seconds with --silence-seconds: the heartbeat period must be positive and at most half of the silence limit"
+        );
+        return ExitCode::from(2);
+    }
     let Some(address) = options.get("--listen") else {
         eprintln!("{USAGE}");
         return ExitCode::from(2);

@@ -4,12 +4,18 @@
     "Coma": {
       "vc_clear_Outcome": { "prover": "alt-ergo", "time": 0.011 },
       "vc_clear_u64": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_deref_Vec_Outcome_Global": { "prover": "alt-ergo", "time": 0.014 },
       "vc_eq_Place": { "prover": "alt-ergo", "time": 0.01 },
       "vc_fall_back": { "prover": "z3", "time": 0.052 },
       "vc_index_Vec_Call_Global": { "prover": "alt-ergo", "time": 0.011 },
       "vc_index_mut_Vec_Call_Global": { "prover": "alt-ergo", "time": 0.011 },
       "vc_len_Call": { "prover": "alt-ergo", "time": 0.011 },
-      "vc_start_queued": { "prover": "alt-ergo", "time": 0.011 }
+      "vc_most_informative": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_push_Effect": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_remove_Call": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_reply_of": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_start_queued": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_stop_racer": { "prover": "alt-ergo", "time": 0.012 }
     }
   }
 }

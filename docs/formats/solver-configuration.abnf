@@ -1,0 +1,58 @@
+; The project configuration file dp.toml, which holds the
+; Solver_Configuration file (R2.1) and every option of a Session (design
+; decision D-13). Codec: crates/dp-formats/src/dptoml.rs
+; (`ProjectConfig`). The file is TOML 1.0; this grammar says which tables
+; and keys it may have and what their values are. Every key is optional,
+; and a key or a table that is not here is refused with its name.
+;
+; For each option the Session takes the environment variable if it is
+; set, then this file, then the default; for the cluster option the
+; command-line flag `--cluster` goes before both (R1.1 criterion 9).
+
+dp-toml        = *( table / solver )
+
+table          = cluster / local / tracing / certification / portfolio / sharing
+
+cluster        = "[cluster]" *cluster-key
+cluster-key    = "address" "=" string                 ; cluster-address.abnf; DP_CLUSTER
+               / "registry" "=" string                ; the operator-signed registry file; DP_REGISTRY
+               / "operator_key" "=" string            ; 64 hexadecimal digits; DP_OPERATOR_KEY
+               / "portfolio_seeds" "=" integer        ; 1 to 64; DP_PORTFOLIO_SEEDS
+               / "job_margin_seconds" "=" time        ; DP_JOB_MARGIN_SECONDS
+               / "silence_seconds" "=" time           ; DP_SILENCE_SECONDS
+               / "beat_seconds" "=" time              ; at most half of silence_seconds; DP_BEAT_SECONDS
+               / "fallback" "=" ( %s"\"local\"" / %s"\"unresolved\"" )   ; DP_FALLBACK
+
+local          = "[local]" *local-key
+local-key      = "jobs" "=" integer                   ; at least 1; DP_JOBS
+               / "fast_pass_seconds" "=" time         ; positive; DP_FAST_PASS_SECONDS
+
+tracing        = "[tracing]" *tracing-key
+tracing-key    = "file" "=" string                    ; DP_TRACE
+               / "retention" "=" ( %s"\"bounded\"" / %s"\"complete\"" )   ; DP_TRACE_RETENTION
+               / "keep" "=" integer                   ; at least 1 when bounded; DP_TRACE_KEEP
+
+certification  = "[certification]" *cert-key
+cert-key       = "enabled" "=" boolean                ; DP_CERTIFY
+               / "certify_all" "=" boolean            ; only with enabled; DP_CERTIFY_ALL (on, off)
+               / "check_seconds" "=" time             ; positive; DP_CHECK_SECONDS
+               / "proof_megabytes" "=" integer        ; 1 to 4096; DP_PROOF_MEGABYTES
+
+portfolio      = "[portfolio]" *portfolio-key
+portfolio-key  = "race" "=" "[" string *( "," string ) "]"   ; names of solver tables, none twice
+               / "first_pass" "=" ( %s"\"local\"" / %s"\"cluster\"" )    ; DP_FIRST_PASS
+               / "local_member" "=" boolean           ; DP_LOCAL_MEMBER
+               / "invalid_answer" "=" ( %s"\"continue\"" / %s"\"stop\"" ) ; DP_INVALID_ANSWER
+
+sharing        = "[sharing]" *sharing-key             ; not part of this build: both must be false
+sharing-key    = "within_goal" "=" boolean            ; DP_SHARING_WITHIN_GOAL
+               / "cross_goal" "=" boolean             ; only with within_goal; DP_SHARING_CROSS_GOAL
+
+; One Solver_Configuration: a prover of why3find.json under a name, with
+; an optional random seed.
+solver         = "[[solver]]" "name" "=" string "prover" "=" string [ "seed" "=" integer ]
+
+time           = <a TOML integer or float from 0 to 86400: seconds>
+integer        = <a TOML integer that is not negative>
+boolean        = %s"true" / %s"false"
+string         = <a TOML string>

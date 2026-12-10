@@ -398,7 +398,7 @@ fn certifying(f: &CheckFacts) -> bool {
     f.produced && f.checker_pinned && f.signature_pinned && f.bound_to_local_print && f.accepted && f.complete && f.stored
 }
 
-fn session_config(certify: bool, certify_all: bool, local_jobs: u64, seeds: u64) -> frontend::Config {
+fn session_config(certify: bool, certify_all: bool, local_jobs: u64, seeds: u64, policies: (bool, bool)) -> frontend::Config {
     frontend::Config {
         local_jobs,
         seeds,
@@ -409,6 +409,8 @@ fn session_config(certify: bool, certify_all: bool, local_jobs: u64, seeds: u64)
         silence_limit: 0,
         beat_period: u64::MAX,
         certify_all,
+        fallback_unresolved: policies.0,
+        stop_on_invalid: policies.1,
         unpatched: vec![UnpatchedSolver { prover: 1, version: 1, binary_hash: h(1) }],
         empty_imports_hash: h(0),
     }
@@ -441,8 +443,16 @@ struct Routes {
 
 /// Runs a Session and checks, at every step, that a proof label has one of
 /// the two routes behind it. Returns the routes that were taken.
-fn check_session(inputs: &[Input], certify: bool, certify_all: bool, local_jobs: u64, seeds: u64) -> Result<Routes, TestCaseError> {
-    let cfg = session_config(certify, certify_all, local_jobs, seeds);
+fn check_session(
+    inputs: &[Input],
+    certify: bool,
+    certify_all: bool,
+    local_jobs: u64,
+    seeds: u64,
+    // The fallback `unresolved` and the invalid-answer policy `stop`.
+    policies: (bool, bool),
+) -> Result<Routes, TestCaseError> {
+    let cfg = session_config(certify, certify_all, local_jobs, seeds, policies);
     let mut state = FrontEnd::init(&cfg);
     let mut routes = Routes::default();
     for input in inputs {
@@ -579,6 +589,7 @@ proptest! {
         seeds in 0u64..4,
         e in evidence(),
         facts in check_facts(),
+        policies in any::<(bool, bool)>(),
     ) {
         // The labelling functions, on any Result and any checker run.
         for all in [false, true] {
@@ -599,7 +610,7 @@ proptest! {
         ));
         // A Session. Certify-all needs certification to be on (validate_config).
         let certify = certify || certify_all;
-        check_session(&inputs, certify, certify_all, local_jobs, seeds)?;
+        check_session(&inputs, certify, certify_all, local_jobs, seeds, policies)?;
     }
 }
 
@@ -624,9 +635,9 @@ fn the_generated_sessions_take_every_route() {
     for i in 0..1500u64 {
         let inputs = full_session().new_tree(&mut runner).unwrap().current();
         let (local_jobs, seeds) = (1 + i % 2, 1 + i % 3);
-        add(&mut legacy, check_session(&inputs, false, false, local_jobs, seeds).unwrap());
-        add(&mut certifying_sessions, check_session(&inputs, true, false, local_jobs, seeds).unwrap());
-        add(&mut all, check_session(&inputs, true, true, local_jobs, seeds).unwrap());
+        add(&mut legacy, check_session(&inputs, false, false, local_jobs, seeds, (i % 5 == 0, i % 7 == 0)).unwrap());
+        add(&mut certifying_sessions, check_session(&inputs, true, false, local_jobs, seeds, (i % 5 == 0, i % 7 == 0)).unwrap());
+        add(&mut all, check_session(&inputs, true, true, local_jobs, seeds, (i % 5 == 0, i % 7 == 0)).unwrap());
     }
     if std::env::var_os("DP_SHOW_ROUTES").is_some() {
         eprintln!("legacy {legacy:?}\ncertifying {certifying_sessions:?}\ncertify-all {all:?}");

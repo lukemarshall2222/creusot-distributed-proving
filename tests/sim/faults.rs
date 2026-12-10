@@ -851,3 +851,78 @@ fn a_certificate_that_the_checker_rejects_certifies_nothing() {
     honest.run_until(2 * horizon(&script));
     assert_eq!(label_of(&honest, "G0"), "certified");
 }
+
+// P-ID: P1.6.9
+//
+// R1.6 criterion 6, with the real shells: under the fallback `unresolved`
+// a Front_End that loses its Cluster answers what the Cluster owed it and
+// runs nothing itself; under `local`, the same Session proves at home.
+#[test]
+fn the_fallback_unresolved_runs_nothing_at_home() {
+    let script = steady(6);
+    for unresolved in [true, false] {
+        let setup = Setup { fallback_unresolved: unresolved, ..Setup::plain() };
+        let mut cluster = Cluster::with(40, Faults::none(), 1, 0, script.clone(), setup);
+        // The Coordinator is gone before the first call is made.
+        cluster.crash(COORDINATOR, true);
+        cluster.run_until(horizon(&script) + 3 * SILENCE);
+        for (rid, call) in script.iter().enumerate() {
+            let reply = cluster.answer(rid).unwrap_or_else(|| panic!("call {rid} has no answer")).0;
+            if unresolved {
+                assert!(reply != Reply::Valid, "call {rid}: {reply:?}");
+            } else {
+                assert_eq!(reply, truth(call), "call {rid}");
+            }
+        }
+        assert_eq!(cluster.local_runs() == 0, unresolved, "{} local runs", cluster.local_runs());
+        assert_eq!(cluster.front_end.labels()["sim.mlw"].iter().any(|g| g.proof), !unresolved);
+        // The same when the Coordinator is not there as a Session starts
+        // (R1.1 criterion 5): the new Session cannot connect.
+        cluster.crash_front_end(true);
+        cluster.restart_front_end();
+        let before = cluster.local_runs();
+        cluster.run_until(2 * (horizon(&script) + 3 * SILENCE));
+        for rid in 0..script.len() {
+            let reply = cluster.answer(rid).unwrap_or_else(|| panic!("call {rid} has no answer in the second Session")).0;
+            assert_eq!(reply != Reply::Valid, unresolved, "second Session, call {rid}: {reply:?}");
+        }
+        assert_eq!(cluster.local_runs() == before, unresolved);
+    }
+}
+
+// P-ID: P1.2.6
+//
+// R1.2 criterion 6: no run of the first pass gets more time than the
+// Local_Fast_Pass budget, whatever limit why3find asks for; without a
+// budget the call has the limit that it asked for.
+#[test]
+fn the_fast_pass_budget_is_the_limit_of_the_first_pass() {
+    // A proof that takes 30 ms, asked for with a limit of 100 ms.
+    let script = numbered(vec![call(0, "unsat 30000", 100_000)]);
+    for (budget, expected) in [(Some(20_000), Reply::Timeout), (Some(50_000), Reply::Valid), (None, Reply::Valid)] {
+        // The first pass on the Cluster: the Job carries the budget too.
+        let setup = Setup { first_pass_on_cluster: true, fast_budget: budget, ..Setup::plain() };
+        let mut cluster = Cluster::with(41, Faults::none(), 1, 0, script.clone(), setup);
+        cluster.run_until(horizon(&script));
+        let (reply, at) = cluster.answer(0).unwrap();
+        assert_eq!(reply, expected, "budget {budget:?}");
+        if budget == Some(20_000) {
+            // Answered when the budget was spent, not when the limit was.
+            assert!(at < 60_000, "answered at {at}");
+        }
+    }
+}
+
+// R1.6 criterion 18: the heartbeat period and the largest delay of a
+// message in this fault model together are below every silence limit that
+// the simulated Cluster uses (the Coordinator's for Workers and for
+// Front_Ends, and the Front_End's and the Workers' for the Coordinator,
+// which are one value here).
+#[test]
+fn the_heartbeat_margin_of_the_simulated_cluster_holds() {
+    use dp_testkit::gen::fault_schedule::MAX_DELAY;
+    assert!(dp_sim::BEAT + MAX_DELAY < SILENCE, "{} + {MAX_DELAY} < {SILENCE}", dp_sim::BEAT);
+    // And it is a configuration that the programs accept: two heartbeats
+    // fit into the silence limit.
+    assert!(2 * dp_sim::BEAT <= SILENCE);
+}

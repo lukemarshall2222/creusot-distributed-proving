@@ -21,7 +21,25 @@ fn fail(message: impl std::fmt::Display) -> ExitCode {
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     if args.next().as_deref() != Some(std::ffi::OsStr::new("prove")) {
-        return fail("usage: dp-frontend prove [ARGUMENTS OF why3find prove]");
+        return fail("usage: dp-frontend prove [--cluster tcp://HOST:PORT] [ARGUMENTS OF why3find prove]");
+    }
+    // The cluster option of the command line (R1.1 criterion 9): the
+    // flag `--cluster ADDRESS` or `--cluster=ADDRESS`, anywhere among the
+    // arguments. It is this program's; why3find does not get it.
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let mut cluster_flag: Option<String> = None;
+    while let Some(arg) = args.next() {
+        let text = arg.to_string_lossy();
+        if text == "--cluster" {
+            match args.next() {
+                Some(value) => cluster_flag = Some(value.to_string_lossy().into_owned()),
+                None => return fail("configuration: --cluster needs a Proof_Server address"),
+            }
+        } else if let Some(value) = text.strip_prefix("--cluster=") {
+            cluster_flag = Some(value.to_string());
+        } else {
+            rest.push(arg);
+        }
     }
     let Some(why3find) = std::env::var_os("DP_WHY3FIND") else {
         return fail("DP_WHY3FIND must name the why3find built with the dispatch patch");
@@ -40,14 +58,14 @@ fn main() -> ExitCode {
         Ok(dir) => dir,
         Err(e) => return fail(e),
     };
-    let options = match config::load(&dir) {
+    let options = match config::load(&dir, cluster_flag.as_deref()) {
         Ok(options) => options,
         Err(e) => return fail(format!("configuration: {e}")),
     };
     let config = Config {
         why3find: why3find.into(),
         lock,
-        args: args.collect(),
+        args: rest,
         dir,
         jobs: options.jobs,
         cluster: options.cluster,
@@ -59,6 +77,9 @@ fn main() -> ExitCode {
         portfolio_seeds: options.portfolio_seeds,
         portfolio: options.portfolio,
         fast_remote: options.fast_remote,
+        fallback_unresolved: options.fallback_unresolved,
+        stop_on_invalid: options.stop_on_invalid,
+        fast_budget: options.fast_budget,
         local_racer: options.local_racer,
         certification: match options.checker {
             // The signature files are hashed once, at the start.

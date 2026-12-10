@@ -133,6 +133,11 @@ fn removing_an_artifact_of_a_deferred_row_does_not_fail() {
             if artifact.starts_with("ci/") || artifact.starts_with("docs/traceability") {
                 continue;
             }
+            // An artifact that the format registry names is held by the
+            // registry check, whatever the scope of the rows that name it.
+            if inputs.formats.contains(&format!("\"{artifact}\"")) {
+                continue;
+            }
             let problems = changed(|copy| remove(copy, artifact));
             assert_eq!(problems, Vec::<String>::new(), "{}: {artifact}", row.req);
             removed += 1;

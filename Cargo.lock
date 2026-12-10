@@ -300,7 +300,9 @@ dependencies = [
  "dp-core",
  "dp-formats",
  "dp-shell",
+ "dp-testkit",
  "ed25519-dalek",
+ "proptest",
  "serde_json",
 ]
 

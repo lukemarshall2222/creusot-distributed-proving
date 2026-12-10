@@ -143,6 +143,11 @@ fn run(args: &[String]) -> Result<(), String> {
         .keys()
         .map(|p| format!("{p} x{:.2}", config.velocities.get(p).copied().unwrap_or(1_000_000) as f64 / 1e6))
         .collect();
+    // R1.6 criterion 18: two heartbeats fit into the silence limit.
+    let (silence, beat) = (config.machine.silence_limit, config.machine.beat_period);
+    if silence > 0 && (beat == 0 || beat > silence / 2) {
+        return Err("--beat-seconds with --silence-seconds: the heartbeat period must be positive and at most half of the silence limit".to_string());
+    }
     let env = OsEnv::new("dp-worker").map_err(|e| e.to_string())?;
     let mut shell = Shell::new(env, config);
     let mut announced = 0;

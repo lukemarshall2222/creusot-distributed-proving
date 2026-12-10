@@ -250,6 +250,8 @@ fn frontend_config() -> frontend::Config {
         silence_limit: 0,
         beat_period: u64::MAX,
         certify_all: false,
+        fallback_unresolved: false,
+        stop_on_invalid: false,
         unpatched: vec![UnpatchedSolver { prover: 1, version: 1, binary_hash: gen::session_events::h(1) }],
         empty_imports_hash: gen::session_events::h(0),
     }

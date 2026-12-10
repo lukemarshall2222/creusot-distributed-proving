@@ -1,0 +1,23 @@
+; The Proof_Server address (R1.1 criterion 10, design decision D-13): the
+; value of the cluster option, from the flag `--cluster`, the variable
+; DP_CLUSTER or `cluster.address` in dp.toml. Parser:
+; crates/dp-formats/src/dptoml.rs (`cluster_address`). Anything else is
+; refused before a Session starts (R1.1 criterion 6).
+
+address      = %s"tcp://" host ":" port
+
+host         = dns-name / ipv4 / "[" ipv6 "]"
+
+dns-name     = label *( "." label )        ; 253 characters at most; not of numbers only
+label        = alnum [ *61( alnum / "-" ) alnum ]
+alnum        = ALPHA / DIGIT
+
+ipv4         = octet "." octet "." octet "." octet
+octet        = DIGIT / %x31-39 DIGIT / "1" 2DIGIT / "2" %x30-34 DIGIT / "25" %x30-35
+
+ipv6         = <an IPv6 address in the text form of RFC 4291 section 2.2, without a zone>
+
+port         = %x31-39 *4DIGIT             ; 1 to 65535, no leading zero
+
+ALPHA        = %x41-5A / %x61-7A
+DIGIT        = %x30-39

@@ -80,6 +80,14 @@ roundtrip = "crates/dp-formats/tests/roundtrip.rs"
 fuzz = "fuzz/trace_record/"
 size_limit = "<TBD-22>"
 
+[[format]]
+name = "solver-configuration"
+grammar = "docs/formats/solver-configuration.abnf"
+codec = "crates/dp-formats/src/dptoml.rs"
+roundtrip = "crates/dp-formats/tests/prop_config.rs"
+fuzz = "fuzz/config_parser/"
+size_limit = "1048576"
+
 [[pending]]
 name = "worker-registry"
 missing = ["grammar", "fuzz"]

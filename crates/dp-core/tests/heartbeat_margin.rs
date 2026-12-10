@@ -30,10 +30,13 @@ fn wrong(s: &Settings, error: ConfigError) -> bool {
         ConfigError::ProofSize => s.certify && (s.proof_megabytes == 0 || s.proof_megabytes > MAX_PROOF_MEGABYTES),
         ConfigError::CheckLimit => s.certify && s.check_limit_given && s.check_limit == 0,
         ConfigError::TraceRetention => s.trace_bounded && s.trace_keep == 0,
+        ConfigError::FastPassBudget => s.fast_budget_given && s.fast_budget == 0,
+        ConfigError::CrossGoalWithoutWithinGoal => s.cross_goal_sharing && !s.within_goal_sharing,
+        ConfigError::SharingNotBuilt => s.within_goal_sharing,
     }
 }
 
-const ERRORS: [ConfigError; 14] = [
+const ERRORS: [ConfigError; 17] = [
     ConfigError::ClusterAddress,
     ConfigError::ClusterRegistry,
     ConfigError::LocalJobs,
@@ -48,6 +51,9 @@ const ERRORS: [ConfigError; 14] = [
     ConfigError::ProofSize,
     ConfigError::CheckLimit,
     ConfigError::TraceRetention,
+    ConfigError::FastPassBudget,
+    ConfigError::CrossGoalWithoutWithinGoal,
+    ConfigError::SharingNotBuilt,
 ];
 
 proptest! {
@@ -112,4 +118,22 @@ fn the_generator_reaches_every_error() {
         }
     }
     assert_eq!(seen.len(), ERRORS.len(), "{seen:?}");
+}
+
+// R1.6 criterion 18: the heartbeat period and the largest delay of a
+// message together stay below the silence limit. An accepted
+// configuration has two heartbeat periods in its silence limit, so the
+// rule holds for every delay below one period.
+proptest! {
+    #![proptest_config(dp_testkit::config::cases("heartbeat_margin_delay", 1000))]
+
+    #[test]
+    fn an_accepted_margin_holds_for_every_delay_below_a_heartbeat(s in valid_settings(), part in 0u64..1_000_000) {
+        prop_assert_eq!(validate_config(&s), None);
+        // Where the silence of the Coordinator is watched.
+        if s.cluster && s.silence_limit > 0 {
+            let delay = part % s.beat_period;
+            prop_assert!(u128::from(s.beat_period) + u128::from(delay) < u128::from(s.silence_limit));
+        }
+    }
 }

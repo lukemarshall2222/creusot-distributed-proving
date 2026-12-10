@@ -116,6 +116,15 @@ pub struct Config {
     /// How often the Front_End sends a heartbeat to the Coordinator.
     pub beat_period: Time,
     pub certify_all: bool,
+    /// The fallback option is `unresolved` (R1.6 criterion 6): once the
+    /// Cluster is lost, a call that the Cluster was to answer is answered
+    /// with what is known of it, and is not run on this machine. Without
+    /// it the fallback is `local` (criterion 5).
+    pub fallback_unresolved: bool,
+    /// The invalid-answer policy is `stop` (R2.2 criterion 16): an accepted
+    /// Invalid answer of an Unpatched_Solver ends its race without a
+    /// winner. Without it the policy is `continue`.
+    pub stop_on_invalid: bool,
     /// The Unpatched_Solver entries of the Lock_File.
     pub unpatched: Vec<UnpatchedSolver>,
     /// `H(canon([]))`, the import-set hash of no imports.
@@ -130,6 +139,8 @@ pub struct State {
     pub phase: Phase,
     /// The Session uses the Cluster (R1.1) and has not fallen back (R1.6).
     pub cluster: bool,
+    /// The Session used the Cluster and lost it (R1.6 criterion 4).
+    pub fell_back: bool,
     pub goals: Vec<GoalId>,
     pub calls: Vec<Call>,
     /// Number of calls whose place is `Local`.
@@ -410,7 +421,27 @@ pub fn decide(evidence: Evidence, ctx: &Context, remote: Option<RemoteFacts>) ->
 #[ensures((^s).goals == s.goals && (^s).verdicts == s.verdicts && (^s).phase == s.phase)]
 fn fall_back(s: &mut State, effects: &mut Vec<Effect>) {
     s.cluster = false;
+    s.fell_back = true;
     let _old = snapshot! { *s };
+    if s.config.fallback_unresolved {
+        // The fallback `unresolved` (R1.6 criterion 6): every call that
+        // the Cluster was answering gets the most informative outcome of
+        // what its race gave so far, and unresolved if it gave nothing.
+        let mut k = 0;
+        #[invariant(k@ <= s.calls@.len())]
+        #[invariant(s.goals == _old.goals && s.verdicts == _old.verdicts && s.phase == _old.phase)]
+        while k < s.calls.len() {
+            if s.calls[k].place == Place::Remote {
+                let call = s.calls.remove(k);
+                stop_racer(s, call.racer, call.rid, effects);
+                let best = most_informative(&call.lost);
+                effects.push(Effect::Answer { rid: call.rid, reply: reply_of(best) });
+            } else {
+                k += 1;
+            }
+        }
+        return;
+    }
     let mut k = 0;
     #[invariant(k@ <= s.calls@.len())]
     #[invariant(s.goals == _old.goals && s.verdicts == _old.verdicts && s.phase == _old.phase)]
@@ -584,7 +615,21 @@ fn conclude(
             };
             if raced {
                 s.calls[k].lost.push(outcome);
-                if s.calls[k].jobs.is_empty() && !s.calls[k].racer {
+                // The invalid-answer policy `stop` (R2.2 criterion 16): an
+                // accepted Invalid answer that is not lemma-dependent ends
+                // the race without a winner.
+                let invalid = match outcome {
+                    Outcome::StandaloneInvalid => true,
+                    _ => false,
+                };
+                if s.config.stop_on_invalid && invalid {
+                    let mut call = s.calls.remove(k);
+                    cancel_jobs(&call, &mut effects);
+                    stop_racer(&mut s, call.racer, call.rid, &mut effects);
+                    call.racer = false;
+                    let best = most_informative(&call.lost);
+                    answer_or_certify(&mut s, call, best, &mut effects);
+                } else if s.calls[k].jobs.is_empty() && !s.calls[k].racer {
                     end_lost_race(&mut s, k, &mut effects);
                 }
             } else {
@@ -686,6 +731,17 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
                 Pass::Later => s.cluster,
                 Pass::Fast => s.cluster && s.config.fast_remote,
             };
+            // A call that the lost Cluster would have answered, under the
+            // fallback `unresolved` (R1.6 criterion 6): it is not run.
+            let escalated = match s.calls[k].pass {
+                Pass::Later => s.fell_back,
+                Pass::Fast => s.fell_back && s.config.fast_remote,
+            };
+            if s.config.fallback_unresolved && escalated {
+                s.calls.remove(k);
+                effects.push(Effect::Answer { rid, reply: reply_of(Outcome::Unresolved) });
+                return done(s, effects, TlaAction::PrintFacts);
+            }
             if remote {
                 // One Job with the configured seed and one for each further
                 // seed of the Portfolio (R2.2).
@@ -936,6 +992,7 @@ impl Machine for FrontEnd {
             config: cfg.clone(),
             phase: Phase::Idle,
             cluster: false,
+            fell_back: false,
             goals: Vec::new(),
             calls: Vec::new(),
             local_running: 0,

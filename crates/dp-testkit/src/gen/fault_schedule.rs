@@ -79,11 +79,15 @@ pub fn fair(nodes: u32, until: u64, most: usize) -> impl Strategy<Value = Vec<(u
     })
 }
 
+/// D, the largest delay of a message in the fault model of the simulation
+/// (R1.6), in microseconds.
+pub const MAX_DELAY: u64 = 30_000;
+
 /// A network: half of the time without loss, half of the time without
 /// duplicates, with delays between 50 microseconds and at most 30
 /// milliseconds.
 pub fn network() -> impl Strategy<Value = Faults> {
-    (prop_oneof![Just(0u32), 0u32..200_000], prop_oneof![Just(0u32), 0u32..200_000], 100u64..30_000)
+    (prop_oneof![Just(0u32), 0u32..200_000], prop_oneof![Just(0u32), 0u32..200_000], 100u64..MAX_DELAY)
         .prop_map(|(loss, duplicate, max_delay)| Faults { loss, duplicate, min_delay: 50, max_delay })
 }
 

@@ -12,7 +12,7 @@ use std::{path::Path, time::Duration};
 use dp_core::config::{validate_config, ConfigError, Settings, MAX_SEEDS};
 use dp_formats::{
     cluster::{from_hex, Registry},
-    dptoml::{cluster_address, FirstPass, ProjectConfig, RetentionOption},
+    dptoml::{cluster_address, cluster_option, ClusterSource, Fallback, FirstPass, InvalidAnswer, ProjectConfig, RetentionOption},
 };
 use dp_shell::trace::Retention;
 
@@ -29,6 +29,12 @@ pub struct Options {
     pub portfolio: Vec<Member>,
     pub fast_remote: bool,
     pub local_racer: bool,
+    /// The fallback option is `unresolved` (R1.6 criterion 6).
+    pub fallback_unresolved: bool,
+    /// The invalid-answer policy is `stop` (R2.2 criterion 16).
+    pub stop_on_invalid: bool,
+    /// The Local_Fast_Pass time budget, when one is configured.
+    pub fast_budget: Option<Duration>,
     /// The checker of certification, when certification is on.
     pub checker: Option<dp_cert::Checker>,
     pub certify_all: bool,
@@ -48,6 +54,11 @@ struct Value<T> {
     shown: String,
 }
 
+/// Where the environment variables are read from: the process, or what a
+/// test says. The answer is the value, nothing when the variable is not
+/// set, or an error when its value is no text.
+pub type Source<'a> = &'a dyn Fn(&str) -> Result<Option<String>, String>;
+
 fn env_text(name: &str) -> Result<Option<String>, String> {
     match std::env::var(name) {
         Ok(text) => Ok(Some(text)),
@@ -58,13 +69,14 @@ fn env_text(name: &str) -> Result<Option<String>, String> {
 
 /// The value of an option: the environment, then the file, then the default.
 fn pick<T: Copy + std::fmt::Display>(
+    source: Source,
     option: &str,
     env: &str,
     parse: impl Fn(&str) -> Option<T>,
     file: Option<T>,
     default: T,
 ) -> Result<Value<T>, String> {
-    if let Some(text) = env_text(env)? {
+    if let Some(text) = source(env)? {
         let value = parse(&text).ok_or_else(|| format!("{option} ({env}) = {text:?}: not a valid value"))?;
         return Ok(Value { value, shown: format!("{option} ({env}) = {text}") });
     }
@@ -79,43 +91,67 @@ fn seconds(text: &str) -> Option<f64> {
 }
 
 /// Loads and validates the configuration of the Session in `dir`.
-pub fn load(dir: &Path) -> Result<Options, String> {
+pub fn load(dir: &Path, cluster_flag: Option<&str>) -> Result<Options, String> {
+    load_with(dir, &env_text, cluster_flag)
+}
+
+/// `load`, with the environment variables from `source`. `cluster_flag`
+/// is the value of the command-line flag `--cluster`, when it was given.
+pub fn load_with(dir: &Path, source: Source, cluster_flag: Option<&str>) -> Result<Options, String> {
     let file = match std::fs::read_to_string(dir.join("dp.toml")) {
         Ok(text) => ProjectConfig::parse(&text).map_err(|e| e.to_string())?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => ProjectConfig::default(),
         Err(e) => return Err(format!("dp.toml: {e}")),
     };
     let text = |option: &str, env: &str, file: &Option<String>| -> Result<Option<Value<String>>, String> {
-        Ok(match (env_text(env)?, file) {
+        Ok(match (source(env)?, file) {
             (Some(value), _) => Some(Value { shown: format!("{option} ({env}) = {value:?}"), value }),
             (None, Some(value)) => Some(Value { shown: format!("{option} (dp.toml) = {value:?}"), value: value.clone() }),
             (None, None) => None,
         })
     };
-    let address = text("cluster.address", "DP_CLUSTER", &file.cluster.address)?;
+    // The cluster option: the flag, then the variable, then the file
+    // (R1.1 criterion 9).
+    let from_env = source("DP_CLUSTER")?;
+    let address = cluster_option(cluster_flag, from_env.as_deref(), file.cluster.address.as_deref()).map(|(from, value)| {
+        let shown = match from {
+            ClusterSource::Flag => format!("cluster.address (--cluster) = {value:?}"),
+            ClusterSource::Environment => format!("cluster.address (DP_CLUSTER) = {value:?}"),
+            ClusterSource::File => format!("cluster.address (dp.toml) = {value:?}"),
+        };
+        Value { value: value.to_string(), shown }
+    });
     let registry = text("cluster.registry", "DP_REGISTRY", &file.cluster.registry)?;
     let operator_key = text("cluster.operator_key", "DP_OPERATOR_KEY", &file.cluster.operator_key)?;
     let default_jobs = std::thread::available_parallelism().map_or(1, |n| n.get() as u64 / 2).max(1);
-    let jobs = pick("local.jobs", "DP_JOBS", |t| t.parse().ok(), file.local.jobs, default_jobs)?;
+    let jobs = pick(source, "local.jobs", "DP_JOBS", |t| t.parse().ok(), file.local.jobs, default_jobs)?;
     let seeds =
-        pick("cluster.portfolio_seeds", "DP_PORTFOLIO_SEEDS", |t| t.parse().ok(), file.cluster.portfolio_seeds, 1)?;
+        pick(source, "cluster.portfolio_seeds", "DP_PORTFOLIO_SEEDS", |t| t.parse().ok(), file.cluster.portfolio_seeds, 1)?;
     let margin =
-        pick("cluster.job_margin_seconds", "DP_JOB_MARGIN_SECONDS", seconds, file.cluster.job_margin_seconds, 30.0)?;
-    let silence = pick("cluster.silence_seconds", "DP_SILENCE_SECONDS", seconds, file.cluster.silence_seconds, 10.0)?;
-    let beat = pick("cluster.beat_seconds", "DP_BEAT_SECONDS", seconds, file.cluster.beat_seconds, 2.0)?;
+        pick(source, "cluster.job_margin_seconds", "DP_JOB_MARGIN_SECONDS", seconds, file.cluster.job_margin_seconds, 30.0)?;
+    let silence = pick(source, "cluster.silence_seconds", "DP_SILENCE_SECONDS", seconds, file.cluster.silence_seconds, 10.0)?;
+    let beat = pick(source, "cluster.beat_seconds", "DP_BEAT_SECONDS", seconds, file.cluster.beat_seconds, 2.0)?;
     let certify_all = pick(
+        source,
         "certification.certify_all",
         "DP_CERTIFY_ALL",
-        |t| t.parse().ok(),
+        // `on` and `off`, as R5.5 criterion 5 names the values, and the
+        // two words of a TOML boolean.
+        |t| match t {
+            "on" | "true" => Some(true),
+            "off" | "false" => Some(false),
+            _ => None,
+        },
         file.certification.certify_all,
         false,
     )?;
     let certify =
-        pick("certification.enabled", "DP_CERTIFY", |t| t.parse().ok(), file.certification.enabled, false)?;
-    let check_given = env_text("DP_CHECK_SECONDS")?.is_some() || file.certification.check_seconds.is_some();
+        pick(source, "certification.enabled", "DP_CERTIFY", |t| t.parse().ok(), file.certification.enabled, false)?;
+    let check_given = source("DP_CHECK_SECONDS")?.is_some() || file.certification.check_seconds.is_some();
     let check =
-        pick("certification.check_seconds", "DP_CHECK_SECONDS", seconds, file.certification.check_seconds, 0.0)?;
+        pick(source, "certification.check_seconds", "DP_CHECK_SECONDS", seconds, file.certification.check_seconds, 0.0)?;
     let proof_megabytes = pick(
+        source,
         "certification.proof_megabytes",
         "DP_PROOF_MEGABYTES",
         |t| t.parse().ok(),
@@ -124,8 +160,8 @@ pub fn load(dir: &Path) -> Result<Options, String> {
     )?;
     // The checker and its signature files come from the environment of the
     // pinned tools, not from the project.
-    let ethos = env_text("DP_ETHOS")?.unwrap_or_else(|| "ethos".to_string());
-    let signature = env_text("DP_CPC_SIGNATURE")?;
+    let ethos = source("DP_ETHOS")?.unwrap_or_else(|| "ethos".to_string());
+    let signature = source("DP_CPC_SIGNATURE")?;
     let checker = match (dp_shell::solver::find_executable(&ethos), &signature) {
         (Ok(ethos), Some(signature)) if std::path::Path::new(signature).join("Cpc.eo").is_file() => {
             Some(dp_cert::Checker { ethos, signature: signature.into() })
@@ -133,7 +169,7 @@ pub fn load(dir: &Path) -> Result<Options, String> {
         _ => None,
     };
     let trace_file = text("tracing.file", "DP_TRACE", &file.tracing.file)?;
-    let retention = match (env_text("DP_TRACE_RETENTION")?, file.tracing.retention) {
+    let retention = match (source("DP_TRACE_RETENTION")?, file.tracing.retention) {
         (Some(t), _) if t == "complete" => RetentionOption::Complete,
         (Some(t), _) if t == "bounded" => RetentionOption::Bounded,
         (Some(t), _) => {
@@ -142,7 +178,7 @@ pub fn load(dir: &Path) -> Result<Options, String> {
         (None, Some(r)) => r,
         (None, None) => RetentionOption::Bounded,
     };
-    let keep = pick("tracing.keep", "DP_TRACE_KEEP", |t| t.parse().ok(), file.tracing.keep, 1000)?;
+    let keep = pick(source, "tracing.keep", "DP_TRACE_KEEP", |t| t.parse().ok(), file.tracing.keep, 1000)?;
 
     // The Portfolio: every name is a Solver_Configuration of the file, and
     // neither list has a name twice (R2.1 criteria 3 to 5).
@@ -163,7 +199,7 @@ pub fn load(dir: &Path) -> Result<Options, String> {
     if file.portfolio.race.as_ref().is_some_and(Vec::is_empty) {
         return Err("portfolio.race (dp.toml) = []: a Portfolio has at least one member".to_string());
     }
-    let first_pass = match (env_text("DP_FIRST_PASS")?, file.portfolio.first_pass) {
+    let first_pass = match (source("DP_FIRST_PASS")?, file.portfolio.first_pass) {
         (Some(t), _) if t == "cluster" => (FirstPass::Cluster, "portfolio.first_pass (DP_FIRST_PASS) = cluster"),
         (Some(t), _) if t == "local" => (FirstPass::Local, "portfolio.first_pass (DP_FIRST_PASS) = local"),
         (Some(t), _) => return Err(format!("portfolio.first_pass (DP_FIRST_PASS) = {t:?}: not local or cluster")),
@@ -172,12 +208,32 @@ pub fn load(dir: &Path) -> Result<Options, String> {
     };
 
     let local_member = pick(
+        source,
         "portfolio.local_member",
         "DP_LOCAL_MEMBER",
         |t| t.parse().ok(),
         file.portfolio.local_member,
         false,
     )?;
+
+    // The Local_Fast_Pass budget, the fallback, the invalid-answer policy
+    // and the sharing options.
+    let fast_given = source("DP_FAST_PASS_SECONDS")?.is_some() || file.local.fast_pass_seconds.is_some();
+    let fast = pick(source, "local.fast_pass_seconds", "DP_FAST_PASS_SECONDS", seconds, file.local.fast_pass_seconds, 0.0)?;
+    let fallback = match (source("DP_FALLBACK")?, file.cluster.fallback) {
+        (Some(t), _) => Fallback::parse(&t)
+            .ok_or_else(|| format!("cluster.fallback (DP_FALLBACK) = {t:?}: not local or unresolved"))?,
+        (None, Some(f)) => f,
+        (None, None) => Fallback::Local,
+    };
+    let invalid_answer = match (source("DP_INVALID_ANSWER")?, file.portfolio.invalid_answer) {
+        (Some(t), _) => InvalidAnswer::parse(&t)
+            .ok_or_else(|| format!("portfolio.invalid_answer (DP_INVALID_ANSWER) = {t:?}: not continue or stop"))?,
+        (None, Some(p)) => p,
+        (None, None) => InvalidAnswer::Continue,
+    };
+    let within = pick(source, "sharing.within_goal", "DP_SHARING_WITHIN_GOAL", |t| t.parse().ok(), file.sharing.within_goal, false)?;
+    let cross = pick(source, "sharing.cross_goal", "DP_SHARING_CROSS_GOAL", |t| t.parse().ok(), file.sharing.cross_goal, false)?;
 
     let micros = |s: f64| (s * 1e6) as u64;
     let parsed_address = address.as_ref().and_then(|a| cluster_address(&a.value));
@@ -200,11 +256,18 @@ pub fn load(dir: &Path) -> Result<Options, String> {
         check_limit: micros(check.value),
         trace_bounded: retention == RetentionOption::Bounded,
         trace_keep: keep.value,
+        fast_budget_given: fast_given,
+        fast_budget: micros(fast.value),
+        within_goal_sharing: within.value,
+        cross_goal_sharing: cross.value,
     };
     if let Some(error) = validate_config(&settings) {
         let shown = |v: &Option<Value<String>>| v.as_ref().map_or(String::new(), |v| v.shown.clone());
         return Err(match error {
-            ConfigError::ClusterAddress => format!("{}: not HOST:PORT", shown(&address)),
+            ConfigError::ClusterAddress => format!(
+                "{}: not a Proof_Server address tcp://HOST:PORT (a DNS name, an IPv4 address or a bracketed IPv6 address, and a port from 1 to 65535)",
+                shown(&address)
+            ),
             ConfigError::ClusterRegistry => format!(
                 "{}: the cluster option needs cluster.registry (DP_REGISTRY) and cluster.operator_key (DP_OPERATOR_KEY)",
                 shown(&address)
@@ -240,6 +303,13 @@ pub fn load(dir: &Path) -> Result<Options, String> {
             ),
             ConfigError::CheckLimit => format!("{}: the time limit of the checker must be positive", check.shown),
             ConfigError::TraceRetention => format!("{}: the bounded setting keeps at least one record", keep.shown),
+            ConfigError::FastPassBudget => format!("{}: the Local_Fast_Pass budget must be a positive time", fast.shown),
+            ConfigError::CrossGoalWithoutWithinGoal => {
+                format!("{} with {}: cross-goal sharing needs within-goal sharing", cross.shown, within.shown)
+            }
+            ConfigError::SharingNotBuilt => {
+                format!("{}: sharing is not part of this build; the option cannot be on", within.shown)
+            }
         });
     }
 
@@ -268,6 +338,9 @@ pub fn load(dir: &Path) -> Result<Options, String> {
         portfolio,
         fast_remote: first_pass.0 == FirstPass::Cluster,
         local_racer: local_member.value,
+        fallback_unresolved: fallback == Fallback::Unresolved,
+        stop_on_invalid: invalid_answer == InvalidAnswer::Stop,
+        fast_budget: fast_given.then(|| Duration::from_secs_f64(fast.value)),
         checker: if certify.value { checker } else { None },
         certify_all: certify_all.value,
         check_limit: check_given.then(|| Duration::from_secs_f64(check.value)),
