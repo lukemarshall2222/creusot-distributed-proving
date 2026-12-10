@@ -5,7 +5,7 @@
 //! | Generator | Module | State |
 //! |---|---|---|
 //! | `arb_result` | `result` | Results with single-field mutations |
-//! | `arb_cache_entry` | `cache_entry` | entries; one changed field |
+//! | `arb_cache_entry` | `cache_entry`, `run_description` | entries and run descriptions; one changed field |
 //! | `arb_coordinator_ops` | `coordinator_ops` | inputs of the Coordinator machine |
 //! | (formats) | `sexp`, `message`, `dispatch`, `proofjson` | values of the exchanged formats, for the round-trip tests |
 //! | `arb_checker_tuple` | `checker_tuple` | the facts of a checker run |
@@ -23,5 +23,6 @@ pub mod fault_schedule;
 pub mod message;
 pub mod proofjson;
 pub mod result;
+pub mod run_description;
 pub mod session_events;
 pub mod sexp;

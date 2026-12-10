@@ -72,3 +72,11 @@ fn an_encoding_is_accepted_for_itself() {
     let stored = any_atoms();
     assert!(lookup_ok(&stored, &stored));
 }
+
+// No harness for `encode_key`: two harnesses over run descriptions with
+// byte strings of at most one byte and at most one option (two
+// descriptions with one encoding are one; the import mark changes the
+// encoding) were tried on 2026-12-10, and Kani's solver decided neither
+// within ten minutes, because the encoding is built in vectors. Creusot
+// proves the injectivity of the encoding for all inputs
+// (`encoding_injective`), and `prop_cache_key.rs` tests it.
