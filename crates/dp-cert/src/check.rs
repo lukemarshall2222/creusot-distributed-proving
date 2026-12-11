@@ -16,14 +16,39 @@ use std::{
     time::Duration,
 };
 
-use dp_formats::hash::{self, Hash};
+use dp_formats::{
+    hash::{self, Hash},
+    tcb::{self, CheckerEntry},
+};
 
 use crate::run;
 
+/// The TCB_Document that this build was made with. A Session and a replay
+/// take the checker's option list from it (R5.3 criterion 2); it is part
+/// of the program, so that no file found at run time can change it.
+pub const TCB_DOCUMENT: &str = include_str!("../../../docs/tcb.toml");
+
+/// The checker entry of the CPC format in the TCB_Document.
+pub fn checker_entry() -> Result<CheckerEntry, tcb::Error> {
+    let entries = tcb::checkers(TCB_DOCUMENT.as_bytes(), tcb::LIMIT)?;
+    tcb::checker(&entries, "cpc").cloned()
+}
+
 /// The command line of a check of a certificate, in the same form: `%r` is
-/// the reference and `%f` the proof.
-pub fn check_command(ethos: &str, signature: &Path) -> String {
-    format!("'{ethos}' '--include={}' --reference=%r --require-proof-of-false %f", signature.join("Cpc.eo").display())
+/// the reference and `%f` the proof. The options are those of the entry,
+/// in its order, and no others.
+pub fn check_command(ethos: &str, signature: &Path, entry: &CheckerEntry) -> String {
+    let mut command = format!("'{ethos}'");
+    let signature = signature.display().to_string();
+    for (option, written) in entry.arguments(&signature, "%r").iter().zip(&entry.options) {
+        // A word with a path is quoted; `%r` stands outside quotes.
+        if written.contains(tcb::SIGNATURE) {
+            command.push_str(&format!(" '{option}'"));
+        } else {
+            command.push_str(&format!(" {option}"));
+        }
+    }
+    command + " %f"
 }
 
 /// Whether what the checker printed and its exit status are an acceptance.
@@ -60,11 +85,10 @@ impl Checker {
         let certificate = tmp.join("proof.cpc");
         fs::write(&reference, goal)?;
         fs::write(&certificate, proof)?;
+        let entry = checker_entry().map_err(io::Error::other)?;
         let mut command = Command::new(&self.ethos);
         command
-            .arg(format!("--include={}", self.signature.join("Cpc.eo").display()))
-            .arg(format!("--reference={}", reference.display()))
-            .arg("--require-proof-of-false")
+            .args(entry.arguments(&self.signature.display().to_string(), &reference.display().to_string()))
             .arg(&certificate);
         let Some((status, output)) = run(&mut command, limit, &tmp.join("ethos.out"))? else { return Ok(false) };
         Ok(accepted(status.and_then(|s| u32::try_from(s).ok()), &output))

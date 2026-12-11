@@ -100,5 +100,5 @@ reason = "R5.3 and R5.4 are in scope. The classifier of the checker's output is 
 
 [[pending]]
 name = "tcb-checker-entries"
-missing = ["grammar", "codec", "roundtrip", "fuzz"]
-reason = "R7.8 is in scope. docs/tcb.toml is read by tools/tcb-check only; its checker entries have no codec in dp-formats."
+missing = ["grammar", "roundtrip", "fuzz"]
+reason = "R7.8 is in scope. The checker entries of docs/tcb.toml are decoded and checked by crates/dp-formats/src/tcb.rs (with unit tests), which the Front_End, dp-replay and tools/tcb-check use; plan task 23.1 adds the grammar, the round-trip cases and the fuzz target."

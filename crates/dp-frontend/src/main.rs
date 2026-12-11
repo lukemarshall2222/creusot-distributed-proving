@@ -54,6 +54,12 @@ fn main() -> ExitCode {
         },
         Err(e) => return fail(format!("{}: {e}", PathBuf::from(lock_path).display())),
     };
+    // The TCB_Document of this build (R7.8): its checker entries are read
+    // at the start of every Session, whether or not a checker will run.
+    let checkers = match dp_formats::tcb::checkers(dp_cert::TCB_DOCUMENT.as_bytes(), dp_formats::tcb::LIMIT) {
+        Ok(checkers) => checkers,
+        Err(e) => return fail(e),
+    };
     let dir = match std::env::current_dir() {
         Ok(dir) => dir,
         Err(e) => return fail(e),
@@ -90,6 +96,10 @@ fn main() -> ExitCode {
                     ethos: checker.ethos.to_string_lossy().into_owned(),
                     signature: checker.signature,
                     signature_hash,
+                    entry: match dp_formats::tcb::checker(&checkers, "cpc") {
+                        Ok(entry) => entry.clone(),
+                        Err(e) => return fail(e.to_string()),
+                    },
                     check_micros: options.check_limit.map(|d| d.as_micros() as u64),
                     proof_limit: options.proof_limit,
                     rules: std::sync::Arc::new(rules),

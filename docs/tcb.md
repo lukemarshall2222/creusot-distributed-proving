@@ -24,6 +24,12 @@ Generated from `docs/tcb.toml` by `tcb-check --write`; do not edit.
 | rust-toolchain | every label | NG-4 | Compiles the System: the decision core that Creusot proves is trusted as compiled. |
 | rust-libraries | every label | NG-4 | The Rust libraries that the System is built with, as Cargo.lock pins them: hashing, signatures, parsing of configuration files. |
 
+## Checkers
+
+| Format | Checker | Options | Signature files | Banned options |
+|---|---|---|---|---|
+| cpc | ethos | `--include=<signature>/Cpc.eo` `--reference=<input>` `--require-proof-of-false` | `Cpc.eo` | `--reference-define-fun` `--no-rule-sym-table` |
+
 ## Items
 
 | Item | Kind | Status | Cited by | Summary |

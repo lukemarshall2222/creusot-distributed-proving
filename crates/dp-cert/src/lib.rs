@@ -20,7 +20,7 @@ use std::{
 pub mod check;
 pub mod fragment;
 
-pub use check::{accepted, check_command, has_trusted_step, tree_hash, Checker};
+pub use check::{accepted, check_command, checker_entry, has_trusted_step, tree_hash, Checker, TCB_DOCUMENT};
 
 use dp_formats::{
     hash::{self, Hash},
@@ -378,7 +378,7 @@ mod tests {
             assert!(produce.contains(option), "{option}");
         }
         assert!(PROOF_OPTIONS.contains(&"--no-proof-allow-trust") && PROOF_OPTIONS.contains(&"--proof-format=cpc"));
-        let check = check_command("/bin/ethos", Path::new("/sig"));
+        let check = check_command("/bin/ethos", Path::new("/sig"), &checker_entry().unwrap());
         assert_eq!(check, "'/bin/ethos' '--include=/sig/Cpc.eo' --reference=%r --require-proof-of-false %f");
     }
 

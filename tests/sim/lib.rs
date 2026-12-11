@@ -457,6 +457,11 @@ impl Cluster {
             local_racer: local_member,
             certification: certify.then(|| session::Certification {
                 ethos: "ethos".into(),
+                entry: {
+                    let document = include_bytes!("../../docs/tcb.toml");
+                    let entries = dp_formats::tcb::checkers(document, dp_formats::tcb::LIMIT).unwrap();
+                    dp_formats::tcb::checker(&entries, "cpc").unwrap().clone()
+                },
                 signature: "signature".into(),
                 signature_hash: BINARY_HASH,
                 check_micros: None,

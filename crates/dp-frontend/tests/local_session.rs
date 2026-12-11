@@ -457,3 +457,164 @@ fn the_limits_of_certification_are_options() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// What a test of an Invalid answer runs with.
+struct InvalidAnswer {
+    dir: PathBuf,
+    /// The directory of the stand-in, to be first on PATH.
+    bin: PathBuf,
+    /// A Why3 configuration whose Alt-Ergo has a Driver that reads Invalid.
+    why3_conf: PathBuf,
+    /// A Lock_File that pins the stand-in as the Unpatched_Solver Alt-Ergo.
+    lock: String,
+    stand_in: dp_formats::hash::Hash,
+}
+
+/// A project with two provable Goals, a stand-in for Alt-Ergo that
+/// answers Invalid for the Goal `Conflict` and is Alt-Ergo otherwise, and
+/// a Driver that reads that answer.
+///
+/// None of the pinned Drivers of Alt-Ergo 2.6, Z3, cvc5 and CVC4 has a
+/// pattern for Invalid: with them a prover that finds a counterexample
+/// answers Unknown. The Driver here is the pinned one of Alt-Ergo with
+/// the pattern that Why3's Driver of older Alt-Ergo versions has.
+fn project_with_an_invalid_answer(name: &str, provers: &str, lock: &str) -> Option<InvalidAnswer> {
+    use std::os::unix::fs::PermissionsExt;
+    let home = std::env::var_os("DP_CREUSOT_HOME").map(PathBuf::from);
+    let datadir = Command::new("why3").arg("--print-datadir").output().ok().filter(|o| o.status.success());
+    let (Some(home), Some(datadir)) = (home, datadir) else {
+        assert!(std::env::var_os("DP_REQUIRE_TOOLS").is_none(), "DP_CREUSOT_HOME is not set, or why3 is not on PATH");
+        return None;
+    };
+    let datadir = PathBuf::from(String::from_utf8(datadir.stdout).unwrap().trim());
+    let dir = project(name, provers);
+    fs::write(
+        dir.join("arith.mlw"),
+        "module Arith\n  use int.Int\n\n  goal Easy: forall x y: int. x + y = y + x\n\n  goal Conflict: forall x: int. x + 271828 > x\nend\n",
+    )
+    .unwrap();
+    let real = dp_shell::solver::find_executable("alt-ergo").unwrap();
+    let bin = dir.join("stand-in");
+    fs::create_dir_all(&bin).unwrap();
+    let script = format!(
+        "#!/bin/sh\nfor last; do :; done\nif grep -q 271828 \"$last\" 2>/dev/null; then\n  \
+         echo '; File \"goal\", line 1, characters 1-2: Invalid'\n  exit 0\nfi\nexec '{}' \"$@\"\n",
+        real.display()
+    );
+    fs::write(bin.join("alt-ergo"), &script).unwrap();
+    fs::set_permissions(bin.join("alt-ergo"), fs::Permissions::from_mode(0o755)).unwrap();
+    let driver = dir.join("invalid.drv");
+    fs::write(
+        &driver,
+        format!(
+            "import \"{}\"\ninvalid \"^; File \\\".*\\\", line [0-9]+, characters [0-9]+-[0-9]+: ?Invalid\"\n",
+            datadir.join("drivers/alt_ergo_26.drv").display()
+        ),
+    )
+    .unwrap();
+    let conf = fs::read_to_string(home.join("creusot_why3.conf")).unwrap();
+    assert!(conf.contains("driver = \"alt_ergo_26\""), "{conf}");
+    let why3_conf = dir.join("why3.conf");
+    fs::write(&why3_conf, conf.replacen("driver = \"alt_ergo_26\"", &format!("driver = \"{}\"", driver.display()), 1))
+        .unwrap();
+    let pinned = dp_formats::hash::sha256(&fs::read(&real).unwrap()).to_hex();
+    let stand_in = dp_formats::hash::sha256(script.as_bytes());
+    assert!(lock.contains(&pinned), "the Lock_File does not pin the Alt-Ergo on PATH");
+    Some(InvalidAnswer { dir, bin, why3_conf, lock: lock.replace(&pinned, &stand_in.to_hex()), stand_in })
+}
+
+fn prove_invalid(p: &InvalidAnswer, why3find: &Path) -> Output {
+    let lock_path = p.dir.join("lock.toml");
+    fs::write(&lock_path, &p.lock).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dp-frontend"))
+        .args(["prove", "--no-autodetect", "--no-autoload", "-f", "arith.mlw"])
+        .current_dir(&p.dir)
+        .env("PATH", format!("{}:{}", p.bin.display(), std::env::var("PATH").unwrap()))
+        .env("WHY3CONFIG", &p.why3_conf)
+        .env("DP_WHY3FIND", why3find)
+        .env("DP_LOCK", &lock_path)
+        .output()
+        .unwrap();
+    fs::remove_file(lock_path).unwrap();
+    out
+}
+
+/// R7.2 criteria 7, 8, 11 and 12, R2.2 criterion 19: one prover answers
+/// Invalid for a Goal and another proves it. The Goal keeps its proof
+/// label, its entry has the conflict field and lists the Invalid answer,
+/// the Session reports the conflict, and it does not end as a success
+/// although every Goal is proved.
+// P-ID: P7.2.5, P7.2.8, P7.2.9
+#[test]
+fn a_proof_and_an_invalid_answer_for_one_goal_are_a_conflict() {
+    use dp_formats::proofjson::Place;
+    let Some((why3find, lock)) = env() else { return };
+    let Some(p) = project_with_an_invalid_answer("conflict", r#""alt-ergo", "z3""#, &lock) else { return };
+    let (dir, stand_in) = (p.dir.clone(), p.stand_in);
+    let out = prove_invalid(&p, &why3find);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // why3find proved every Goal; the status is the Front_End's.
+    assert!(stderr.contains("Theory arith.Arith: ✔ (2)"), "{stderr}");
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("dp-frontend: conflict: "), "{stderr}");
+    assert!(stderr.contains("Arith.Conflict : labelled proved-standalone, and alt-ergo answered Invalid"), "{stderr}");
+    assert!(stderr.contains("dp-frontend: 1 Goals have a proof label and an Invalid answer"), "{stderr}");
+    assert!(stderr.contains("Goals by label: 2 proved-standalone"), "{stderr}");
+    let proofs = proofs(&dir).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&proofs).unwrap();
+    let goals = &file["proofs"]["Arith"];
+    let entry = |goal: &str| DpEntry::from_member(goals[goal]["dp"].as_str().unwrap(), 1 << 20).unwrap();
+    // The label is the one that the proof gives (criterion 8), and the
+    // proof is the other prover's.
+    let conflict = entry("Conflict");
+    assert_eq!(conflict.label, "proved-standalone");
+    assert!(conflict.conflict);
+    assert_eq!(goals["Conflict"]["prover"].as_str().map(|p| p.split('@').next().unwrap()), Some("z3"), "{proofs}");
+    assert_eq!(conflict.replay.len(), 1);
+    assert_eq!(conflict.replay[0].prover, "z3");
+    // The Invalid field names the run that answered Invalid.
+    assert_eq!(conflict.invalid.len(), 1, "{:?}", conflict.invalid);
+    assert_eq!(conflict.invalid[0].prover, "alt-ergo");
+    assert_eq!(conflict.invalid[0].binary_hash, stand_in);
+    assert_eq!(conflict.invalid[0].place, Place::Local);
+    // A Goal without an Invalid answer has neither field.
+    let easy = entry("Easy");
+    assert_eq!(easy.label, "proved-standalone");
+    assert!(!easy.conflict && easy.invalid.is_empty());
+    // A second Session takes the Results from the Result_Cache, the
+    // Invalid one too: the conflict is found again.
+    let out = prove_invalid(&p, &why3find);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("dp-frontend: 1 Goals have a proof label and an Invalid answer"), "{stderr}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// R7.2 criterion 11: an Invalid answer is listed in the entry of its
+/// Goal whatever the Goal's label. Here no other prover proves the Goal:
+/// its outcome is the Invalid answer, there is no conflict, and no reader
+/// takes the Goal as proved.
+// P-ID: P7.2.8
+#[test]
+fn an_invalid_answer_without_a_proof_is_the_outcome_of_its_goal() {
+    let Some((why3find, lock)) = env() else { return };
+    let Some(p) = project_with_an_invalid_answer("invalid", r#""alt-ergo""#, &lock) else { return };
+    let dir = p.dir.clone();
+    let out = prove_invalid(&p, &why3find);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("Theory arith.Arith: ✘ (1/2)"), "{stderr}");
+    assert!(!stderr.contains("conflict"), "{stderr}");
+    assert!(stderr.contains("Goals by label: 1 invalid, 1 proved-standalone"), "{stderr}");
+    let proofs = proofs(&dir).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&proofs).unwrap();
+    let goals = &file["proofs"]["Arith"];
+    let entry = DpEntry::from_member(goals["Conflict"]["dp"].as_str().unwrap(), 1 << 20).unwrap();
+    assert_eq!(entry.label, "invalid");
+    assert!(!entry.conflict);
+    assert!(entry.replay.is_empty());
+    assert!(!entry.invalid.is_empty());
+    assert!(entry.invalid.iter().all(|i| i.prover == "alt-ergo" && i.binary_hash == p.stand_in), "{:?}", entry.invalid);
+    assert!(goals["Conflict"].get("prover").is_none(), "{proofs}");
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -91,7 +91,7 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - _Requirements: 40.2, 40.3, 40.4, 40.6, 40.7, 40.8, 40.10, 40.11, 40.12, 39.7, 42.5, 42.6, 42.7_
     - _Properties: 37_
 
-  - [-] 2.3 Write the traceability-checker self-test with seeded mutations
+  - [x] 2.3 Write the traceability-checker self-test with seeded mutations
     - **Property 37: Every requirement is mechanically verified and the tests catch bugs** (traceability part)
     - Unit tests plus a self-test on mutated copies of `requirements.md`, `docs/traceability.toml` and the workflow: every change of P7.11.6 must fail the check, including scope-aware cases (a missing artifact fails only for in-scope rows)
     - Scope-switch cases (P7.11.11): adding the last missing artifact of a deferred row without switching the row fails `ci/traceability`, a missing artifact of a deferred row alone does not, and a directory artifact counts as existing only when it holds a tracked file
@@ -114,14 +114,14 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - Since 2026-11-26: `tools/lock-check/tests/self_test.rs` (7 tests) and `tools/patch-check/tests/self_test.rs` (4 tests) on changed copies of this repository's `deps/lock.toml`, `expected.toml`, `Cargo.lock` and patches: each of the 17 tools without its entry; each entry without its hash line, with an empty or malformed hash, and without a platform; each patched build marked as an Unpatched_Solver; an entry of an unlisted tool, a second entry, another kind, a pending tool that is pinned; a changed `Cargo.lock`; the evidence of each Unpatched_Solver with two equal rebuilds, one rebuild, differing rebuilds and a right and a wrong published checksum; each header field of each patch removed; each dependency at and one line over the limit of changed lines; a patch that no entry names, an entry that names no patch, a patched build without a hash. Open: the dynamic part of `ci/repro-build` (the builds themselves), which needs Linux
     - **Validates: Requirements 36.1, 36.2, 36.6, 36.8, 36.9, 37.1, 37.2, 37.5, 37.6, 37.7, 37.8, 38.1, 38.2, 38.3, 38.4**
 
-  - [-] 2.6 Implement `tools/purity-check/` (C20)
+  - [x] 2.6 Implement `tools/purity-check/` (C20)
     - Dependency closure of dp-core against the allow-list; syntax scan for banned interfaces (file, network, clock, randomness, threads, processes, global mutable state); `registry.toml` against the public functions of dp-core and the in-scope rows (R7.3)
     - As built (2026-11-25): `tools/purity-check/` with `allow.toml` (creusot-std and what it depends on), a scan of dp-core's sources for names of files, network, clocks, randomness, threads, processes, environment, output, statics, `unsafe` and foreign code (comments and string contents are not scanned), and `registry.toml`, which must list exactly the 28 public functions of dp-core, 20 of them as decision functions with what they decide. Open: the comparison of the registry with the rows in scope
     - Since 2026-11-26: the registry is compared with the rows in scope (R7.3 criterion 4, P7.3.4): every function that `docs/traceability.toml` names for a requirement in scope is a registered decision function of dp-core. A function that dp-core does not have can be recorded under `[[missing]]` with its requirement and a reason, and is then printed on every run; the record fails once the function exists or is no longer owed. The first run found one: `fragment_ok`, which R5.3 names. It was written the same day (see 16.x below and `crates/dp-core/src/fragment.rs`), so nothing is recorded as missing
     - _Requirements: 32.2, 32.3, 32.4_
     - _Properties: 35_
 
-  - [-] 2.7 Implement `tools/patch-check/` (C20)
+  - [x] 2.7 Implement `tools/patch-check/` (C20)
     - Patch headers (purpose, requirement IDs, upstream status), application to the pinned upstream version, build, changed lines per dependency at most `<TBD-21>`, Lock_File hashes of patched builds, no patched build marked Unpatched_Solver (R7.9, R7.7 criterion 8)
     - Switch row R7.9 to in scope with the switch step (Notes): `tools/patch-check/` is its only artifact (R7.11 criterion 12)
     - As built (2026-11-26): `tools/patch-check/` does the static part: the header fields of each patch, at most 600 changed lines per dependency (a working value for `<TBD-21>`; the why3find patch has 402), every patch named by a Lock_File entry and every named patch there, and no patched build without a pinned hash or marked Unpatched_Solver; with unit tests of each seeded fault. It runs in `ci/jobs/trust.sh`. That a patch applies and builds stays in `ci/jobs/patches.sh`, which needs the Nix builds. Row R7.9 switched
@@ -135,7 +135,7 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - _Requirements: 42.1, 42.2, 42.3, 42.4, 32.5_
     - _Properties: 35, 37_
 
-  - [-] 2.9 Write self-tests for `tools/purity-check/`
+  - [x] 2.9 Write self-tests for `tools/purity-check/`
     - **Property 35: The decision core is pure, deterministic and exercised** (purity part)
     - Seeded violations: a dp-core dependency outside the allow-list, a call to each banned interface, a registry entry naming no public function, an in-scope decision function without entry
     - As built (2026-11-25): unit tests in the tool: a use of each banned interface, a dependency outside the allow-list, a registry entry that names no public function, a public function without entry, a decision function that does not say what it decides
@@ -298,36 +298,40 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - _Requirements: 38.2, 38.4, 36.1_
     - _Properties: 36_
 
-- [ ] 6. Implement dp-frontend in local mode
-  - [-] 6.1 Implement the Session shell with configuration loading and pin checks (C3)
+- [x] 6. Implement dp-frontend in local mode
+  - [x] 6.1 Implement the Session shell with configuration loading and pin checks (C3)
     - Cluster option precedence through the function of task 4.11 (flag, `DP_CLUSTER`, `dp.toml`; D-13), `validate_config`, tracing retention setting from `tracing_retention`, Lock_File hash check of every local executable at Session start and before each start, TCB_Document and registry loading, start of `why3find prove --dispatch` and the dispatch loop driving the Front_End machine; errors stop the Session before any solver starts and leave `proof.json` and `.why3find` unchanged
     - As built: `dp-frontend prove` with the Lock_File checks at Session start and before each solver start, and `session.rs` as the shell of the dp-core Front_End machine: it turns events into inputs with locally computed facts, records the trace before the effects (`DP_TRACE`, `DP_TRACE_RETENTION=complete`) and carries out the effects; it decides nothing. Configured by environment variables (`DP_WHY3FIND`, `DP_LOCK`, `DP_CLUSTER`, `DP_REGISTRY`, `DP_OPERATOR_KEY`). Open: `dp.toml`, `validate_config`, the cluster option precedence of task 4.11, and the TCB_Document
+    - Since 2026-12-10: `dp.toml`, `validate_config` and the cluster option precedence came with tasks 4.5 and 4.11. The TCB_Document is loaded at the start of every Session: `docs/tcb.toml` has a checker entry for the CPC format (checker, option list, signature files, banned options), `crates/dp-formats/src/tcb.rs` decodes and checks the entries (a banned option, a missing `--require-proof-of-false`, a reference given otherwise than by `--reference=<input>`, a signature file that no option loads or that is not listed, two entries for a format), and a document that is refused stops the Session with status 2 before why3find or any solver starts. The checker's command line is built from the entry and from nothing else, in the Session, in `Checker::check` and so in dp-replay. The document is the one the program was built with (`dp_cert::TCB_DOCUMENT`, included at compile time), not a file found at run time: no `DP_TCB` exists, so nothing in the project or the environment can change the option list. `tools/tcb-check` checks the entries too and renders them in `docs/tcb.md`. Not here: the checker-output and outcome-label tables (task 2.4) and the grammar, round-trip cases and fuzz target of the entries (task 23.1)
     - _Requirements: 36.3, 36.7, 1.6, 1.2, 1.8, 1.9, 5.18_
     - _Properties: 5_
 
-  - [-] 6.2 Implement local solver runs and dispatch answers
+  - [x] 6.2 Implement local solver runs and dispatch answers
     - Solvers started directly in process groups with Why3's prover command lines and why3find's Calibration (D-16, AS-39); answer Valid only for proof-labelled Verdicts and the classified answer otherwise
     - As built: solvers run in process groups with Why3's command lines; Valid is answered only for proved-standalone. The version of a Solver_Configuration is the one the Lock_File pins for the binary, because Creusot's Why3 configuration states none. Open: why3find's Calibration (reference limits are used as local ones); answer patterns and input file extensions are restated from the pinned drivers for cvc5, cvc4, Z3 and Alt-Ergo 2.6 and should come from the bridge
     - Since changed: answers are read by Why3 through `read-answer`, and why3find's Calibration scales local time limits; the restated answer patterns are gone
     - _Requirements: 41.1, 41.2, 36.7_
     - _Properties: 1, 33_
 
-  - [-] 6.3 Implement `crates/dp-frontend/src/accept.rs` facts for local Results (A3)
+  - [x] 6.3 Implement `crates/dp-frontend/src/accept.rs` facts for local Results (A3)
     - `print_local` through the bridge, Task_Hash, task count, canonical-form check, solver binary hash against `unpatched(Lock_File)`
     - As built, inside `session.rs`: `print_local` through the bridge, Task_Hash, task count and the solver binary hash. Open: the separate `accept.rs` module and the canonical-form check
+    - Since 2026-12-10: `accept.rs` exists as its own module (the facts of a Result from the Cluster and of a stored one, with unit tests), and the canonical-form check is `dp-formats::canonical_check` (task 3)
     - _Requirements: 3.3, 3.5, 3.10, 39.8, 30.5_
     - _Properties: 3_
 
-  - [-] 6.4 Implement the Result_Cache (`crates/dp-frontend/src/cache.rs`, C15)
+  - [x] 6.4 Implement the Result_Cache (`crates/dp-frontend/src/cache.rs`, C15)
     - Entries in `.dp-cache/`; legacy-layout writes only for proved-standalone (answer why3find's cache-write request with store or skip, AS-35); lookup compares stored lookup fields, then validation fields, then labels the entry under R7.1 criterion 6; entries written by unmodified why3find are misses
     - As built: in `session.rs` (not a separate `cache.rs`): entries in `.dp-cache/<Cache_Key>` written atomically for every labelled run except failed ones; a lookup after the print compares the stored lookup fields (`lookup_ok`), then the validation fields (`validate_entry`), checks a stored Worker Result against this Session's registry, and gives the entry to dp-core as a cache-hit input, which labels it under this Session's Lock_File; anything else is a miss. why3find's own cache lookups are always answered with a miss, and its cache writes are allowed only for proved-standalone Results. `crates/dp-frontend/tests/cache.rs` covers warm hits, entries under another key, non-canonical bytes, another binary hash, another local limit and re-labelling. Open: an end-to-end test of stored Worker Results (revoked or unregistered Worker), import-set entries, and the size limit `<TBD-22>`
     - Trust: a local entry of `.dp-cache/` is not authenticated, so whoever can write the directory can make a Session label a Goal proved-standalone (`crates/dp-replay/tests/replay.rs` shows it). Replay does not use the cache and does not confirm such a label; the design now says so (C15)
+    - Since 2026-12-10: `cache.rs` is its own module. `tests/integration/cluster/stored.rs` tests stored Worker Results end to end with real tools: after a Session on the Cluster, Sessions without a Cluster take the stored Results as proofs while their Worker is registered and not revoked; with the operator's revocation kept in the project none rests on the revoked Worker; a revocations file with a changed byte revokes nobody; with a registry that names neither Worker, and with no registry at all, every stored Result is a miss and the proofs are found on this machine. Left to their own tasks: entries with a non-empty import set cannot exist before sharing does (tasks 27 and 28; today every entry carries the hash of the empty set and an entry with another hash is a miss), and `<TBD-22>` is a value that the requirements have not decided (the limit of an entry is a working value)
     - _Requirements: 34.3, 34.4, 34.6, 34.7, 34.9, 34.10, 34.11, 30.6, 41.3_
     - _Properties: 29_
 
-  - [-] 6.5 Implement the final `proof.json` write and the Creusot_CLI report
+  - [x] 6.5 Implement the final `proof.json` write and the Creusot_CLI report
     - Atomic rewrite after why3find's legacy write with `dp` members and `dp-lock`; conflict and Invalid fields; absent markers; report of labels, counts per label and conflicts; non-zero exit for a conflict whose proof is proved-standalone
     - As built: `proofs.rs` rewrites each proof file atomically after why3find's write: `dp` on every Goal entry (leaf of the proof tree), `dp-lock` with the Lock_File hash; an unproved Goal becomes an object with `dp` alone; an entry that why3find wrote as proved without a proof label of the Session is written as not proved. A Goal with a proof label and an Invalid answer of another run gets the conflict field and the Invalid entries (`verdict::conflict`, with its contract), the Front_End reports it and the Session does not exit with status zero. The Front_End prints the number of Goals by label. AS-19 holds for the pinned why3find (`local_session.rs`). Open: an end-to-end test of a conflict (it needs a prover that answers Invalid where another proves), labels on tactic nodes, and the report inside Creusot_CLI's own output
+    - Since 2026-12-10: a conflict is tested end to end with real tools (`local_session.rs`): a stand-in for Alt-Ergo answers Invalid for one Goal and Z3 proves it; the entry keeps the label proved-standalone, has the conflict field and lists the Invalid answer with the stand-in's binary hash, the legacy member names Z3, the Session reports the conflict and exits with status 1 although why3find proved every Goal, and a second Session finds the conflict again from the Result_Cache. Without another prover the Goal's label is invalid, its entry lists the answer, and there is no conflict. Finding: none of the pinned Drivers of Alt-Ergo 2.6, Z3, cvc5 and CVC4 has a pattern for Invalid (a counterexample is read as Unknown), so with the pinned tools no conflict and no Invalid entry can arise; the test adds the pattern of Why3's Driver for older Alt-Ergo versions. The invalid-answer policy `stop` ends a Race; it does not keep a later prover call of why3find's sequential pass from proving the Goal, which the requirements do not ask for (R2.2 criterion 16 is about Races). Labels on tactic nodes: decided against. A Goal that a tactic split is labelled by its leaves, and a label on the tactic node would say unknown or timeout for a Goal that its children prove; the final write removes a `dp` member from such a node. The report in Creusot_CLI's output is checked by `tests/integration/cli_labels/` (the Front_End's lines reach the user through Creusot_CLI)
     - _Requirements: 10.1, 10.4, 10.5, 10.7, 31.1, 31.2, 31.3, 31.7, 31.8, 31.9, 31.11, 31.12, 36.5, 5.2, 5.14_
     - _Properties: 30_
 
@@ -357,13 +361,13 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - _Requirements: 30.1, 30.2, 30.3_
     - _Properties: 2_
 
-  - [ ] 8.3 Build the executable Lean references (`dp-lean-ref`)
+  - [-] 8.3 Build the executable Lean references (`dp-lean-ref`)
     - `proofs/lean/DP/Ref/Main.lean` reads canonical S-expressions, runs a named reference definition and prints the result; first entry: `label`; Nix package for the binary
     - As built (2026-11-25): `proofs/lean/DP/Ref/Main.lean`, the executable `dp-lean-ref`: one request per line (`label`, `checker`, `accept`, `classify` with their facts as bits), one answer per line. Not S-expressions, and built by `lake`, not a Nix package
     - _Requirements: 30.5, 23.11_
     - _Properties: 1, 27_
 
-  - [ ] 8.4 Write the `label` differential test against the Lean reference
+  - [x] 8.4 Write the `label` differential test against the Lean reference
     - **Property 1: Proof labels come only from the two routes** (Lean reference part)
     - `tests/diff/label_lean_vs_rust/` on generated Session events
     - As built (2026-11-25): `tests/diff/label_lean_vs_rust/` compares `label`, `label_from_checker_output`, `accept_remote` and `classify` of dp-core with the Lean references on every input (4,496 requests), not on generated Session events
@@ -377,7 +381,7 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - _Requirements: 33.1, 33.2, 33.3, 33.4, 33.14_
     - _Properties: 32_
 
-  - [ ] 9.2 Implement per-run witness re-validation (A3)
+  - [x] 9.2 Implement per-run witness re-validation (A3)
     - **Property 32: Canaries never reach a proof label** (witness part)
     - `tests/canaries/witness.rs` re-validates every witness and Lemma-canary model in its recorded form on every run
     - As built (2026-11-25), in `tests/canaries/main.rs` (no separate `witness.rs`): on every run unmodified pinned why3find proves every witness Goal and no canary, and the witnesses of the Creusot canaries are executed on the same source that Creusot is given
@@ -403,14 +407,14 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - As built (2026-11-25): `tests/diff/legacy_reader/`: proofs that a solver reported and the Front_End did not accept leave no legacy proof and nothing that unmodified why3find replays as proved; a file with the extension members is replayed as the same file without them; a legacy proof stands exactly where the label is a proof label. Finding: after a Session the legacy layout in `.why3find` also holds the runs of why3find's own Calibration of each prover (they never leave why3find). They are for Calibration tasks, not for Goals of the project; the test shows this by comparing with a Session in which no proof is reported. P7.5.10 as worded (every entry has a Result labelled proved-standalone) does not hold for them. Open: the row switch
     - **Validates: Requirements 31.3, 10.5, 34.7**
 
-  - [ ] 9.6 Write the warm-cache differential test
+  - [x] 9.6 Write the warm-cache differential test
     - **Property 33: Turning a feature on or off never flips a proof against a counter-model** (cache part)
     - `tests/diff/cache_on_off/`: runs with a warm cache that differs in one lookup or validation field
     - As built (2026-11-25): `tests/diff/cache_on_off/`: a cache whose entries each differ from the stored ones in one lookup field (each position in turn) or one validation field (solver binary hash, Calibration value, local time limit, import-set hash) answers no prover call, and the Session gives the labels of a Session without a cache; the unchanged entries do answer
     - **Validates: Requirements 34.5, 34.9**
 
 - [ ] 10. Wire stage 1 end to end
-  - [ ] 10.1 Wire the Creusot_CLI backend path to dp-frontend local mode
+  - [x] 10.1 Wire the Creusot_CLI backend path to dp-frontend local mode
     - `cargo creusot prove` with the backend option runs `dp-frontend prove`, which drives dispatch-mode why3find, the Result_Cache and the final `proof.json`; with every feature off this is the legacy configuration (R7.12)
     - As built (2026-11-25): the path existed since 5.2 (`cargo creusot --backend PROGRAM`); it is now tested end to end. Finding: two Sessions that start in one project directory at the same time both had why3find create `.why3find`, and the second stopped on it; the Front_End now creates the directory before it starts why3find
     - _Requirements: 31.2, 31.12, 41.1, 1.2_
@@ -422,7 +426,7 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - As built (2026-11-25): `tests/integration/cli_labels/` builds a small Creusot crate and runs `cargo creusot --backend dp-frontend` on it: a crate with one true and one false contract ends with the Front_End's exit status 1, both reports reach the user, and the proof files carry the labels; a proved crate ends with 0 and unmodified why3find accepts its proof files afterwards; a Lock_File that does not match the solvers ends with status 2 and no proof file. Not snapshots: the assertions name the lines and fields. Open: the display of a conflict through Creusot_CLI
     - **Validates: Requirements 31.2, 31.9, 31.12**
 
-  - [ ] 10.3 Write the configuration and pin integration tests
+  - [x] 10.3 Write the configuration and pin integration tests
     - **Property 5: Invalid configurations and pin mismatches fail closed** (Session part)
     - `tests/integration/config/` and `tests/integration/pins/`: no solver process starts, the offending value or executable and both hashes are reported, the exit is non-zero, `proof.json` and `.why3find` stay byte-identical
     - As built (2026-11-26): `tests/integration/pins/`: a solver or a why3find that is not the pinned one, and a Lock_File that is malformed, has a hash that is no hash, marks a patched build as an Unpatched_Solver or has no entry for the platform, each stop the Session with status 2; the tool and both hashes are named, no proof file and no cache entry is written, and for a why3find that is not started the project directory is byte for byte as it was. `tests/integration/config/` does not exist: the configuration cases are in `crates/dp-frontend/tests/config.rs`
@@ -535,7 +539,7 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - _Requirements: 1.3, 1.4, 1.7, 1.11, 5.4, 5.7, 5.15, 6.1, 6.2, 6.3, 6.10, 6.11, 6.16, 6.17, 7.1, 7.2, 7.3, 7.4, 7.5, 7.7, 7.8, 7.9, 7.10, 7.11_
     - _Properties: 4, 8_
 
-  - [ ] 15.7 Write the assignment and operator property tests
+  - [-] 15.7 Write the assignment and operator property tests
     - **Property 8: Coordinator protocol safety** (assignment and operator part)
     - `crates/dp-core/tests/prop_assign.rs`, `prop_operator.rs`; `prop_assign.rs` generates Lock_File entries that list several platform hashes (P1.1.10) besides the no-eligible-Worker cases (P1.1.2, P1.1.7)
     - As built (2026-11-26): `prop_operator.rs` over generated input sequences of the Coordinator machine: a command is taken exactly with the operator's signature and a serial number above every one taken, the reply says which, a command that is not taken changes nothing, a drained Worker gets no new Job (the Job it has may be sent to it again), a removed or revoked Worker is gone and its connection closed, a revocation is announced to every Front_End, a revoked Worker does not join, and a serial number taken before a restart is not taken again. `prop_assign.rs` is not written. Row R1.7 switched
@@ -573,7 +577,7 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - _Requirements: 3.1, 3.2, 3.3, 3.4, 3.6, 3.7, 3.8, 3.9, 3.10, 3.11, 4.6, 4.7, 6.13, 7.6, 9.24, 30.7_
     - _Properties: 3_
 
-  - [ ] 15.13 Write the Result acceptance property and fuzz tests
+  - [-] 15.13 Write the Result acceptance property and fuzz tests
     - **Property 3: Accepted Results are bound to the local print, the submission and an authentic Worker**
     - `crates/dp-core/tests/prop_accept.rs` with umbrella `property_3_result_binding` (single-field mutations, forged tags, unregistered and revoked Workers, splitting pipelines, several signed registry versions delivered in every arrival order, P1.3.11); `fuzz/result_message/` extended to drive `accept_result` behind the parser (`ci/fuzz-smoke`, `sched/fuzz-nightly`); fills `arb_result`
     - As built (2026-11-25): `prop_accept.rs` (every combination of the six remote facts with a bound and an unbound print, the reason of each missing fact, any changed word of the Task_Hash, and `decide` never proving what was discarded; no umbrella test and no registry versions), and `fuzz/`: six harnesses (`result_message` for every message of the cluster protocol, `proofjson`, `cache_entry`, `cert_manifest`, `config_parser`, `checker_output`), each with seeds, the property that what a parser accepts is canonical and decodes to itself, and a libFuzzer entry (`fuzz/libfuzzer/`, a package outside the workspace; it type-checks, and no job runs it yet). `fuzz/smoke.rs` runs each harness on its seeds, on mutations of them and on random bytes from a fixed generator (about 114,000 inputs in a minute, `ci/fuzz-smoke` inside `ci/test`); `sched/fuzz-nightly` runs it 200 times as long from a start that changes each night. It found nothing. The harness of the Result message does not drive `accept_result` behind the parser
@@ -814,21 +818,21 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - _Requirements: 23.1, 23.2, 23.3, 23.6, 23.7, 23.8, 23.9, 23.10, 23.12, 23.13, 23.14, 23.15, 23.16, 23.19, 36.4, 37.3, 37.4, 39.7_
     - _Properties: 27, 34_
 
-  - [ ] 23.2 Write the checker-outcome tests
+  - [-] 23.2 Write the checker-outcome tests
     - **Property 27: Checker outcomes map to labels by one exact rule**
     - `prop_verdict.rs` checker-tuple cases with umbrella `property_27_checker_outcome_rule`; `fuzz/checker_output/` (`ci/fuzz-smoke`, `sched/fuzz-nightly`) with the registry entry of the Certificate_Checker output format; `tests/certs/tamper/` (other input, option list, signature file); table and option agreement with `docs/tcb.toml`; `label_lean_vs_rust/` extended to checker tuples; fills `arb_checker_tuple`
     - Switch row R5.3 to in scope with the switch step (Notes): `tests/certs/tamper/` and `fuzz/checker_output/` are its last artifacts, after `check.rs` (23.1) and `tests/integration/certs/` (23.4); `targets.toml` gains `label_from_checker_output`, `fragment_ok`, `label`; registry entries for these three (R7.11 criterion 12)
     - As built: the checker cases of `prop_verdict.rs` and `fuzz/checker_output/` (2026-11-25), and since 2026-11-26 `crates/dp-cert/src/check.rs` (the checker's command line, what counts as its acceptance, trusted steps, and the checker itself, moved out of `lib.rs`) and `tests/certs/tamper/` with real cvc5 and Ethos: a proof is accepted for its own reference and for one with more assertions, and not for a reference with a missing, weaker, other or renamed assertion, nor for a satisfiable one; a proof that is empty, cut, reduced to its last step, has a step under another rule or an assumption that the reference lacks is not accepted. Row R5.3 switched
     - **Validates: Requirements 23.1, 23.2, 23.3, 23.4, 23.5, 23.6, 23.7, 23.8, 23.9, 23.11, 23.12, 23.13, 23.14, 23.16, 23.17, 23.18, 37.3, 37.4**
 
-  - [-] 23.3 Implement the Certificate_Store `crates/dp-cert/src/store.rs` (C14)
+  - [x] 23.3 Implement the Certificate_Store `crates/dp-cert/src/store.rs` (C14)
     - `.dp-certs/<content hash>/` written through a temporary directory with synced files and manifest, rename as the complete event, existing entries kept, storage failure reported; `proof.json` written only after the rename
     - Manifest codec with its grammar, round-trip cases in `crates/dp-formats/tests/roundtrip.rs`, `fuzz/cert_manifest/` (`ci/fuzz-smoke`, `sched/fuzz-nightly`) and its registry entry
     - As built: `.dp-certs/<content hash>/` with the print, the proof and a canonical manifest; written and synced in a temporary directory, then renamed; an existing entry is kept; `load` checks the manifest against the content hash and the files against the manifest (unit tests in `dp-cert`)
     - _Requirements: 24.1, 24.2, 24.3, 24.4, 24.5, 24.6, 24.7, 39.7_
     - _Properties: 28, 34_
 
-  - [ ] 23.4 Write the Certificate_Store property and fault tests
+  - [-] 23.4 Write the Certificate_Store property and fault tests
     - **Property 28: The Certificate_Store is content-addressed and crash-safe**
     - `crates/dp-cert/tests/prop_store.rs` with umbrella `property_28_store_crash_safe`; `tests/integration/certs/store_faults.rs` with crash points
     - Switch rows R5.4, R7.7 and R7.8 to in scope with the switch step (Notes): `store_faults.rs` creates `tests/integration/certs/`, the last artifact of R7.7 and R7.8 and, with `prop_store.rs`, of R5.4 (R7.11 criterion 12)
@@ -849,7 +853,7 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - `prop_verdict.rs` and `tests/sim/adversarial_coordinator.rs` with certification outcomes, delays and certify-all on and off
     - **Validates: Requirements 30.3, 30.4, 21.8, 23.4, 23.17, 25.1, 25.2, 25.3, 9.8, 9.10**
 
-  - [-] 23.7 Implement the certified branch of the Replay_Tool
+  - [x] 23.7 Implement the certified branch of the Replay_Tool
     - Manifest and content-hash checks, stored Printed_Goal against the re-print and `proof.json`, checker run on the stored certificate against the re-print with the same binding checks and `label_from_checker_output`
     - As built: dp-replay loads the certificate by its content hash, checks the entry, requires the local checker and signature files to be the pinned ones and those of the entry, compares its own print of the Goal with the stored one, and runs the checker again. `crates/dp-replay/tests/replay.rs`: confirmed from the store alone; not confirmed for a changed proof, a certificate under another Goal, and a missing store
     - _Requirements: 35.3, 35.4, 24.8, 24.9_

@@ -1,6 +1,7 @@
 # The TCB_Document (R7.8). The items are derived from requirements.md by
-# `cargo run -p tcb-check -- --write`; the tools, their reasons and the
-# every_label marks are written by hand. `ci/tcb-check` checks both.
+# `cargo run -p tcb-check -- --write`; the tools, their reasons, the
+# checker entries and the every_label marks are written by hand.
+# `ci/tcb-check` checks both.
 
 information_order = [
     "standalone-invalid",
@@ -117,6 +118,20 @@ name = "rust-libraries"
 trusted_for = "every label"
 items = ["NG-4"]
 reason = "The Rust libraries that the System is built with, as Cargo.lock pins them: hashing, signatures, parsing of configuration files."
+
+[[checker]]
+format = "cpc"
+name = "ethos"
+options = [
+    "--include=<signature>/Cpc.eo",
+    "--reference=<input>",
+    "--require-proof-of-false",
+]
+signature_files = ["Cpc.eo"]
+banned_options = [
+    "--reference-define-fun",
+    "--no-rule-sym-table",
+]
 
 [[item]]
 id = "F1"

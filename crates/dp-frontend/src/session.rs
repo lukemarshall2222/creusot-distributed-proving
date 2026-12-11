@@ -84,6 +84,9 @@ pub struct Certification {
     /// The directory of its signature files, and their hash.
     pub signature: PathBuf,
     pub signature_hash: Hash,
+    /// The checker entry of the TCB_Document: the option list of every
+    /// check (R5.3 criterion 2).
+    pub entry: dp_formats::tcb::CheckerEntry,
     /// The time limit of one checker run in microseconds; without one it
     /// follows from the time limit of the prover call.
     pub check_micros: Option<u64>,
@@ -1218,7 +1221,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
         self.cert_runs += 1;
         let run = CERT_BASE + self.cert_runs;
         let spec = RunSpec {
-            command: dp_cert::check_command(&certification.ethos, &certification.signature),
+            command: dp_cert::check_command(&certification.ethos, &certification.signature, &certification.entry),
             input: proof.clone(),
             extension: ".cpc".to_string(),
             // Checking a proof is slower than finding it for some rules.

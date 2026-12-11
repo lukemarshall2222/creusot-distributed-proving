@@ -16,6 +16,8 @@
 //! - a tool of the Lock_File has no entry, an entry names no tool of the
 //!   Lock_File, an entry gives no reason or cites an unknown item, or a
 //!   solver or a checker is not tied to the Non-goal that covers it;
+//! - a checker entry is not usable (`dp_formats::tcb`), names no checker of
+//!   the Lock_File, or the CPC format has none;
 //! - the information order of the non-proof outcomes is not the order
 //!   that dp-core implements;
 //! - `docs/tcb.md` is not the rendering of the document.
@@ -30,6 +32,7 @@ use std::{
 };
 
 use dp_core::labels::Outcome;
+use dp_formats::tcb::CheckerEntry;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -39,6 +42,9 @@ pub struct Tcb {
     pub information_order: Vec<String>,
     #[serde(default)]
     pub tool: Vec<Tool>,
+    /// The checker entries (criterion 4), written by hand.
+    #[serde(default)]
+    pub checker: Vec<CheckerEntry>,
     #[serde(default)]
     pub item: Vec<Item>,
 }
@@ -312,6 +318,20 @@ pub fn check(tcb: &Tcb, requirements: &str, lock_tools: &[(String, String)]) -> 
             problems.push(format!("tool {}: in docs/tcb.toml, not in the Lock_File", tool.name));
         }
     }
+    // The checker entries: each is usable, names a checker of the
+    // Lock_File, and the format with a checking route has one.
+    for (i, entry) in tcb.checker.iter().enumerate() {
+        problems.extend(entry.problems());
+        if tcb.checker[..i].iter().any(|e| e.format == entry.format) {
+            problems.push(format!("two checker entries for the format {:?}", entry.format));
+        }
+        if !lock_tools.iter().any(|(name, kind)| name == &entry.name && kind == "checker") {
+            problems.push(format!("checker entry {:?}: {} is no checker of the Lock_File", entry.format, entry.name));
+        }
+    }
+    if lock_tools.iter().any(|(_, kind)| kind == "checker") && !tcb.checker.iter().any(|e| e.format == "cpc") {
+        problems.push("no checker entry for the format \"cpc\", which the Front_End checks".to_string());
+    }
     if tcb.information_order != implemented_order() {
         problems.push(format!(
             "information_order {:?}, dp-core implements {:?}",
@@ -328,12 +348,13 @@ pub fn regenerate(tcb: &Tcb, requirements: &str) -> Tcb {
     for item in &mut items {
         item.every_label = tcb.item.iter().any(|old| old.id == item.id && old.every_label);
     }
-    Tcb { information_order: implemented_order(), tool: tcb.tool.clone(), item: items }
+    Tcb { information_order: implemented_order(), tool: tcb.tool.clone(), checker: tcb.checker.clone(), item: items }
 }
 
 const HEADER: &str = "# The TCB_Document (R7.8). The items are derived from requirements.md by\n\
-# `cargo run -p tcb-check -- --write`; the tools, their reasons and the\n\
-# every_label marks are written by hand. `ci/tcb-check` checks both.\n\n";
+# `cargo run -p tcb-check -- --write`; the tools, their reasons, the\n\
+# checker entries and the every_label marks are written by hand.\n\
+# `ci/tcb-check` checks both.\n\n";
 
 pub fn print(tcb: &Tcb) -> String {
     format!("{HEADER}{}", toml::to_string_pretty(tcb).expect("the document is plain data"))
@@ -347,6 +368,18 @@ pub fn render(tcb: &Tcb) -> String {
     );
     for t in &tcb.tool {
         out.push_str(&format!("| {} | {} | {} | {} |\n", t.name, t.trusted_for, t.items.join(", "), t.reason));
+    }
+    out.push_str("\n## Checkers\n\n| Format | Checker | Options | Signature files | Banned options |\n|---|---|---|---|---|\n");
+    for c in &tcb.checker {
+        let code = |list: &[String]| list.iter().map(|o| format!("`{o}`")).collect::<Vec<_>>().join(" ");
+        out.push_str(&format!(
+            "| {} | {} | {} | {} | {} |\n",
+            c.format,
+            c.name,
+            code(&c.options),
+            code(&c.signature_files),
+            code(&c.banned_options)
+        ));
     }
     out.push_str("\n## Items\n\n| Item | Kind | Status | Cited by | Summary |\n|---|---|---|---|---|\n");
     for i in &tcb.item {
@@ -435,6 +468,14 @@ mod tests {
             Tool { name: "z3".into(), trusted_for: "proved-standalone".into(), items: vec!["NG-3".into()], reason: "an Unpatched_Solver".into() },
             Tool { name: "ethos".into(), trusted_for: "certified".into(), items: vec!["NG-4".into()], reason: "the checker".into() },
         ];
+        tcb.checker = vec![CheckerEntry {
+            format: "cpc".into(),
+            name: "ethos".into(),
+            options: vec!["--include=<signature>/Cpc.eo".into(), "--reference=<input>".into(), "--require-proof-of-false".into()],
+            signature_files: vec!["Cpc.eo".into()],
+            banned_options: vec!["--reference-define-fun".into()],
+            carcara_part_confirmed: None,
+        }];
         tcb
     }
 
@@ -486,6 +527,12 @@ mod tests {
         found(&|d| d.tool[0].reason.clear(), REQUIREMENTS, &t, "tool z3: no reason");
         found(&|d| d.tool[0].items = vec!["NG-4".into()], REQUIREMENTS, &t, "tool z3: a Lock_File entry of kind unpatched-solver is covered by NG-3");
         found(&|d| d.tool[1].items.push("NG-99".into()), REQUIREMENTS, &t, "tool ethos: cites the unknown item NG-99");
+        // The checker entries.
+        found(&|d| d.checker.clear(), REQUIREMENTS, &t, "no checker entry for the format \"cpc\"");
+        found(&|d| d.checker[0].name = "z3".into(), REQUIREMENTS, &t, "z3 is no checker of the Lock_File");
+        found(&|d| d.checker[0].options.push("--reference-define-fun".into()), REQUIREMENTS, &t, "banned option");
+        found(&|d| d.checker[0].options.pop().map(|_| ()).unwrap(), REQUIREMENTS, &t, "--require-proof-of-false");
+        found(&|d| d.checker.push(d.checker[0].clone()), REQUIREMENTS, &t, "two checker entries");
         // The information order.
         found(&|d| d.information_order.swap(0, 1), REQUIREMENTS, &t, "information_order");
     }

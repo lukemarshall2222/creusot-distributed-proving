@@ -11,3 +11,4 @@ pub mod canonical_check;
 pub mod proofjson;
 pub mod dptoml;
 pub mod trace;
+pub mod tcb;

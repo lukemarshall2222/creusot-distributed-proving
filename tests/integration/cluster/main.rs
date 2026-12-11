@@ -319,3 +319,4 @@ mod faults;
 mod fallback;
 mod operator;
 mod race;
+mod stored;
