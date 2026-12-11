@@ -36,9 +36,42 @@ if tr -d '[],\n' < "$audit" | tr ' ' '\n' | grep -E '^[A-Za-z_.]+$' \
 fi
 rm -f "$audit" "$audit.lean"
 
+# The library is every DP/*.lean except Partition.lean, which has a target
+# of its own (ci/lean-partition): DP.lean imports exactly these.
+expected=$(for file in DP/*.lean; do
+  module=$(basename "$file" .lean)
+  [ "$module" = Partition ] || echo "DP.$module"
+done | sort)
+listed=$(sed -n 's/^import \(DP\.[A-Za-z0-9_.]*\)$/\1/p' DP.lean | sort)
+if [ "$expected" != "$listed" ]; then
+  echo "ci/lean: DP.lean does not import exactly the files of DP/ without Partition.lean" >&2
+  echo "files: $expected" | tr '\n' ' ' >&2; echo >&2
+  echo "imports: $listed" | tr '\n' ' ' >&2; echo >&2
+  exit 1
+fi
+for root in DP DP.Ref.Main; do
+  closure=$(sh imports.sh "$root")
+  if echo "$closure" | grep -x 'DP\.Partition'; then
+    echo "ci/lean: $root depends on Partition.lean" >&2
+    exit 1
+  fi
+done
+
 # P7.1.2: `verdict_sound` is no consequence of the sharing theorems.
-if grep -E '^import ' DP/Verdict.lean | grep -vE '^import DP\.(Trace|Model)$'; then
+# `Verdict.lean` imports the model and the trace alone, and through them
+# none of the files of the other theorems.
+if grep -E '^((public|private|meta) +)*import ' DP/Verdict.lean | grep -vE '^import DP\.(Trace|Model)$'; then
   echo "ci/lean: Verdict.lean imports more than the model and the trace" >&2
+  exit 1
+fi
+closure=$(sh imports.sh DP.Verdict)
+echo "ci/lean: Verdict.lean depends on:" $closure
+for needed in DP.Verdict DP.Trace DP.Model; do
+  echo "$closure" | grep -qx "$needed" || { echo "ci/lean: the imports of Verdict.lean were not read" >&2; exit 1; }
+done
+if echo "$closure" \
+    | grep -xE 'DP\.(Admission|Canon|Hints|Compose|Partition|Certifiable)'; then
+  echo "ci/lean: the imports of Verdict.lean reach a file that verdict_sound may not depend on" >&2
   exit 1
 fi
 

@@ -90,6 +90,27 @@ in
 
     # Proof and model-checking tools.
     lean = final.lean4;
+
+    # The executable Lean reference definitions (R7.1 criterion 5), built
+    # from proofs/lean with the pinned Lean. The Lake project has no
+    # dependency, so the build needs no network.
+    lean-ref = final.stdenv.mkDerivation {
+      pname = "dp-lean-ref";
+      version = "0.0.0";
+      src = workspaceRoot + "/proofs/lean";
+      nativeBuildInputs = [ final.lean4 ];
+      buildPhase = ''
+        runHook preBuild
+        export HOME=$TMPDIR
+        lake build dp-lean-ref
+        runHook postBuild
+      '';
+      installPhase = ''
+        runHook preInstall
+        install -Dm755 .lake/build/bin/dp-lean-ref $out/bin/dp-lean-ref
+        runHook postInstall
+      '';
+    };
     tlc = final.tlaplus;
     apalache = final.callPackage ./apalache.nix { pin = pins.apalache; };
     kani = final.callPackage ./kani.nix {

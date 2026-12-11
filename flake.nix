@@ -89,6 +89,7 @@
             ethos
             kani
             lean
+            lean-ref
             python
             rust-toolchain
             tlc

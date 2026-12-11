@@ -2,9 +2,10 @@
 The reference definitions of the decision functions, and the trace model
 of a Session.
 
-`classify`, `label`, `labelFromChecker` and `acceptRemote` are the
-functions of the same names in `crates/dp-core/src/{labels,verdict}.rs`,
-over the facts that those functions read. They are executable:
+`classify`, `mostInformative`, `label`, `labelFromChecker`, `acceptRemote`
+and `validate` are the functions of the same names in
+`crates/dp-core/src/{labels,verdict,cache_key}.rs`, over the facts that
+those functions read. They are executable:
 `DP/Ref/Main.lean` runs them, and `tests/diff/label_lean_vs_rust/`
 compares the Rust functions with them on every input.
 -/
@@ -132,7 +133,24 @@ structure CacheFacts where
   /-- The import-set hash is the hash of the stored import list. -/
   importsConsistent : Bool
 
+/-- The result of `validate_entry`: valid, or the first check that failed. -/
+inductive Validation where
+  | valid | binaryMismatch | limitMismatch | importsMismatch
+  deriving DecidableEq, Repr
+
+/-- `validate_entry`. -/
+def validate (c : CacheFacts) : Validation :=
+  if !c.listed then .binaryMismatch
+  else if !c.limitConsistent then .limitMismatch
+  else if !c.importsConsistent then .importsMismatch
+  else .valid
+
 def validEntry (c : CacheFacts) : Bool := c.listed && c.limitConsistent && c.importsConsistent
+
+/-- An entry is valid exactly when `validate` says so. -/
+theorem validEntry_iff (c : CacheFacts) : validEntry c = true ↔ validate c = .valid := by
+  cases c with
+  | mk a b d => cases a <;> cases b <;> cases d <;> simp [validEntry, validate]
 
 /-! ### The trace model
 

@@ -3,8 +3,19 @@ defaultTargets = ["DP", "dp-lean-ref"]
 
 # The metatheory of the labels (R7.1, P7.1.2). No dependency but Lean's
 # own library.
+#
+# The library is what `DP.lean` imports: every `DP/*.lean` except
+# `Partition.lean`. `ci/lean` checks that `DP.lean` lists exactly these.
 [[lean_lib]]
 name = "DP"
+
+# The partitioned soundness theorem (R3.5, P3.5.9), a target of its own:
+# no default target, and nothing of the library above imports it, so
+# `ci/lean` and the gate of R7.1 do not depend on it. `ci/lean-partition`
+# builds it.
+[[lean_lib]]
+name = "DPPartition"
+roots = ["DP.Partition"]
 
 # The executable reference definitions (R7.1 criterion 5): the Rust
 # decision functions are tested against them.
