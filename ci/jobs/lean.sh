@@ -1,7 +1,7 @@
 #!/bin/sh
-# ci/lean (R7.1, P7.1.2): the Lean library builds, `verdict_sound` and
-# `certified_sound` are proved without `sorry` and without axioms beyond
-# those of Lean's logic, `Verdict.lean` depends on the model and the trace
+# ci/lean (R7.1, P7.1.2): the Lean library builds, `verdict_sound`,
+# `certified_sound`, `final_label_sound` and `verdict_stable` are proved
+# without `sorry` and without axioms beyond those of Lean's logic, `Verdict.lean` depends on the model and the trace
 # alone, and the Rust decision functions agree with the executable Lean
 # references on every input.
 #
@@ -19,14 +19,18 @@ fi
 
 # The theorems rest on nothing but Lean's own axioms.
 audit=$(mktemp)
-printf 'import DP\n#print axioms DP.verdict_sound\n#print axioms DP.certified_sound\n' > "$audit.lean"
+theorems="verdict_sound certified_sound final_label_sound verdict_stable"
+{
+  echo 'import DP'
+  for theorem in $theorems; do echo "#print axioms DP.$theorem"; done
+} > "$audit.lean"
 lake env lean "$audit.lean" > "$audit" 2>&1 || { cat "$audit"; exit 1; }
 cat "$audit"
-for theorem in verdict_sound certified_sound; do
+for theorem in $theorems; do
   grep -q "DP.$theorem" "$audit" || { echo "ci/lean: no axiom report for $theorem" >&2; exit 1; }
 done
 if tr -d '[],\n' < "$audit" | tr ' ' '\n' | grep -E '^[A-Za-z_.]+$' \
-    | grep -vE "^(DP\.(verdict|certified)_sound|depends|does|not|depend|on|any|axioms|axioms:|'DP\.(verdict|certified)_sound'|propext|Classical\.choice|Quot\.sound)$"; then
+    | grep -vE "^(DP\.(verdict_sound|certified_sound|final_label_sound|verdict_stable)|depends|does|not|depend|on|any|axioms|axioms:|'DP\.(verdict_sound|certified_sound|final_label_sound|verdict_stable)'|propext|Classical\.choice|Quot\.sound)$"; then
   echo "ci/lean: an axiom outside propext, Classical.choice and Quot.sound" >&2
   exit 1
 fi
