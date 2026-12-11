@@ -852,6 +852,63 @@ fn a_certificate_that_the_checker_rejects_certifies_nothing() {
     assert_eq!(label_of(&honest, "G0"), "certified");
 }
 
+// P-ID: P5.3.1, P7.8.5
+//
+// The checker accepts with steps that it took on trust (it ends normally
+// and says `incomplete`): by the outcome-to-label table of the
+// TCB_Document that is checked-incomplete, which is no proof. Nothing is
+// certified, no call is answered as proved, and no certificate is stored.
+#[test]
+fn a_certificate_that_the_checker_accepts_on_trust_is_checked_incomplete() {
+    let script = mixed();
+    let mut cluster = Cluster::with(36, Faults::none(), 2, 0, script.clone(), certifying(&script));
+    cluster.world.borrow_mut().trusting_checkers.insert(dp_sim::FRONT_END);
+    cluster.run_until(2 * horizon(&script));
+    assert!(script.iter().any(|call| truth(call) == Reply::Valid), "the script has a provable call");
+    for rid in 0..script.len() {
+        assert!(cluster.answer(rid).is_some_and(|(reply, _)| reply != Reply::Valid), "call {rid}");
+    }
+    let labels = cluster.front_end.labels();
+    for g in &labels["sim.mlw"] {
+        assert!(!g.proof && g.entry.label != "certified", "{}: {}", g.name, g.entry.label);
+    }
+    assert_eq!(label_of(&cluster, "G0"), "checked-incomplete");
+    // With a checker that accepts outright, the same Session certifies
+    // (the control is in the test above).
+}
+
+// P-ID: P7.10.3
+//
+// The record file of a Session is raw data of the evaluation: JSON Lines
+// in canonical JSON (RFC 8785, design decision D-7; R7.10 criterion 3).
+// Every line is the canonical form of an object with the members of a
+// record, and the calls that were answered by a run are all there.
+#[test]
+fn the_record_file_is_canonical_json_lines() {
+    use dp_formats::cjson::{self, Json};
+    let script = steady(6);
+    let mut cluster = Cluster::with(41, Faults::none(), 2, 0, script.clone(), Setup::plain());
+    cluster.run_until(horizon(&script));
+    let file = cluster.file(dp_sim::FRONT_END, cluster.dir.join(dp_sim::RECORD)).expect("the Session wrote records");
+    let records = cjson::parse_lines(&file, 1 << 20).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&file)));
+    assert!(records.len() >= script.len(), "{} records of {} calls", records.len(), script.len());
+    for record in &records {
+        let Json::Object(members) = record else { panic!("{record:?} is no object") };
+        let names: Vec<&str> = members.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["file", "goal", "label", "limit_us", "path", "prover", "seed", "step", "task_hash", "theory", "time_us", "where"]
+        );
+        assert_eq!(record.get("file").and_then(Json::as_str), Some("sim.mlw"));
+        assert!(record.get("limit_us").and_then(Json::as_uint).is_some_and(|limit| limit > 0), "{record:?}");
+        assert!(record.get("time_us").and_then(Json::as_uint).is_some(), "{record:?}");
+        assert_eq!(record.get("task_hash").and_then(Json::as_str).map(str::len), Some(64));
+    }
+    // What Python's reader of the evaluation scripts takes is the same
+    // text: the records are JSON, one on a line.
+    assert_eq!(file.iter().filter(|b| **b == b'\n').count(), records.len());
+}
+
 // P-ID: P1.6.9
 //
 // R1.6 criterion 6, with the real shells: under the fallback `unresolved`

@@ -1,0 +1,2 @@
+Failing examples of the Hypothesis tests of eval/tests/ are kept here (eval/tests/conftest.py),
+as the seeds of proptest are in tests/proptest-regressions/. Commit what appears.

@@ -156,7 +156,7 @@ fn a_refusal_names_the_format_and_the_offset() {
     assert_eq!(DpEntry::from_member(&member, LIMIT), Ok(entry));
     // A Lock_File in another layout.
     let said = LockFile::parse("[[tool]]\nname = \"a\"\nversion = \"1\"\nkind = \"lean\"\n").unwrap_err().to_string();
-    assert_eq!(said, format!("Lock_File: {LOCK_FILE}: not the canonical form of its value, at byte 0"));
+    assert_eq!(said, format!("Lock_File: {LOCK_FILE}: not the canonical form of its value at byte 0"));
     // The names are those of the format registry.
     let registry = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/formats/index.toml")).unwrap();
     for format in [RESULT_MESSAGE, CACHE_ENTRY, LOCK_FILE, PROOFJSON_EXTENSION] {

@@ -22,7 +22,6 @@ use std::{
 use dp_formats::{
     cluster::Message,
     hash::{self, Hash},
-    sexp,
 };
 
 use crate::{
@@ -216,7 +215,7 @@ impl Env for OsEnv {
 
     fn send(&mut self, peer: Peer, msg: &Message) {
         if let Some(writer) = self.writers.get_mut(&peer) {
-            let _ = writer.write_all(&sexp::print(&msg.encode()));
+            let _ = writer.write_all(&crate::net::message_frame(msg));
         }
     }
 

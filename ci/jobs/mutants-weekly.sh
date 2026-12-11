@@ -14,9 +14,22 @@ set -eu
 # which would let every mutant survive unseen or, worse, be counted for
 # nothing.
 export DP_REQUIRE_TOOLS=1
+# A property test that fails on a mutant fails at once: the search for a
+# smaller failing input can outlast the time limit, and a mutant that
+# reaches the limit is counted as one that hangs and not as one that a
+# test caught.
+export DP_PROPTEST_NO_SHRINK=1
+# The score does not depend on a tool that the flake does not pin: tests
+# that use one when they find it do not run here.
+export DP_MUTANTS=1
 
 out=${MUTANTS_OUT:-$(mktemp -d)}
 cargo run --quiet -p mutants-gate -- --check
+
+# The gate itself, on a real run of cargo-mutants and Kani on its fixture
+# crate: a surviving mutant, an exclusion with an artifact that holds and
+# one with an artifact that does not, and a score below its threshold.
+DP_REQUIRE_MUTANTS=1 cargo test --quiet -p mutants-gate --test fixture
 
 files=""
 for file in $(cargo run --quiet -p mutants-gate -- --files); do

@@ -20,7 +20,9 @@ use std::{
 pub mod check;
 pub mod fragment;
 
-pub use check::{accepted, check_command, checker_entry, has_trusted_step, tree_hash, Checker, TCB_DOCUMENT};
+pub use check::{
+    accepted, check_command, checker_entry, has_trusted_step, outcome, tables, tree_hash, Checker, CheckerOutcome, TCB_DOCUMENT,
+};
 
 use dp_formats::{
     hash::{self, Hash},
@@ -353,6 +355,44 @@ mod tests {
         assert!(!accepted(Some(0), b"correct\nError: something else\n"));
         assert!(!accepted(Some(0), b"correct!\n"));
         assert!(!accepted(Some(1), b"incorrect\n"));
+        // An acceptance with steps taken on trust is no acceptance here.
+        assert!(!accepted(Some(0), b"incomplete\n"));
+        assert_eq!(outcome(Some(0), b"incomplete\n"), CheckerOutcome::AcceptWithTrustSteps);
+        assert_eq!(outcome(Some(1), b"incomplete\n"), CheckerOutcome::Reject);
+        assert_eq!(outcome(Some(0), b"correct\n"), CheckerOutcome::Accept);
+    }
+
+    // P-ID: P7.8.5 (for every row of the checker-output table of this
+    // build's TCB_Document, the classifier returns that row's outcome;
+    // and the labels of the outcomes are those of the table)
+    #[test]
+    fn the_classifier_agrees_with_every_row_of_the_table() {
+        use dp_formats::tcb::{ACCEPT, ACCEPT_WITH_TRUST_STEPS, ANY, REJECT};
+        let tables = tables().unwrap();
+        assert!(!tables.checker_output.is_empty());
+        let name = checker_entry().unwrap().name;
+        for row in tables.checker_output.iter().filter(|r| r.checker == name) {
+            // What the row names, and for `any` something that no other
+            // row names.
+            let statuses: Vec<Option<u32>> =
+                if row.status == ANY { vec![None, Some(77)] } else { vec![Some(row.status.parse().unwrap())] };
+            let outputs: Vec<String> =
+                if row.output == ANY { vec![String::new(), "no word of a row\n".into()] } else { vec![format!("{}\n", row.output)] };
+            for status in &statuses {
+                for output in &outputs {
+                    let expected = match row.outcome.as_str() {
+                        ACCEPT => CheckerOutcome::Accept,
+                        ACCEPT_WITH_TRUST_STEPS => CheckerOutcome::AcceptWithTrustSteps,
+                        REJECT => CheckerOutcome::Reject,
+                        other => panic!("{other}"),
+                    };
+                    assert_eq!(outcome(*status, output.as_bytes()), expected, "{row:?} {status:?} {output:?}");
+                }
+            }
+        }
+        assert_eq!(tables.label(ACCEPT), "certified");
+        assert_eq!(tables.label(ACCEPT_WITH_TRUST_STEPS), "checked-incomplete");
+        assert_eq!(tables.label(REJECT), "unchecked");
     }
 
     #[test]

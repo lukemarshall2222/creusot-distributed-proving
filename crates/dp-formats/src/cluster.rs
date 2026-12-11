@@ -10,7 +10,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 use crate::{
     hash::Hash,
-    sexp::{self, Sexp},
+    sexp::{self, Fault, Sexp},
 };
 
 const SIG_RESULT: &str = "dp/sig/result/v1";
@@ -18,7 +18,13 @@ const SIG_REGISTRY: &str = "dp/sig/registry/v1";
 const SIG_OPERATOR: &str = "dp/sig/operator/v1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DecodeError(pub String);
+pub struct DecodeError(pub Fault);
+
+impl From<DecodeError> for Fault {
+    fn from(e: DecodeError) -> Fault {
+        e.0
+    }
+}
 
 impl std::fmt::Display for DecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -36,35 +42,48 @@ fn n(v: u64) -> Sexp {
     Sexp::atom(v.to_string())
 }
 
+/// An error about the items of the value that is being read: the caller
+/// that holds the value gives the error its place.
 fn err<T>(what: &str) -> Result<T, DecodeError> {
-    Err(DecodeError(what.to_string()))
+    Err(DecodeError(Fault::new(what)))
+}
+
+/// An error about the value `s`.
+fn err_at<T>(s: &Sexp, what: &str) -> Result<T, DecodeError> {
+    Err(DecodeError(Fault::at(s, what)))
+}
+
+/// The error with its byte offset in the print of `root`, the value that
+/// was read (R7.10 criterion 2).
+fn located<T>(root: &Sexp, read: Result<T, DecodeError>) -> Result<T, DecodeError> {
+    read.map_err(|e| DecodeError(e.0.within(root).located(root)))
 }
 
 fn text(s: &Sexp) -> Result<String, DecodeError> {
-    s.as_str().map(str::to_string).ok_or_else(|| DecodeError("expected a text atom".into()))
+    s.as_str().map(str::to_string).ok_or_else(|| DecodeError(Fault::at(s, "expected a text atom")))
 }
 
 fn bytes(s: &Sexp) -> Result<Vec<u8>, DecodeError> {
-    s.as_atom().map(<[u8]>::to_vec).ok_or_else(|| DecodeError("expected an atom".into()))
+    s.as_atom().map(<[u8]>::to_vec).ok_or_else(|| DecodeError(Fault::at(s, "expected an atom")))
 }
 
 fn number(s: &Sexp) -> Result<u64, DecodeError> {
-    let t = s.as_str().ok_or_else(|| DecodeError("expected a number".into()))?;
+    let t = s.as_str().ok_or_else(|| DecodeError(Fault::at(s, "expected a number")))?;
     let canonical =
         !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) && (t == "0" || !t.starts_with('0'));
     match t.parse() {
         Ok(v) if canonical => Ok(v),
-        _ => err("expected a canonical decimal number"),
+        _ => err_at(s, "expected a canonical decimal number"),
     }
 }
 
 fn hash(s: &Sexp) -> Result<Hash, DecodeError> {
-    let b = s.as_atom().ok_or_else(|| DecodeError("expected a hash".into()))?;
-    <[u8; 32]>::try_from(b).map(Hash).or_else(|_| err("a hash has 32 bytes"))
+    let b = s.as_atom().ok_or_else(|| DecodeError(Fault::at(s, "expected a hash")))?;
+    <[u8; 32]>::try_from(b).map(Hash).or_else(|_| err_at(s, "a hash has 32 bytes"))
 }
 
 fn items(s: &Sexp) -> Result<&[Sexp], DecodeError> {
-    s.as_list().ok_or_else(|| DecodeError("expected a list".into()))
+    s.as_list().ok_or_else(|| DecodeError(Fault::at(s, "expected a list")))
 }
 
 /// What a Job asks a Worker for.
@@ -111,7 +130,7 @@ fn optional_number(s: &Sexp) -> Result<Option<u64>, DecodeError> {
     match items(s)? {
         [] => Ok(None),
         [v] => Ok(Some(number(v)?)),
-        _ => err("optional number"),
+        _ => err_at(s, "optional number"),
     }
 }
 
@@ -138,7 +157,7 @@ impl Job {
                 kind: match kind.as_str() {
                     Some("prove") => JobKind::Prove,
                     Some("certify") => JobKind::Certify,
-                    _ => return err("job kind"),
+                    _ => return err_at(kind, "job kind"),
                 },
                 job_id: text(job_id)?,
                 prover: text(prover)?,
@@ -218,13 +237,13 @@ impl ResultFields {
                     worker: text(worker)?,
                     status: match items(status)? {
                         [] => None,
-                        [s] => Some(u32::try_from(number(s)?).or_else(|_| err("status"))?),
-                        _ => return err("status"),
+                        [s] => Some(u32::try_from(number(s)?).or_else(|_| err_at(s, "status"))?),
+                        _ => return err_at(status, "status"),
                     },
                     timed_out: match end.as_str() {
                         Some("timed-out") => true,
                         Some("exited") => false,
-                        _ => return err("end"),
+                        _ => return err_at(end, "end"),
                     },
                     output: bytes(output)?,
                     elapsed_micros: number(elapsed)?,
@@ -233,7 +252,7 @@ impl ResultFields {
                     imports_hash: hash(imports)?,
                 })
             }
-            _ => err("result fields"),
+            _ => err_at(s, "result fields"),
         }
     }
 
@@ -270,7 +289,7 @@ impl SignedResult {
         match fields {
             [f, tag] => Ok(SignedResult {
                 fields: ResultFields::decode(f)?,
-                tag: <[u8; 64]>::try_from(bytes(tag)?).or_else(|_| err("a tag has 64 bytes"))?,
+                tag: <[u8; 64]>::try_from(bytes(tag)?).or_else(|_| err_at(tag, "a tag has 64 bytes"))?,
             }),
             _ => err("signed result"),
         }
@@ -341,12 +360,12 @@ impl SignedCommand {
 
     pub fn decode(fields: &[Sexp]) -> Result<SignedCommand, DecodeError> {
         let [body, tag] = fields else { return err("signed command") };
-        let [serial, operation, worker] = items(body)? else { return err("command") };
+        let [serial, operation, worker] = items(body)? else { return err_at(body, "command") };
         Ok(SignedCommand {
             serial: number(serial)?,
-            operation: operation.as_str().and_then(Operation::parse).ok_or_else(|| DecodeError("operation".into()))?,
+            operation: operation.as_str().and_then(Operation::parse).ok_or_else(|| DecodeError(Fault::at(operation, "operation")))?,
             worker: text(worker)?,
-            tag: <[u8; 64]>::try_from(bytes(tag)?).or_else(|_| err("a tag has 64 bytes"))?,
+            tag: <[u8; 64]>::try_from(bytes(tag)?).or_else(|_| err_at(tag, "a tag has 64 bytes"))?,
         })
     }
 }
@@ -453,20 +472,20 @@ impl Message {
     /// Reads a message. One that is not the canonical print of what it
     /// reads as is discarded (R1.3 criterion 8, R7.10 criterion 8).
     pub fn decode(s: &Sexp) -> Result<Message, DecodeError> {
-        let message = Message::decode_value(s)?;
+        let message = located(s, Message::decode_value(s))?;
         let format = match message {
             Message::Result(_) => crate::canonical_check::RESULT_MESSAGE,
             _ => crate::canonical_check::PROTOCOL_MESSAGE,
         };
         crate::canonical_check::check(format, &sexp::print(s), &sexp::print(&message.encode()))
-            .map_err(|e| DecodeError(e.to_string()))?;
+            .map_err(|e| DecodeError(e.into()))?;
         Ok(message)
     }
 
     fn decode_value(s: &Sexp) -> Result<Message, DecodeError> {
         let l = items(s)?;
         let Some(tag) = l.first().and_then(Sexp::as_str) else {
-            return err("missing tag");
+            return err_at(s, "missing tag");
         };
         match (tag, &l[1..]) {
             ("frontend-hello", [session]) => Ok(Message::FrontEndHello { session: text(session)? }),
@@ -476,7 +495,7 @@ impl Message {
                     .iter()
                     .map(|o| match items(o)? {
                         [prover, velocity] => Ok((text(prover)?, number(velocity)?)),
-                        _ => err("offer"),
+                        _ => err_at(o, "offer"),
                     })
                     .collect::<Result<_, _>>()?,
             }),
@@ -504,17 +523,17 @@ impl Message {
                             worker: text(worker)?,
                             job: match items(job)? {
                                 [] => None,
-                                [job] => Some(text(job)?),
-                                _ => return err("job"),
+                                [name] => Some(text(name)?),
+                                _ => return err_at(job, "job"),
                             },
                             draining: match state.as_str() {
                                 Some("draining") => true,
                                 Some("serving") => false,
-                                _ => return err("worker state"),
+                                _ => return err_at(state, "worker state"),
                             },
                             provers: items(provers)?.iter().map(text).collect::<Result<_, _>>()?,
                         }),
-                        _ => err("worker status"),
+                        _ => err_at(w, "worker status"),
                     })
                     .collect::<Result<_, _>>()?,
                 queued: number(queued)?,
@@ -526,11 +545,11 @@ impl Message {
                 taken: match taken.as_str() {
                     Some("taken") => true,
                     Some("refused") => false,
-                    _ => return err("operator result"),
+                    _ => return err_at(taken, "operator result"),
                 },
             }),
             ("revocation", fields) => Ok(Message::Revocation(SignedCommand::decode(fields)?)),
-            _ => err(tag),
+            _ => err_at(s, tag),
         }
     }
 }
@@ -564,15 +583,19 @@ impl Registry {
     /// Reads a registry file and accepts it only with a valid signature of
     /// the operator signing key.
     pub fn verify(file: &[u8], operator: &VerifyingKey, limit: usize) -> Result<Registry, DecodeError> {
-        let s = sexp::parse(file, limit).map_err(|e| DecodeError(e.to_string()))?;
-        let [tag, registry, signature] = items(&s)? else {
-            return err("signed registry");
+        let s = sexp::parse(file, limit).map_err(|e| DecodeError(e.into()))?;
+        located(&s, Registry::verify_value(&s, operator))
+    }
+
+    fn verify_value(s: &Sexp, operator: &VerifyingKey) -> Result<Registry, DecodeError> {
+        let [tag, registry, signature] = items(s)? else {
+            return err_at(s, "signed registry");
         };
         if tag.as_str() != Some("signed-registry") {
-            return err("signed registry");
+            return err_at(tag, "signed registry");
         }
         let [version, workers] = items(registry)? else {
-            return err("registry");
+            return err_at(registry, "registry");
         };
         let registry = Registry {
             version: number(version)?,
@@ -581,16 +604,17 @@ impl Registry {
                 .map(|w| match items(w)? {
                     [id, key] => Ok((
                         text(id)?,
-                        <[u8; 32]>::try_from(bytes(key)?).or_else(|_| err("a key has 32 bytes"))?,
+                        <[u8; 32]>::try_from(bytes(key)?).or_else(|_| err_at(key, "a key has 32 bytes"))?,
                     )),
-                    _ => err("registry entry"),
+                    _ => err_at(w, "registry entry"),
                 })
                 .collect::<Result<_, _>>()?,
         };
-        let signature = <[u8; 64]>::try_from(bytes(signature)?).or_else(|_| err("signature"))?;
+        let tag = signature;
+        let signature = <[u8; 64]>::try_from(bytes(tag)?).or_else(|_| err_at(tag, "signature"))?;
         operator
             .verify_strict(&registry.signed_bytes(), &Signature::from_bytes(&signature))
-            .map_err(|_| DecodeError("the registry is not signed by the operator key".into()))?;
+            .map_err(|_| DecodeError(Fault::at(tag, "the registry is not signed by the operator key")))?;
         Ok(registry)
     }
 

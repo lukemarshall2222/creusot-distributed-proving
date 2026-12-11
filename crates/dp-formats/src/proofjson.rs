@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{
     hash::Hash,
-    sexp::{self, Sexp},
+    sexp::{self, Fault, Sexp},
 };
 
 /// The labels of R7.2, by their names in `proof.json` and in reports.
@@ -102,12 +102,18 @@ fn place_of(place: &Sexp) -> Result<Place, DecodeError> {
         Some([tag]) if tag.as_str() == Some("local") => Ok(Place::Local),
         Some([tag, name]) if tag.as_str() == Some("worker") => Ok(Place::Worker(text(name)?)),
         None if place.as_str() == Some(ABSENT) => Ok(Place::Absent),
-        _ => err("place"),
+        _ => err_at(place, "place"),
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DecodeError(pub String);
+pub struct DecodeError(pub Fault);
+
+impl From<DecodeError> for Fault {
+    fn from(e: DecodeError) -> Fault {
+        e.0
+    }
+}
 
 impl std::fmt::Display for DecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -115,8 +121,9 @@ impl std::fmt::Display for DecodeError {
     }
 }
 
-fn err<T>(what: &str) -> Result<T, DecodeError> {
-    Err(DecodeError(what.to_string()))
+/// An error about the value `s`.
+fn err_at<T>(s: &Sexp, what: &str) -> Result<T, DecodeError> {
+    Err(DecodeError(Fault::at(s, what)))
 }
 
 const ABSENT: &str = "absent";
@@ -129,12 +136,12 @@ fn opt_num(v: Option<u64>) -> Sexp {
 }
 
 fn number(s: &Sexp) -> Result<u64, DecodeError> {
-    let t = s.as_str().ok_or_else(|| DecodeError("number".into()))?;
+    let t = s.as_str().ok_or_else(|| DecodeError(Fault::at(s, "number")))?;
     let canonical =
         !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) && (t == "0" || !t.starts_with('0'));
     match t.parse() {
         Ok(v) if canonical => Ok(v),
-        _ => err("number"),
+        _ => err_at(s, "number"),
     }
 }
 
@@ -142,16 +149,16 @@ fn opt_number(s: &Sexp) -> Result<Option<u64>, DecodeError> {
     match s.as_list() {
         Some([v]) => Ok(Some(number(v)?)),
         None if s.as_str() == Some(ABSENT) => Ok(None),
-        _ => err("optional number"),
+        _ => err_at(s, "optional number"),
     }
 }
 
 fn hash32(s: &Sexp) -> Result<Hash, DecodeError> {
-    s.as_atom().and_then(|b| <[u8; 32]>::try_from(b).ok()).map(Hash).ok_or_else(|| DecodeError("hash".into()))
+    s.as_atom().and_then(|b| <[u8; 32]>::try_from(b).ok()).map(Hash).ok_or_else(|| DecodeError(Fault::at(s, "hash")))
 }
 
 fn text(s: &Sexp) -> Result<String, DecodeError> {
-    s.as_str().map(str::to_string).ok_or_else(|| DecodeError("text".into()))
+    s.as_str().map(str::to_string).ok_or_else(|| DecodeError(Fault::at(s, "text")))
 }
 
 impl ReplayFields {
@@ -174,12 +181,12 @@ impl ReplayFields {
         let Some([task_hash, driver, prover, version, binary_hash, place, seed, velocity, local, reference]) =
             s.as_list()
         else {
-            return err("replay fields");
+            return err_at(s, "replay fields");
         };
         let place = place_of(place)?;
         Ok(ReplayFields {
             task_hash: hash32(task_hash)?,
-            driver: driver.as_atom().ok_or_else(|| DecodeError("driver".into()))?.to_vec(),
+            driver: driver.as_atom().ok_or_else(|| DecodeError(Fault::at(driver, "driver")))?.to_vec(),
             prover: text(prover)?,
             version: text(version)?,
             binary_hash: hash32(binary_hash)?,
@@ -221,44 +228,54 @@ impl DpEntry {
     pub fn decode(bytes: &[u8], limit: usize) -> Result<DpEntry, DecodeError> {
         let entry = DpEntry::decode_value(bytes, limit)?;
         crate::canonical_check::check(crate::canonical_check::PROOFJSON_EXTENSION, bytes, &entry.encode())
-            .map_err(|e| DecodeError(e.to_string()))?;
+            .map_err(|e| DecodeError(e.into()))?;
         Ok(entry)
     }
 
     fn decode_value(bytes: &[u8], limit: usize) -> Result<DpEntry, DecodeError> {
-        let s = sexp::parse(bytes, limit).map_err(|e| DecodeError(e.to_string()))?;
+        let s = sexp::parse(bytes, limit).map_err(|e| DecodeError(e.into()))?;
+        // The offset of an error is that of the value which it is about,
+        // in the print of the entry, which is the input (R7.10 criterion 2).
+        DpEntry::of_sexp(&s).map_err(|e| DecodeError(e.0.within(&s).located(&s)))
+    }
+
+    fn of_sexp(s: &Sexp) -> Result<DpEntry, DecodeError> {
         let Some([tag, label, replay, imports, imports_hash, certificate, tree, conflict, invalid]) =
             s.as_list()
         else {
-            return err("entry");
+            return err_at(s, "entry");
         };
         if tag.as_str() != Some("dp-entry") {
-            return err("entry");
+            return err_at(tag, "entry");
         }
+        let label_at = label;
         let label = text(label)?;
         if !LABELS.contains(&label.as_str()) {
-            return err("label");
+            return err_at(label_at, "label");
         }
         // Members that this build never writes: anything else in their
         // place is not an entry that it can read faithfully.
         let absent = |s: &Sexp| s.as_str() == Some(ABSENT);
         let empty = |s: &Sexp| s.as_list().is_some_and(<[Sexp]>::is_empty);
-        if !empty(imports) || !absent(tree) {
-            return err("a member that this build does not read");
+        if !empty(imports) {
+            return err_at(imports, "a member that this build does not read");
+        }
+        if !absent(tree) {
+            return err_at(tree, "a member that this build does not read");
         }
         let certificate = match certificate.as_list() {
             Some([content]) => Some(hash32(content)?),
             None if absent(certificate) => None,
-            _ => return err("certificate"),
+            _ => return err_at(certificate, "certificate"),
         };
         let conflict = match conflict.as_list() {
             Some([tag]) if tag.as_str() == Some("conflict") => true,
             None if absent(conflict) => false,
-            _ => return err("conflict"),
+            _ => return err_at(conflict, "conflict"),
         };
         let invalid = invalid
             .as_list()
-            .ok_or_else(|| DecodeError("invalid".into()))?
+            .ok_or_else(|| DecodeError(Fault::at(invalid, "invalid")))?
             .iter()
             .map(|i| match i.as_list() {
                 Some([prover, version, binary_hash, place]) => Ok(InvalidEntry {
@@ -267,12 +284,12 @@ impl DpEntry {
                     binary_hash: hash32(binary_hash)?,
                     place: place_of(place)?,
                 }),
-                _ => err("invalid entry"),
+                _ => err_at(i, "invalid entry"),
             })
             .collect::<Result<Vec<_>, _>>()?;
         let replay = replay
             .as_list()
-            .ok_or_else(|| DecodeError("replay".into()))?
+            .ok_or_else(|| DecodeError(Fault::at(replay, "replay")))?
             .iter()
             .map(ReplayFields::from_sexp)
             .collect::<Result<Vec<_>, _>>()?;
@@ -287,15 +304,22 @@ impl DpEntry {
     /// Reads the value of a member `"dp"`. A string that is not the base64
     /// of the canonical form of an entry is rejected.
     pub fn from_member(member: &str, limit: usize) -> Result<DpEntry, DecodeError> {
-        let bytes = base64_decode(member).ok_or_else(|| DecodeError("base64".into()))?;
-        let entry = DpEntry::decode(&bytes, limit)?;
+        let bytes = base64_decode(member)
+            .ok_or_else(|| DecodeError(Fault::at_byte(base64_fault(member), "base64")))?;
+        // An offset in the entry is given as the offset, in the member, of
+        // the first character that holds bits of that byte: the member is
+        // the input.
+        let entry = DpEntry::decode(&bytes, limit).map_err(|e| {
+            let at = e.0.offset;
+            DecodeError(Fault::at_byte((at / 3 * 4 + at % 3).min(member.len()), e.0.what))
+        })?;
         // The base64 text has one form too: its padding bits are zero.
         crate::canonical_check::check(
             crate::canonical_check::PROOFJSON_EXTENSION,
             member.as_bytes(),
             entry.to_member().as_bytes(),
         )
-        .map_err(|e| DecodeError(e.to_string()))?;
+        .map_err(|e| DecodeError(e.into()))?;
         Ok(entry)
     }
 }
@@ -346,6 +370,20 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
         out.extend_from_slice(&decoded[..keep]);
     }
     Some(out)
+}
+
+/// Where a text that `base64_decode` refuses stops being base64: the first
+/// character outside the alphabet and the padding, or else the start of
+/// the first group of four that does not decode, or else the end of a
+/// text whose length is no multiple of four.
+fn base64_fault(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    if let Some(at) = bytes.iter().position(|c| *c != b'=' && !ALPHABET.contains(c)) {
+        return at;
+    }
+    (0..bytes.len() / 4)
+        .find(|group| base64_decode(&text[..4 * (group + 1)]).is_none())
+        .map_or(bytes.len(), |group| 4 * group)
 }
 
 /// The proof file of a source file, as why3find names it: the path of the

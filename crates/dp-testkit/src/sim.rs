@@ -115,6 +115,9 @@ pub struct World {
     /// Nodes whose proof producer prints a proof of another problem: a
     /// well-formed certificate that the checker does not accept.
     pub wrong_proofs: BTreeSet<Node>,
+    /// Nodes whose checker accepts the scripted proof with steps taken on
+    /// trust: it ends normally and says `incomplete`.
+    pub trusting_checkers: BTreeSet<Node>,
     /// The file store of every node. It outlives a crash of its node: a
     /// file is written whole or not at all.
     pub files: BTreeMap<(Node, PathBuf), Vec<u8>>,
@@ -145,6 +148,7 @@ impl World {
             forging: BTreeSet::new(),
             import_liars: BTreeMap::new(),
             wrong_proofs: BTreeSet::new(),
+            trusting_checkers: BTreeSet::new(),
             files: BTreeMap::new(),
             most_runs: BTreeMap::new(),
             started: Vec::new(),
@@ -353,7 +357,11 @@ impl Env for SimEnv {
             let correct = spec.input == scripted_proof(reference);
             behaviour = Behaviour {
                 micros: 2_000,
-                output: if correct { b"correct\n".to_vec() } else { b"incorrect\n".to_vec() },
+                output: match (correct, w.trusting_checkers.contains(&self.node)) {
+                    (true, false) => b"correct\n".to_vec(),
+                    (true, true) => b"incomplete\n".to_vec(),
+                    (false, _) => b"incorrect\n".to_vec(),
+                },
                 status: if correct { 0 } else { 1 },
             };
         } else if spec.command.contains("--dump-proofs") && behaviour.output == b"unsat\n" {

@@ -30,6 +30,26 @@ Generated from `docs/tcb.toml` by `tcb-check --write`; do not edit.
 |---|---|---|---|---|
 | cpc | ethos | `--include=<signature>/Cpc.eo` `--reference=<input>` `--require-proof-of-false` | `Cpc.eo` | `--reference-define-fun` `--no-rule-sym-table` |
 
+## Checker output
+
+What a checker did, and the checker outcome that it stands for. The rows are tried in their order; the output is the last line that is not empty.
+
+| Checker | Exit status | Output | Outcome |
+|---|---|---|---|
+| ethos | 0 | `correct` | accept |
+| ethos | 0 | `incomplete` | accept-with-trust-steps |
+| ethos | any | any | reject |
+
+## Labels of the checker outcomes
+
+The label when every binding check passes and the certificate is stored in time; otherwise unchecked.
+
+| Outcome | Label |
+|---|---|
+| accept | certified |
+| accept-with-trust-steps | checked-incomplete |
+| reject | unchecked |
+
 ## Items
 
 | Item | Kind | Status | Cited by | Summary |

@@ -79,6 +79,31 @@ pub fn fair(nodes: u32, until: u64, most: usize) -> impl Strategy<Value = Vec<(u
     })
 }
 
+/// Fault-schedule shrinking: the smallest value of `strategy` that the
+/// shrinker reaches from the first generated one for which `fails` holds,
+/// or nothing if none of `cases` generated values fails. The run is a
+/// function of `seed`. A schedule shrinks by losing faults, and its faults
+/// by moving to time zero, to node zero, to a crash and to one without
+/// notice; `fair` adds its repairs to whatever is left.
+///
+/// A property test over `schedule`, `schedule_of` or `fair` shrinks in the
+/// same way by itself when it fails; this function is for a test that
+/// wants the smallest failing schedule as a value.
+pub fn shrink<S: Strategy>(strategy: &S, seed: u64, cases: u32, fails: impl Fn(&S::Value) -> bool) -> Option<S::Value>
+where
+    S::Value: std::fmt::Debug,
+{
+    use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestError, TestRng, TestRunner};
+    let mut bytes = [0u8; 32];
+    bytes[..8].copy_from_slice(&seed.to_le_bytes());
+    let config = Config { cases, failure_persistence: None, max_shrink_iters: 1 << 16, ..Config::default() };
+    let mut runner = TestRunner::new_with_rng(config, TestRng::from_seed(RngAlgorithm::ChaCha, &bytes));
+    match runner.run(strategy, |value| if fails(&value) { Err(TestCaseError::fail("fails")) } else { Ok(()) }) {
+        Err(TestError::Fail(_, smallest)) => Some(smallest),
+        _ => None,
+    }
+}
+
 /// D, the largest delay of a message in the fault model of the simulation
 /// (R1.6), in microseconds.
 pub const MAX_DELAY: u64 = 30_000;
@@ -116,5 +141,35 @@ mod tests {
             }
             prop_assert!(faults.windows(2).all(|w| w[0].0 <= w[1].0));
         }
+    }
+
+    // A failure that needs two faults of a schedule shrinks to exactly
+    // those two, at time zero, and the crash to one without notice.
+    #[test]
+    fn a_failing_schedule_shrinks_to_the_faults_that_make_it_fail() {
+        let fails = |faults: &Vec<(u64, Fault)>| {
+            faults.iter().any(|(_, f)| *f == Fault::Isolate { node: 2 })
+                && faults.iter().any(|(_, f)| matches!(f, Fault::Crash { node: 1, .. }))
+        };
+        for seed in 0..20 {
+            let mut smallest = shrink(&schedule(), seed, 20_000, fails).expect("a failing schedule is generated");
+            smallest.sort_by_key(|(_, f)| f.node());
+            assert_eq!(smallest, [(0, Fault::Crash { node: 1, noticed: false }), (0, Fault::Isolate { node: 2 })]);
+            // The same seed gives the same schedule.
+            let mut again = shrink(&schedule(), seed, 20_000, fails).unwrap();
+            again.sort_by_key(|(_, f)| f.node());
+            assert_eq!(again, smallest);
+        }
+        // Nothing fails: nothing is returned.
+        assert_eq!(shrink(&schedule(), 0, 200, |_| false), None);
+    }
+
+    // A fair schedule shrinks with its repairs: a failure that needs a
+    // node to be cut off keeps the fault and the repair that `fair` adds.
+    #[test]
+    fn a_fair_schedule_shrinks_with_its_repairs() {
+        let fails = |faults: &Vec<(u64, Fault)>| faults.iter().any(|(_, f)| *f == Fault::Isolate { node: 3 });
+        let smallest = shrink(&fair(4, 400_000, 7), 1, 20_000, fails).expect("a failing schedule is generated");
+        assert_eq!(smallest, [(0, Fault::Isolate { node: 3 }), (400_000, Fault::Heal { node: 3 })]);
     }
 }

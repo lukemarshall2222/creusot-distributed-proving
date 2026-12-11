@@ -32,7 +32,7 @@ use std::{
 };
 
 use dp_core::labels::Outcome;
-use dp_formats::tcb::CheckerEntry;
+use dp_formats::tcb::{CheckerEntry, OutcomeLabel, OutputRow, Tables};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -45,8 +45,36 @@ pub struct Tcb {
     /// The checker entries (criterion 4), written by hand.
     #[serde(default)]
     pub checker: Vec<CheckerEntry>,
+    /// The checker-output table (criterion 3), written by hand: what a
+    /// checker did, and the checker outcome that it stands for.
+    #[serde(default)]
+    pub checker_output: Vec<OutputRow>,
+    /// The outcome-to-label table (criterion 3), written by hand.
+    #[serde(default)]
+    pub outcome_label: Vec<OutcomeLabel>,
     #[serde(default)]
     pub item: Vec<Item>,
+}
+
+/// What `label_from_checker_output` of dp-core gives a checker outcome
+/// when every binding check passes and the certificate is stored: the
+/// label that the outcome-to-label table must give it (P7.8.5).
+pub fn implemented_label(outcome: &str) -> &'static str {
+    use dp_core::verdict::{label_from_checker_output, CheckFacts, Label};
+    let facts = CheckFacts {
+        produced: true,
+        checker_pinned: true,
+        signature_pinned: true,
+        bound_to_local_print: true,
+        accepted: outcome != dp_formats::tcb::REJECT,
+        complete: outcome == dp_formats::tcb::ACCEPT,
+        stored: true,
+    };
+    match label_from_checker_output(facts) {
+        Label::ProvedStandalone => "proved-standalone",
+        Label::Certified => "certified",
+        Label::NonProof(o) => outcome_name(o),
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -332,6 +360,30 @@ pub fn check(tcb: &Tcb, requirements: &str, lock_tools: &[(String, String)]) -> 
     if lock_tools.iter().any(|(_, kind)| kind == "checker") && !tcb.checker.iter().any(|e| e.format == "cpc") {
         problems.push("no checker entry for the format \"cpc\", which the Front_End checks".to_string());
     }
+    // The two tables: they fail closed, every checker of an entry has
+    // its rows, and each outcome has the label that dp-core gives it.
+    let tables = Tables { checker_output: tcb.checker_output.clone(), outcome_label: tcb.outcome_label.clone() };
+    problems.extend(tables.problems());
+    for entry in &tcb.checker {
+        if !tcb.checker_output.iter().any(|row| row.checker == entry.name) {
+            problems.push(format!("checker_output: no row for {}, the checker of the format {:?}", entry.name, entry.format));
+        }
+    }
+    for row in &tcb.checker_output {
+        if !tcb.checker.iter().any(|entry| entry.name == row.checker) {
+            problems.push(format!("checker_output: {} is the checker of no checker entry", row.checker));
+        }
+    }
+    for row in &tcb.outcome_label {
+        if row.label != implemented_label(&row.outcome) {
+            problems.push(format!(
+                "outcome_label: {} gives {:?}, label_from_checker_output of dp-core gives {:?}",
+                row.outcome,
+                row.label,
+                implemented_label(&row.outcome)
+            ));
+        }
+    }
     if tcb.information_order != implemented_order() {
         problems.push(format!(
             "information_order {:?}, dp-core implements {:?}",
@@ -348,12 +400,20 @@ pub fn regenerate(tcb: &Tcb, requirements: &str) -> Tcb {
     for item in &mut items {
         item.every_label = tcb.item.iter().any(|old| old.id == item.id && old.every_label);
     }
-    Tcb { information_order: implemented_order(), tool: tcb.tool.clone(), checker: tcb.checker.clone(), item: items }
+    Tcb {
+        information_order: implemented_order(),
+        tool: tcb.tool.clone(),
+        checker: tcb.checker.clone(),
+        checker_output: tcb.checker_output.clone(),
+        outcome_label: tcb.outcome_label.clone(),
+        item: items,
+    }
 }
 
 const HEADER: &str = "# The TCB_Document (R7.8). The items are derived from requirements.md by\n\
 # `cargo run -p tcb-check -- --write`; the tools, their reasons, the\n\
-# checker entries and the every_label marks are written by hand.\n\
+# checker entries, the checker-output and outcome-to-label tables and the\n\
+# every_label marks are written by hand.\n\
 # `ci/tcb-check` checks both.\n\n";
 
 pub fn print(tcb: &Tcb) -> String {
@@ -380,6 +440,22 @@ pub fn render(tcb: &Tcb) -> String {
             code(&c.signature_files),
             code(&c.banned_options)
         ));
+    }
+    out.push_str(
+        "\n## Checker output\n\nWhat a checker did, and the checker outcome that it stands for. The rows are tried in \
+         their order; the output is the last line that is not empty.\n\n\
+         | Checker | Exit status | Output | Outcome |\n|---|---|---|---|\n",
+    );
+    for row in &tcb.checker_output {
+        let output = if row.output == dp_formats::tcb::ANY { "any".to_string() } else { format!("`{}`", row.output) };
+        out.push_str(&format!("| {} | {} | {} | {} |\n", row.checker, row.status, output, row.outcome));
+    }
+    out.push_str(
+        "\n## Labels of the checker outcomes\n\nThe label when every binding check passes and the certificate is \
+         stored in time; otherwise unchecked.\n\n| Outcome | Label |\n|---|---|\n",
+    );
+    for row in &tcb.outcome_label {
+        out.push_str(&format!("| {} | {} |\n", row.outcome, row.label));
     }
     out.push_str("\n## Items\n\n| Item | Kind | Status | Cited by | Summary |\n|---|---|---|---|---|\n");
     for i in &tcb.item {
@@ -476,6 +552,18 @@ mod tests {
             banned_options: vec!["--reference-define-fun".into()],
             carcara_part_confirmed: None,
         }];
+        let row = |status: &str, output: &str, outcome: &str| OutputRow {
+            checker: "ethos".into(),
+            status: status.into(),
+            output: output.into(),
+            outcome: outcome.into(),
+        };
+        tcb.checker_output =
+            vec![row("0", "correct", "accept"), row("0", "incomplete", "accept-with-trust-steps"), row("any", "any", "reject")];
+        tcb.outcome_label = dp_formats::tcb::OUTCOME_LABELS
+            .iter()
+            .map(|(outcome, label)| OutcomeLabel { outcome: outcome.to_string(), label: label.to_string() })
+            .collect();
         tcb
     }
 
@@ -535,6 +623,15 @@ mod tests {
         found(&|d| d.checker.push(d.checker[0].clone()), REQUIREMENTS, &t, "two checker entries");
         // The information order.
         found(&|d| d.information_order.swap(0, 1), REQUIREMENTS, &t, "information_order");
+        // The checker-output table and the outcome-to-label table.
+        found(&|d| d.checker_output.clear(), REQUIREMENTS, &t, "checker_output: no row for ethos");
+        found(&|d| d.checker_output[0].checker = "carcara".into(), REQUIREMENTS, &t, "carcara is the checker of no checker entry");
+        found(&|d| d.checker_output.last_mut().unwrap().outcome = "accept".into(), REQUIREMENTS, &t, "everything else must be reject");
+        found(&|d| drop(d.checker_output.pop()), REQUIREMENTS, &t, "do not end with a row for everything else");
+        found(&|d| d.checker_output[0].status = "any".into(), REQUIREMENTS, &t, "an acceptance needs an exit status");
+        found(&|d| d.outcome_label.clear(), REQUIREMENTS, &t, "outcome_label: no row for accept");
+        found(&|d| d.outcome_label[1].label = "certified".into(), REQUIREMENTS, &t, "label_from_checker_output of dp-core gives");
+        found(&|d| d.outcome_label[2].label = "checked-incomplete".into(), REQUIREMENTS, &t, "the requirements give unchecked");
     }
 
     #[test]

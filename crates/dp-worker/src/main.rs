@@ -2,14 +2,17 @@
 //! (design C6, D-16). Untrusted, except as the TCB_Document lists for
 //! proved-standalone Results (NG-7).
 
-use std::{collections::BTreeMap, fs, process::ExitCode, time::Duration};
+use std::{collections::BTreeMap, fs, path::Path, process::ExitCode, time::Duration};
 
 use dp_core::worker;
 use dp_formats::{
     cluster::{from_hex, to_hex},
     lockfile::{current_platform, Kind, LockFile},
 };
-use dp_shell::env::OsEnv;
+use dp_shell::{
+    env::OsEnv,
+    store::{read_text, Files, OsFiles},
+};
 use dp_worker::shell::{Config, Shell};
 use ed25519_dalek::SigningKey;
 
@@ -26,7 +29,7 @@ fn keygen(path: &str) -> Result<(), String> {
     let mut random = fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
     std::io::Read::read_exact(&mut random, &mut secret).map_err(|e| e.to_string())?;
     let key = SigningKey::from_bytes(&secret);
-    fs::write(path, to_hex(&secret) + "\n").map_err(|e| format!("{path}: {e}"))?;
+    OsFiles.write_file(Path::new(path), (to_hex(&secret) + "\n").as_bytes()).map_err(|e| format!("{path}: {e}"))?;
     println!("{}", to_hex(key.verifying_key().as_bytes()));
     Ok(())
 }
@@ -98,7 +101,7 @@ fn run(args: &[String]) -> Result<(), String> {
         };
     }
     let get = |name: &str| options.get(name).cloned().ok_or_else(|| USAGE.to_string());
-    let read = |path: String| fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"));
+    let read = |path: String| read_text(&mut OsFiles, Path::new(&path)).map_err(|e| format!("{path}: {e}"));
     let secret = from_hex::<32>(&read(get("--key")?)?).ok_or("the key file is not 64 hex digits")?;
     let commands = dp_worker::provers::parse(&read(get("--why3-conf")?)?);
     let lock = LockFile::parse(&read(get("--lock")?)?).map_err(|e| e.to_string())?;

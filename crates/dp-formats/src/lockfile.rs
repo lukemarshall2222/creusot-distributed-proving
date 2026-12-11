@@ -99,13 +99,37 @@ pub struct Upstream {
     pub rebuild_hashes: Vec<String>,
 }
 
-#[derive(Debug)]
-pub struct LockError(pub String);
+/// Why a Lock_File was refused, with the byte offset in the text of what
+/// the error is about (R7.10 criterion 2): the place of a syntax error,
+/// the first byte that is not canonical, or the `[[tool]]` line of an
+/// entry that is not well formed.
+#[derive(Debug, PartialEq, Eq)]
+pub struct LockError {
+    pub what: String,
+    pub offset: usize,
+}
 
 impl std::fmt::Display for LockError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Lock_File: {}", self.0)
+        write!(f, "Lock_File: {} at byte {}", self.what, self.offset)
     }
+}
+
+/// The offset of the `[[tool]]` line that starts the entry `index`, or of
+/// the end of the text if there is no such line.
+fn tool_offset(text: &str, index: usize) -> usize {
+    let mut at = 0;
+    let mut seen = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim() == "[[tool]]" {
+            if seen == index {
+                return at;
+            }
+            seen += 1;
+        }
+        at += line.len();
+    }
+    text.len()
 }
 
 impl std::error::Error for LockError {}
@@ -129,7 +153,7 @@ impl LockFile {
     pub fn parse(text: &str) -> Result<LockFile, LockError> {
         let lock = LockFile::parse_lenient(text)?;
         canonical_check::check(LOCK_FILE, text.as_bytes(), lock.print().as_bytes())
-            .map_err(|e| LockError(e.to_string()))?;
+            .map_err(|e| LockError { what: format!("{}: not the canonical form of its value", e.format), offset: e.offset })?;
         Ok(lock)
     }
 
@@ -172,11 +196,15 @@ impl LockFile {
     /// contents of a Lock_File; nothing that pins a tool reads one this
     /// way.
     pub fn parse_lenient(text: &str) -> Result<LockFile, LockError> {
-        let lock: LockFile = toml::from_str(text).map_err(|e| LockError(e.to_string()))?;
+        let lock: LockFile = toml::from_str(text).map_err(|e| LockError {
+            what: e.message().to_string(),
+            offset: e.span().map_or(0, |span| span.start.min(text.len())),
+        })?;
+        let bad = |index: usize, what: String| LockError { what, offset: tool_offset(text, index) };
         // The printer writes strings as they are: one that would need an
         // escape has no canonical text.
         let plain = |s: &str| !s.chars().any(|c| c == '"' || c == '\\' || c.is_control());
-        for tool in &lock.tool {
+        for (index, tool) in lock.tool.iter().enumerate() {
             let mut strings: Vec<&str> = vec![&tool.name, &tool.version];
             strings.extend(tool.prover.as_deref());
             strings.extend(tool.patches.iter().map(String::as_str));
@@ -188,26 +216,26 @@ impl LockFile {
                     strings.extend(upstream.rebuild_hashes.iter().map(String::as_str));
                 }
             }
-            if let Some(bad) = strings.iter().find(|s| !plain(s)) {
-                return Err(LockError(format!("{}: {bad:?} has a character that a Lock_File string may not have", tool.name)));
+            if let Some(string) = strings.iter().find(|s| !plain(s)) {
+                return Err(bad(index, format!("{}: {string:?} has a character that a Lock_File string may not have", tool.name)));
             }
         }
-        for tool in &lock.tool {
+        for (index, tool) in lock.tool.iter().enumerate() {
             if tool.version.is_empty() {
-                return Err(LockError(format!("{}: missing version", tool.name)));
+                return Err(bad(index, format!("{}: missing version", tool.name)));
             }
             if tool.kind == Kind::UnpatchedSolver && !tool.patches.is_empty() {
-                return Err(LockError(format!("{}: a patched build marked unpatched-solver", tool.name)));
+                return Err(bad(index, format!("{}: a patched build marked unpatched-solver", tool.name)));
             }
             if matches!(tool.kind, Kind::UnpatchedSolver | Kind::SharingSolver) && tool.prover.is_none() {
-                return Err(LockError(format!("{}: solver without a prover name", tool.name)));
+                return Err(bad(index, format!("{}: solver without a prover name", tool.name)));
             }
             for platform in &tool.platform {
                 if parse_hash(&platform.hash).is_none() {
-                    return Err(LockError(format!(
-                        "{} ({}): malformed hash {:?}",
-                        tool.name, platform.platform, platform.hash
-                    )));
+                    return Err(bad(
+                        index,
+                        format!("{} ({}): malformed hash {:?}", tool.name, platform.platform, platform.hash),
+                    ));
                 }
             }
         }

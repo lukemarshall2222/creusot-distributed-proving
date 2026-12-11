@@ -78,6 +78,143 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// The length of the canonical print of `value`.
+pub fn printed_len(value: &Sexp) -> usize {
+    match value {
+        Sexp::Atom(a) => a.len().to_string().len() + 1 + a.len(),
+        Sexp::List(items) => 2 + items.iter().map(printed_len).sum::<usize>(),
+    }
+}
+
+fn address(value: &Sexp) -> usize {
+    std::ptr::from_ref(value) as usize
+}
+
+/// Walks `value` for the node at `node`, counting in `at` the bytes of the
+/// canonical print before it.
+fn find(value: &Sexp, node: usize, at: &mut usize) -> bool {
+    if address(value) == node {
+        return true;
+    }
+    match value {
+        Sexp::Atom(_) => *at += printed_len(value),
+        Sexp::List(items) => {
+            *at += 1;
+            if items.iter().any(|item| find(item, node, at)) {
+                return true;
+            }
+            *at += 1;
+        }
+    }
+    false
+}
+
+/// Where a fault is, while the decoder that found it is still running.
+#[derive(Clone, Copy, Debug)]
+enum Place {
+    /// Nothing is known yet.
+    Unknown,
+    /// At a value of the tree that is being decoded, named by its address.
+    /// The address is compared and never read.
+    Node(usize),
+    /// At a byte offset that needs no tree: the offset of a parse error
+    /// or of the first byte that is not canonical.
+    Byte,
+}
+
+/// The error of a decoder above the parser (R7.10 criterion 2): what was
+/// wrong and the byte offset, in the input, of the value that it is wrong
+/// about.
+///
+/// A decoder reads a parsed value, which has no offsets. The parser
+/// accepts the canonical print of a value and nothing else, so the offset
+/// of a value in the input is its offset in the print of the tree, and
+/// `located` computes it there. A decoder names the value at fault with
+/// `at`; an error with no value named gets the one that `within` gives
+/// it, which is the value that the decoder was reading.
+#[derive(Clone, Debug)]
+pub struct Fault {
+    pub what: String,
+    /// The byte offset in the input. It is that of the whole value until
+    /// `located` ran.
+    pub offset: usize,
+    place: Place,
+}
+
+impl Fault {
+    /// A fault at no value in particular.
+    pub fn new(what: impl Into<String>) -> Fault {
+        Fault { what: what.into(), offset: 0, place: Place::Unknown }
+    }
+
+    /// A fault at the value `value`.
+    pub fn at(value: &Sexp, what: impl Into<String>) -> Fault {
+        Fault { what: what.into(), offset: 0, place: Place::Node(address(value)) }
+    }
+
+    /// A fault at the byte `offset` of the input.
+    pub fn at_byte(offset: usize, what: impl Into<String>) -> Fault {
+        Fault { what: what.into(), offset, place: Place::Byte }
+    }
+
+    /// The fault, at `value` if it names no place of its own.
+    #[must_use]
+    pub fn within(mut self, value: &Sexp) -> Fault {
+        if matches!(self.place, Place::Unknown) {
+            self.place = Place::Node(address(value));
+        }
+        self
+    }
+
+    /// The fault with its offset in the canonical print of `root`. A fault
+    /// at a value that is not in `root` keeps the offset that it has.
+    #[must_use]
+    pub fn located(mut self, root: &Sexp) -> Fault {
+        if let Place::Node(node) = self.place {
+            let mut at = 0;
+            if find(root, node, &mut at) {
+                self.offset = at;
+            }
+        }
+        self
+    }
+
+    /// The fault of a value that starts at the byte `base` of a longer
+    /// input.
+    #[must_use]
+    pub fn shifted(mut self, base: usize) -> Fault {
+        self.offset += base;
+        self.place = Place::Byte;
+        self
+    }
+}
+
+impl PartialEq for Fault {
+    fn eq(&self, other: &Fault) -> bool {
+        self.what == other.what && self.offset == other.offset
+    }
+}
+
+impl Eq for Fault {}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} at byte {}", self.what, self.offset)
+    }
+}
+
+impl From<Error> for Fault {
+    fn from(e: Error) -> Fault {
+        Fault::at_byte(e.offset, format!("{:?}", e.kind))
+    }
+}
+
+impl From<crate::canonical_check::NotCanonical> for Fault {
+    fn from(e: crate::canonical_check::NotCanonical) -> Fault {
+        Fault::at_byte(e.offset, format!("{}: not the canonical form of its value", e.format))
+    }
+}
+
 /// Deepest list nesting that the parser accepts.
 pub const MAX_DEPTH: usize = 64;
 

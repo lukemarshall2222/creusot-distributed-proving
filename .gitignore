@@ -5,3 +5,7 @@ __pycache__/
 _creusot_erasure
 *.coma
 .why3find
+
+# Python test caches
+.pytest_cache/
+.hypothesis/

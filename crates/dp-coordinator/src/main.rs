@@ -27,6 +27,13 @@ const USAGE: &str = "usage:
 /// The operator's offline tooling (design decision D-9). It is here for the
 /// first distributed slice; it needs no running Coordinator.
 fn operator(args: &[String]) -> Result<(), String> {
+    use dp_shell::store::{read_text, Files, OsFiles};
+    // Key files go through the file store: a key is written whole or not
+    // at all.
+    let read_key = |path: &String| read_text(&mut OsFiles, std::path::Path::new(path)).map_err(|e| format!("{path}: {e}"));
+    let write_key = |path: &String, text: &str| {
+        OsFiles.write_file(std::path::Path::new(path), text.as_bytes()).map_err(|e| format!("{path}: {e}"))
+    };
     use dp_formats::cluster::{from_hex, to_hex, Message, Operation, Registry, SignedCommand};
     use ed25519_dalek::SigningKey;
     match args {
@@ -34,12 +41,12 @@ fn operator(args: &[String]) -> Result<(), String> {
             let mut secret = [0u8; 32];
             let mut random = std::fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
             std::io::Read::read_exact(&mut random, &mut secret).map_err(|e| e.to_string())?;
-            std::fs::write(path, to_hex(&secret) + "\n").map_err(|e| format!("{path}: {e}"))?;
+            write_key(path, &(to_hex(&secret) + "\n"))?;
             println!("{}", to_hex(SigningKey::from_bytes(&secret).verifying_key().as_bytes()));
             Ok(())
         }
         [cmd, path, version, workers @ ..] if cmd == "sign-registry" => {
-            let secret = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+            let secret = read_key(path)?;
             let secret = from_hex::<32>(&secret).ok_or("the key file is not 64 hex digits")?;
             let registry = Registry {
                 version: version.parse().map_err(|_| "VERSION is not a number")?,
@@ -75,7 +82,7 @@ fn operator(args: &[String]) -> Result<(), String> {
             }
         }
         [cmd, path, address, serial, operation, worker] if cmd == "operate" => {
-            let secret = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+            let secret = read_key(path)?;
             let secret = from_hex::<32>(&secret).ok_or("the key file is not 64 hex digits")?;
             let serial = serial.parse().map_err(|_| "SERIAL is not a number")?;
             let operation = Operation::parse(operation).ok_or("OPERATION is drain, remove or revoke")?;

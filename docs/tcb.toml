@@ -1,6 +1,7 @@
 # The TCB_Document (R7.8). The items are derived from requirements.md by
 # `cargo run -p tcb-check -- --write`; the tools, their reasons, the
-# checker entries and the every_label marks are written by hand.
+# checker entries, the checker-output and outcome-to-label tables and the
+# every_label marks are written by hand.
 # `ci/tcb-check` checks both.
 
 information_order = [
@@ -132,6 +133,36 @@ banned_options = [
     "--reference-define-fun",
     "--no-rule-sym-table",
 ]
+
+[[checker_output]]
+checker = "ethos"
+status = "0"
+output = "correct"
+outcome = "accept"
+
+[[checker_output]]
+checker = "ethos"
+status = "0"
+output = "incomplete"
+outcome = "accept-with-trust-steps"
+
+[[checker_output]]
+checker = "ethos"
+status = "any"
+output = "any"
+outcome = "reject"
+
+[[outcome_label]]
+outcome = "accept"
+label = "certified"
+
+[[outcome_label]]
+outcome = "accept-with-trust-steps"
+label = "checked-incomplete"
+
+[[outcome_label]]
+outcome = "reject"
+label = "unchecked"
 
 [[item]]
 id = "F1"

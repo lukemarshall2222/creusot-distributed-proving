@@ -148,7 +148,7 @@ fn a_lock_file_that_cannot_be_read_stops_the_session() {
         let out = session(&frontend, &patched, &text, &dir);
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(2), "{what}: {stderr}");
-        assert!(stderr.contains("lock-file: not the canonical form of its value, at byte"), "{what}: {stderr}");
+        assert!(stderr.contains("lock-file: not the canonical form of its value at byte"), "{what}: {stderr}");
         assert_eq!(snapshot(&dir), before, "{what}: the project directory changed");
     }
     fs::remove_dir_all(dir).unwrap();

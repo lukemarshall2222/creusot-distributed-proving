@@ -316,7 +316,7 @@ pub const UNKNOWN_LABEL: &str = "unknown label";
 /// Why a `dp` member does not decode. A member whose label is outside the
 /// label set is refused by the codec for its label.
 fn undecodable(e: &dp_formats::proofjson::DecodeError) -> String {
-    if e.0 == "label" {
+    if e.0.what == "label" {
         format!("{UNKNOWN_LABEL}: {e}")
     } else {
         e.to_string()

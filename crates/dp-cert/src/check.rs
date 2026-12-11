@@ -5,9 +5,12 @@
 //! The checker is Ethos with the CPC signature files, both pinned in the
 //! Lock_File. It accepts a proof only if the proof's assumptions are
 //! assertions of the reference (`--reference`) and it derives false
-//! (`--require-proof-of-false`). A run counts as an acceptance only with
-//! exit status 0 and `correct` as the last line that is not empty; a
-//! proof with a step that the checker takes on trust is not complete.
+//! (`--require-proof-of-false`). What a run of the checker stands for is
+//! read from the checker-output table of the TCB_Document: an acceptance
+//! only with exit status 0 and `correct` as the last line that is not
+//! empty; `incomplete` there is an acceptance with steps taken on trust;
+//! everything else is a rejection. A proof with a step that the checker
+//! takes on trust is not complete.
 
 use std::{
     fs, io,
@@ -30,8 +33,15 @@ pub const TCB_DOCUMENT: &str = include_str!("../../../docs/tcb.toml");
 
 /// The checker entry of the CPC format in the TCB_Document.
 pub fn checker_entry() -> Result<CheckerEntry, tcb::Error> {
-    let entries = tcb::checkers(TCB_DOCUMENT.as_bytes(), tcb::LIMIT)?;
-    tcb::checker(&entries, "cpc").cloned()
+    // The document is part of the program: it is read once.
+    static ENTRY: std::sync::OnceLock<Result<CheckerEntry, String>> = std::sync::OnceLock::new();
+    ENTRY
+        .get_or_init(|| {
+            let entries = tcb::checkers(TCB_DOCUMENT.as_bytes(), tcb::LIMIT).map_err(|e| e.0)?;
+            tcb::checker(&entries, "cpc").cloned().map_err(|e| e.0)
+        })
+        .clone()
+        .map_err(tcb::Error)
 }
 
 /// The command line of a check of a certificate, in the same form: `%r` is
@@ -51,10 +61,42 @@ pub fn check_command(ethos: &str, signature: &Path, entry: &CheckerEntry) -> Str
     command + " %f"
 }
 
-/// Whether what the checker printed and its exit status are an acceptance.
+/// The checker-output and outcome-to-label tables of this build's
+/// TCB_Document (R7.8 criterion 3).
+pub fn tables() -> Result<tcb::Tables, String> {
+    static TABLES: std::sync::OnceLock<Result<tcb::Tables, String>> = std::sync::OnceLock::new();
+    TABLES.get_or_init(|| tcb::tables(TCB_DOCUMENT.as_bytes(), tcb::LIMIT).map_err(|e| e.to_string())).clone()
+}
+
+/// What a run of the checker stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckerOutcome {
+    /// The checker accepted the certificate.
+    Accept,
+    /// It accepted, with steps that it took on trust.
+    AcceptWithTrustSteps,
+    /// Anything else.
+    Reject,
+}
+
+/// The checker-output classifier (R5.3): the checker outcome of an exit
+/// status and an output, by the checker-output table of the TCB_Document.
+/// Whatever the table does not name, and everything when the table
+/// cannot be used, is a rejection.
+pub fn outcome(status: Option<u32>, output: &[u8]) -> CheckerOutcome {
+    let Ok(tables) = tables() else { return CheckerOutcome::Reject };
+    let Ok(entry) = checker_entry() else { return CheckerOutcome::Reject };
+    match tables.classify(&entry.name, status, output) {
+        tcb::ACCEPT => CheckerOutcome::Accept,
+        tcb::ACCEPT_WITH_TRUST_STEPS => CheckerOutcome::AcceptWithTrustSteps,
+        _ => CheckerOutcome::Reject,
+    }
+}
+
+/// Whether what the checker printed and its exit status are an acceptance
+/// without steps taken on trust.
 pub fn accepted(status: Option<u32>, output: &[u8]) -> bool {
-    let said = String::from_utf8_lossy(output);
-    status == Some(0) && said.lines().filter(|l| !l.trim().is_empty()).last() == Some("correct")
+    outcome(status, output) == CheckerOutcome::Accept
 }
 
 /// Whether the proof has a step that a checker takes on trust.

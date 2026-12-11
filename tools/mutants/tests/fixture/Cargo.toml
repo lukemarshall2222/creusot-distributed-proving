@@ -1,0 +1,6 @@
+# The fixture of the mutation gate's self-test (tools/mutants/tests/fixture.rs):
+# a workspace of its own, which the test copies and has cargo-mutants and
+# Kani run on. It is no member of the System's workspace.
+[workspace]
+members = ["crates/fixture"]
+resolver = "2"

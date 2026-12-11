@@ -27,7 +27,8 @@ fn main() -> ExitCode {
     let Some(lock_path) = std::env::var_os("DP_LOCK") else {
         return fail("DP_LOCK must name the Lock_File");
     };
-    let (lock, lock_hash) = match std::fs::read_to_string(&lock_path) {
+    // The Lock_File is read through the file store, as every file is.
+    let (lock, lock_hash) = match dp_shell::store::read_text(&mut dp_shell::store::OsFiles, std::path::Path::new(&lock_path)) {
         Ok(text) => match LockFile::parse(&text) {
             Ok(lock) => (lock, dp_formats::hash::sha256(text.as_bytes())),
             Err(e) => return fail(e),
@@ -82,7 +83,7 @@ fn main() -> ExitCode {
     // The same report for programs (`DP_REPLAY_REPORT`).
     if let Some(path) = std::env::var_os("DP_REPLAY_REPORT") {
         let text = serde_json::to_string_pretty(&report.json(lock_hash)).expect("the report is plain data") + "\n";
-        if let Err(e) = std::fs::write(&path, text) {
+        if let Err(e) = dp_shell::store::Files::write_file(&mut dp_shell::store::OsFiles, std::path::Path::new(&path), text.as_bytes()) {
             return fail(format!("{}: {e}", PathBuf::from(path).display()));
         }
     }

@@ -126,6 +126,9 @@ in
         matplotlib
         numpy
         pytest
+        # A ZeroMQ peer for the test of the transport
+        # (crates/dp-shell/tests/zeromq.rs).
+        pyzmq
         scipy
       ]
     );

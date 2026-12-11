@@ -47,7 +47,8 @@ fn main() -> ExitCode {
     let Some(lock_path) = std::env::var_os("DP_LOCK") else {
         return fail("DP_LOCK must name the Lock_File");
     };
-    let (lock, lock_hash) = match std::fs::read_to_string(&lock_path) {
+    // The Lock_File is read through the file store, as every file is.
+    let (lock, lock_hash) = match dp_shell::store::read_text(&mut dp_shell::store::OsFiles, std::path::Path::new(&lock_path)) {
         Ok(text) => match LockFile::parse(&text) {
             Ok(lock) => (lock, dp_formats::hash::sha256(text.as_bytes())),
             Err(e) => return fail(e),
@@ -60,6 +61,11 @@ fn main() -> ExitCode {
         Ok(checkers) => checkers,
         Err(e) => return fail(e),
     };
+    // And its checker-output and outcome-to-label tables, by which the
+    // answer of a checker is read.
+    if let Err(e) = dp_cert::tables() {
+        return fail(e);
+    }
     let dir = match std::env::current_dir() {
         Ok(dir) => dir,
         Err(e) => return fail(e),

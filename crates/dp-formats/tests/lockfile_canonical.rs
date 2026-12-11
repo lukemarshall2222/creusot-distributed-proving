@@ -63,8 +63,9 @@ fn another_layout_of_the_same_contents_is_refused() {
         assert_ne!(changed, text);
         let lenient = LockFile::parse_lenient(&changed).unwrap_or_else(|e| panic!("{e}: {}", &changed[..200.min(changed.len())]));
         assert_eq!(lenient, lock, "the change is one of layout only");
-        let refused = LockFile::parse(&changed).unwrap_err().to_string();
-        assert_eq!(refused, format!("Lock_File: lock-file: not the canonical form of its value, at byte {offset}"));
+        let refused = LockFile::parse(&changed).unwrap_err();
+        assert_eq!(refused.offset, offset);
+        assert_eq!(refused.to_string(), format!("Lock_File: lock-file: not the canonical form of its value at byte {offset}"));
     }
 }
 

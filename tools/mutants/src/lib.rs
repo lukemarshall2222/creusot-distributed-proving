@@ -130,6 +130,121 @@ pub struct Exclusion {
     pub mutant: String,
     pub reason: String,
     pub artifact: String,
+    /// An artifact that the gate runs itself: a Kani harness that must
+    /// hold for the mutant.
+    #[serde(default)]
+    pub kani: Option<KaniArtifact>,
+}
+
+/// A Kani harness as the equivalence artifact of an excluded mutant
+/// (R7.13 criterion 7). The harness states what the function computes;
+/// the gate applies the mutant to a copy of the sources and has Kani
+/// verify the harness there.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KaniArtifact {
+    /// The mutant as a diff, as cargo-mutants writes it: its first line
+    /// is `--- <file>`.
+    pub diff: String,
+    /// The package of the harness.
+    pub package: String,
+    pub harness: String,
+    /// The recorded bound: the unwinding bound of loops, when the harness
+    /// needs one.
+    #[serde(default)]
+    pub unwind: Option<u32>,
+}
+
+fn copy_sources(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        // Not the build directories, the history or earlier runs.
+        if matches!(name.to_str(), Some("target" | ".git" | "mutants.out" | "verif" | ".lake")) {
+            continue;
+        }
+        let (source, target) = (entry.path(), to.join(&name));
+        if entry.file_type()?.is_dir() {
+            copy_sources(&source, &target)?;
+        } else {
+            fs::copy(&source, &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Runs the Kani artifact of an exclusion against its mutant: nothing
+/// when the harness is verified for the mutated sources, and otherwise
+/// why not. The sources at `root` are not changed.
+pub fn run_kani(root: &Path, exclusion: &Exclusion, artifact: &KaniArtifact) -> Result<(), String> {
+    use std::process::Command;
+    let diff = fs::read_to_string(root.join(&artifact.diff)).map_err(|e| format!("{}: {e}", artifact.diff))?;
+    let file = diff.lines().next().and_then(|l| l.strip_prefix("--- ")).ok_or(format!("{}: no `--- <file>` line", artifact.diff))?;
+    if file != exclusion.file {
+        return Err(format!("{}: a diff of {file}, the exclusion is of {}", artifact.diff, exclusion.file));
+    }
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let copy = std::env::temp_dir().join(format!(
+        "mutants-gate-kani-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
+    let _ = fs::remove_dir_all(&copy);
+    let result = (|| {
+        copy_sources(root, &copy).map_err(|e| format!("copying the sources: {e}"))?;
+        let patched = Command::new("patch")
+            .args(["--quiet", file, "-i"])
+            .arg(root.join(&artifact.diff).canonicalize().map_err(|e| e.to_string())?)
+            .current_dir(&copy)
+            .output()
+            .map_err(|e| format!("patch: {e}"))?;
+        if !patched.status.success() {
+            return Err(format!("{} does not apply to {file}", artifact.diff));
+        }
+        let mut kani = Command::new("cargo");
+        kani.args(["kani", "-p", &artifact.package, "--harness", &artifact.harness]).current_dir(&copy);
+        if let Some(unwind) = artifact.unwind {
+            kani.args(["--default-unwind", &unwind.to_string()]);
+        }
+        let out = kani.output().map_err(|e| format!("cargo kani: {e}"))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        // Verified means: Kani ran this harness, and it alone, and it held.
+        if out.status.success() && text.contains("Complete - 1 successfully verified harnesses, 0 failures, 1 total") {
+            Ok(())
+        } else {
+            Err(format!("Kani does not verify the harness {} for the mutant", artifact.harness))
+        }
+    })();
+    let _ = fs::remove_dir_all(&copy);
+    result
+}
+
+/// Runs every Kani artifact of the exclusions against its mutant; one
+/// problem for each that does not hold.
+pub fn check_artifacts(root: &Path, exclusions: &Exclusions) -> Vec<String> {
+    let mut problems = Vec::new();
+    for e in &exclusions.exclusion {
+        if let Some(artifact) = &e.kani {
+            if let Err(why) = run_kani(root, e, artifact) {
+                problems.push(format!("exclusion `{}` at {}:{}: {why}", e.mutant, e.file, e.line));
+            }
+        }
+    }
+    problems
+}
+
+/// The gate on the outcomes of a run: the problems of the targets, of the
+/// crates with a score threshold, and of the equivalence artifacts that
+/// the gate runs itself.
+pub fn gate(root: &Path, mutants: &[Mutant]) -> Result<(Verdict, Vec<Score>, Vec<String>), String> {
+    let (targets, exclusions) = read_targets(root)?;
+    let mut verdict = judge(mutants, &targets, &exclusions, &logic_of(root, &targets));
+    let (scores, crate_problems) = judge_crates(mutants, &targets);
+    let mut problems = std::mem::take(&mut verdict.problems);
+    problems.extend(crate_problems);
+    problems.extend(check_artifacts(root, &exclusions));
+    Ok((verdict, scores, problems))
 }
 
 /// One mutant of a run, as far as the gate reads it.
@@ -416,6 +531,7 @@ mod tests {
                 mutant: "replace < with <= in position".into(),
                 reason: "equivalent".into(),
                 artifact: artifact.into(),
+                kani: None,
             }],
         };
         let exclusion = |artifact: &str| exclusion_at(10, artifact);

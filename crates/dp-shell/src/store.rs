@@ -89,6 +89,11 @@ pub trait Files {
     fn append_file(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()>;
 }
 
+/// A file of the store as text.
+pub fn read_text(files: &mut dyn Files, path: &Path) -> io::Result<String> {
+    String::from_utf8(files.read_file(path)?).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the file is not text"))
+}
+
 /// The file system, as a file store.
 pub struct OsFiles;
 

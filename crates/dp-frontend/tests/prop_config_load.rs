@@ -162,7 +162,7 @@ impl Written {
     fn load(&self, project: &Project) -> Result<Options, String> {
         fs::write(project.dir.join("dp.toml"), self.toml()).unwrap();
         let env = self.env.clone();
-        load_with(&project.dir, &move |name| Ok(env.get(name).cloned()), None)
+        load_with(&mut dp_shell::store::OsFiles, &project.dir, &move |name| Ok(env.get(name).cloned()), None)
     }
 }
 
@@ -397,7 +397,7 @@ proptest! {
             env.insert("DP_CPC_SIGNATURE", project.dir.join("signature").display().to_string());
         }
         let source = move |name: &str| Ok(env.get(name).cloned());
-        let first = load_with(&project.dir, &source, None);
+        let first = load_with(&mut dp_shell::store::OsFiles, &project.dir, &source, None);
         match &first {
             Ok(options) => rules(options)?,
             // An error says which option, or that the file is at fault.
@@ -407,7 +407,7 @@ proptest! {
             ),
         }
         // The same file and environment: the same answer.
-        let second = load_with(&project.dir, &source, None);
+        let second = load_with(&mut dp_shell::store::OsFiles, &project.dir, &source, None);
         prop_assert_eq!(first.is_ok(), second.is_ok());
         prop_assert_eq!(first.err(), second.err());
     }
@@ -418,7 +418,7 @@ proptest! {
 #[test]
 fn the_defaults_are_valid() {
     let project = Project::new();
-    let options = load_with(&project.dir, &|_| Ok(None), None).unwrap();
+    let options = load_with(&mut dp_shell::store::OsFiles, &project.dir, &|_| Ok(None), None).unwrap();
     rules(&options).unwrap();
     assert!(options.cluster.is_none() && options.checker.is_none() && !options.certify_all);
     assert!(options.beat_period * 2 <= options.silence_limit);

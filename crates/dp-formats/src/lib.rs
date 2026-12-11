@@ -8,6 +8,7 @@ pub mod lockfile;
 pub mod cluster;
 pub mod cache;
 pub mod canonical_check;
+pub mod cjson;
 pub mod proofjson;
 pub mod dptoml;
 pub mod trace;

@@ -10,7 +10,7 @@ use crate::{
     cluster::SignedResult,
     dispatch::DriverAnswer,
     hash::{self, Hash, TAG_CACHE},
-    sexp::{self, Sexp},
+    sexp::{self, Fault, Sexp},
 };
 
 /// One atom of an encoded run description, as dp-core's `encode_key` gives it.
@@ -47,7 +47,13 @@ pub struct Entry {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DecodeError(pub String);
+pub struct DecodeError(pub Fault);
+
+impl From<DecodeError> for Fault {
+    fn from(e: DecodeError) -> Fault {
+        e.0
+    }
+}
 
 impl std::fmt::Display for DecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -55,22 +61,23 @@ impl std::fmt::Display for DecodeError {
     }
 }
 
-fn err<T>(what: &str) -> Result<T, DecodeError> {
-    Err(DecodeError(what.to_string()))
+/// An error about the value `s`.
+fn err_at<T>(s: &Sexp, what: &str) -> Result<T, DecodeError> {
+    Err(DecodeError(Fault::at(s, what)))
 }
 
 fn number(s: &Sexp) -> Result<u64, DecodeError> {
-    let t = s.as_str().ok_or_else(|| DecodeError("number".into()))?;
+    let t = s.as_str().ok_or_else(|| DecodeError(Fault::at(s, "number")))?;
     let canonical =
         !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) && (t == "0" || !t.starts_with('0'));
     match t.parse() {
         Ok(v) if canonical => Ok(v),
-        _ => err("number"),
+        _ => err_at(s, "number"),
     }
 }
 
 fn hash32(s: &Sexp) -> Result<Hash, DecodeError> {
-    s.as_atom().and_then(|b| <[u8; 32]>::try_from(b).ok()).map(Hash).ok_or_else(|| DecodeError("hash".into()))
+    s.as_atom().and_then(|b| <[u8; 32]>::try_from(b).ok()).map(Hash).ok_or_else(|| DecodeError(Fault::at(s, "hash")))
 }
 
 fn lookup_sexp(lookup: &[Atom]) -> Sexp {
@@ -113,42 +120,48 @@ impl Entry {
     pub fn decode(bytes: &[u8], limit: usize) -> Result<Entry, DecodeError> {
         let entry = Entry::decode_value(bytes, limit)?;
         crate::canonical_check::check(crate::canonical_check::CACHE_ENTRY, bytes, &entry.encode())
-            .map_err(|e| DecodeError(e.to_string()))?;
+            .map_err(|e| DecodeError(e.into()))?;
         Ok(entry)
     }
 
     fn decode_value(bytes: &[u8], limit: usize) -> Result<Entry, DecodeError> {
-        let s = sexp::parse(bytes, limit).map_err(|e| DecodeError(e.to_string()))?;
+        let s = sexp::parse(bytes, limit).map_err(|e| DecodeError(e.into()))?;
+        // The offset of an error is that of the value which it is about,
+        // in the print of the entry, which is the input (R7.10 criterion 2).
+        Entry::of_sexp(&s).map_err(|e| DecodeError(e.0.within(&s).located(&s)))
+    }
+
+    fn of_sexp(s: &Sexp) -> Result<Entry, DecodeError> {
         let Some([tag, lookup, validation, result, origin]) = s.as_list() else {
-            return err("entry");
+            return err_at(s, "entry");
         };
         if tag.as_str() != Some("cache-entry") {
-            return err("entry");
+            return err_at(tag, "entry");
         }
         let lookup = lookup
             .as_list()
-            .ok_or_else(|| DecodeError("lookup".into()))?
+            .ok_or_else(|| DecodeError(Fault::at(lookup, "lookup")))?
             .iter()
             .map(|a| match a.as_list() {
                 Some([k, v]) if k.as_str() == Some("b") => {
-                    v.as_atom().map(|b| Atom::Bytes(b.to_vec())).ok_or_else(|| DecodeError("atom".into()))
+                    v.as_atom().map(|b| Atom::Bytes(b.to_vec())).ok_or_else(|| DecodeError(Fault::at(v, "atom")))
                 }
                 Some([k, v]) if k.as_str() == Some("n") => Ok(Atom::Num(number(v)?)),
-                _ => err("atom"),
+                _ => err_at(a, "atom"),
             })
             .collect::<Result<Vec<_>, _>>()?;
         let Some([binary_hash, velocity, local_micros, imports_hash]) = validation.as_list() else {
-            return err("validation");
+            return err_at(validation, "validation");
         };
         let Some([answer, micros]) = result.as_list() else {
-            return err("result");
+            return err_at(result, "result");
         };
         let origin = match origin.as_list() {
             Some([tag]) if tag.as_str() == Some("local") => Origin::Local,
             Some([tag, rest @ ..]) if tag.as_str() == Some("worker") => Origin::Worker(
-                SignedResult::decode(rest).map_err(|e| DecodeError(e.to_string()))?,
+                SignedResult::decode(rest).map_err(|e| DecodeError(Fault::from(e).within(origin)))?,
             ),
-            _ => return err("origin"),
+            _ => return err_at(origin, "origin"),
         };
         Ok(Entry {
             lookup,
@@ -156,7 +169,7 @@ impl Entry {
             velocity: number(velocity)?,
             local_micros: number(local_micros)?,
             imports_hash: hash32(imports_hash)?,
-            answer: DriverAnswer::decode(answer).map_err(|e| DecodeError(e.to_string()))?,
+            answer: DriverAnswer::decode(answer).map_err(|e| DecodeError(e.into()))?,
             micros: number(micros)?,
             origin,
         })

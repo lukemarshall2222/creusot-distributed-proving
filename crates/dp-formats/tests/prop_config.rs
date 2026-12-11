@@ -24,7 +24,7 @@ proptest! {
     fn a_fault_is_refused_and_named(refused in refused_text()) {
         match ProjectConfig::parse(&refused.text) {
             Ok(config) => prop_assert!(false, "accepted {:?} as {:?}", refused.text, config),
-            Err(error) => prop_assert!(error.0.contains(&refused.names), "{:?} does not name {:?}", error.0, refused.names),
+            Err(error) => prop_assert!(error.what.contains(&refused.names), "{:?} does not name {:?}", error.what, refused.names),
         }
     }
 

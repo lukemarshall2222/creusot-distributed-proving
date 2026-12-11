@@ -40,6 +40,9 @@ pub const BEAT: u64 = 20_000;
 pub const SILENCE: u64 = 100_000;
 pub const MARGIN: u64 = 50_000;
 
+/// The record file of the Front_End, below the directory of the Session.
+pub const RECORD: &str = "record.jsonl";
+
 pub const COORDINATOR: Node = 0;
 pub const FRONT_END: Node = 1;
 /// The operator's machine.
@@ -444,7 +447,9 @@ impl Cluster {
             job_margin: Duration::from_micros(MARGIN),
             silence_limit: Duration::from_micros(SILENCE),
             beat_period: Duration::from_micros(BEAT),
-            record: None,
+            // Every Session of the simulation records its runs, as a
+            // measurement run does.
+            record: Some(dir.join(RECORD)),
             portfolio_seeds: seeds,
             portfolio: portfolio
                 .iter()

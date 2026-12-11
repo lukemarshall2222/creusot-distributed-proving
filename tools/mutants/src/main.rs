@@ -3,12 +3,13 @@
 //! `mutants-gate --crates [ROOT]`: the crates with a score threshold, each
 //! with the packages whose tests judge it.
 //! `mutants-gate OUTCOMES.json...`: judges a run of cargo-mutants, from
-//! the repository root: the outcomes of the targets and of each crate.
+//! the repository root: the outcomes of the targets and of each crate,
+//! and the Kani artifacts of the exclusions, each against its mutant.
 //! Exit status 0, 1 with one line per problem, or 2 when it cannot run.
 
 use std::{path::PathBuf, process::ExitCode};
 
-use mutants_gate::{check_targets, judge, judge_crates, logic_of, outcomes, read_targets};
+use mutants_gate::{check_targets, gate, outcomes, read_targets};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -20,7 +21,7 @@ fn main() -> ExitCode {
     let judging = first.ends_with(".json");
     let root = PathBuf::from(if judging { "." } else { args.get(1).map_or(".", String::as_str) });
     let run = || -> Result<Vec<String>, String> {
-        let (targets, exclusions) = read_targets(&root)?;
+        let (targets, _) = read_targets(&root)?;
         match first.as_str() {
             "--check" => check_targets(&root, &targets),
             "--files" => {
@@ -43,12 +44,11 @@ fn main() -> ExitCode {
                     let json = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
                     mutants.extend(outcomes(&json)?);
                 }
-                let verdict = judge(&mutants, &targets, &exclusions, &logic_of(&root, &targets));
+                let (verdict, scores, problems) = gate(&root, &mutants)?;
                 println!(
                     "sched/mutants-weekly: targets: {} mutants caught, {} survived, {} excluded",
                     verdict.caught, verdict.missed, verdict.excluded
                 );
-                let (scores, crate_problems) = judge_crates(&mutants, &targets);
                 for score in &scores {
                     println!(
                         "sched/mutants-weekly: crate {}: {} of {} mutants caught ({:.1} %), {} did not compile",
@@ -59,7 +59,7 @@ fn main() -> ExitCode {
                         score.unviable
                     );
                 }
-                Ok(verdict.problems.into_iter().chain(crate_problems).collect())
+                Ok(problems)
             }
         }
     };

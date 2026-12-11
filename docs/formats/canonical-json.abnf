@@ -1,0 +1,35 @@
+; Canonical JSON (RFC 8785; design decision D-7, R7.10 criteria 3 and 8):
+; the encoding of evaluation raw data and manifests. Codec:
+; crates/dp-formats/src/cjson.rs. Every value has exactly one printed form.
+; There is no white space; a record of a JSON Lines file is one value and a
+; line feed.
+
+json    = "null" / "true" / "false" / number / string / array / object
+array   = "[" [ json *( "," json ) ] "]"      ; nested at most 64 deep
+object  = "{" [ member *( "," member ) ] "}"  ; names in ascending order of
+                                              ; their UTF-16 code units, no
+                                              ; name twice
+member  = string ":" json
+
+; A double, finite, as ECMAScript's Number::toString prints it: the
+; shortest digits that read back as the number (the even last digit of two
+; that are as near), without an exponent from 1e-6 up to 1e21. Zero is "0";
+; there is no "-0".
+number  = "0" / [ "-" ] ( integer / decimal / exponential )
+integer = nonzero *DIGIT                       ; at most 21 digits
+decimal = ( "0" / integer ) "." *DIGIT nonzero
+exponential = nonzero [ "." *DIGIT nonzero ] "e" ( "+" / "-" ) nonzero *DIGIT
+
+; A string: UTF-8, with these escapes and no other.
+string  = DQUOTE *( unescaped / escape ) DQUOTE
+escape  = %s"\b" / %s"\t" / %s"\n" / %s"\f" / %s"\r" / "\" DQUOTE / "\\"
+        / %s"\u00" ( "0" / "1" ) lowhex        ; the other characters below U+0020
+unescaped = %x20-21 / %x23-5B / %x5D-10FFFF    ; as UTF-8; no surrogate
+
+lines   = *( json LF )                         ; JSON Lines
+
+nonzero = %x31-39
+lowhex  = DIGIT / %x61-66
+DIGIT   = %x30-39
+DQUOTE  = %x22
+LF      = %x0A

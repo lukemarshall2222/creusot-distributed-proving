@@ -23,6 +23,7 @@ use std::fmt::Debug;
 
 use dp_formats::{
     cache::Entry,
+    cjson::{self, Json},
     cluster::Message,
     dispatch::{FromWhy3find, ToWhy3find},
     lockfile::LockFile,
@@ -86,23 +87,97 @@ const LOCK: Format<LockFile> = Format {
     limited: false,
 };
 
+const CJSON: Format<Json> = Format {
+    name: "canonical-json",
+    print: |v| cjson::print(v).into_bytes(),
+    parse: |b, l| cjson::parse_canonical(b, l).map_err(|e| e.to_string()),
+    limited: true,
+};
+
 /// The offset that an error names, if it names one.
 fn offset(error: &str) -> Option<usize> {
     let at = error.rfind("at byte ")?;
     error[at + 8..].split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
-/// A refusal is a refusal with an offset inside the input, where it has one.
+/// A refusal is a refusal with an offset inside the input (R7.10
+/// criterion 2, P7.10.4). An input that is not text has no offset when the
+/// format is one of text.
 fn refused<V: Debug>(format: &Format<V>, input: &[u8], what: &str) -> Result<(), TestCaseError> {
     match (format.parse)(input, LIMIT) {
         Ok(value) => Err(TestCaseError::fail(format!("{}: {what} was accepted as {value:?}", format.name))),
         Err(error) => {
-            if let Some(offset) = offset(&error) {
+            let offset = offset(&error);
+            prop_assert!(offset.is_some() || !format.limited, "{}: {:?} names no offset", format.name, error);
+            if let Some(offset) = offset {
                 prop_assert!(offset <= input.len(), "{}: offset {} of {:?} is outside {} bytes", format.name, offset, error, input.len());
             }
             Ok(())
         }
     }
+}
+
+/// The values of a tree in the order of their first bytes, each with the
+/// bytes of the print that it takes.
+fn spans(value: &Sexp, at: usize, out: &mut Vec<(usize, usize)>) {
+    let end = at + sexp::printed_len(value);
+    out.push((at, end));
+    if let Sexp::List(items) = value {
+        let mut at = at + 1;
+        for item in items {
+            spans(item, at, out);
+            at += sexp::printed_len(item);
+        }
+    }
+}
+
+/// The value `index` of a tree, in the same order.
+fn nth<'a>(value: &'a mut Sexp, index: &mut usize) -> Option<&'a mut Sexp> {
+    if *index == 0 {
+        return Some(value);
+    }
+    *index -= 1;
+    match value {
+        Sexp::Atom(_) => None,
+        Sexp::List(items) => items.iter_mut().find_map(|item| nth(item, index)),
+    }
+}
+
+/// An error of a decoder above the parser is at a value that holds what
+/// is wrong (R7.10 criterion 2): one value of a valid input is replaced by
+/// a value of the other kind, an atom by a list and a list by an atom, and
+/// a decoder that refuses the result names the first byte of that value or
+/// of a value around it.
+fn an_error_is_at_the_value<V: Debug + PartialEq>(
+    format: &Format<V>,
+    value: &V,
+    at: &prop::sample::Index,
+) -> Result<(), TestCaseError> {
+    let mut tree = sexp::parse(&(format.print)(value), LIMIT).unwrap();
+    let mut all = Vec::new();
+    spans(&tree, 0, &mut all);
+    let index = at.index(all.len());
+    let node = nth(&mut tree, &mut index.clone()).unwrap();
+    *node = match node {
+        Sexp::Atom(_) => Sexp::list([]),
+        Sexp::List(_) => Sexp::atom("x"),
+    };
+    let input = sexp::print(&tree);
+    let mut all = Vec::new();
+    spans(&tree, 0, &mut all);
+    let (start, end) = all[index];
+    let Err(error) = (format.parse)(&input, LIMIT) else { return Ok(()) };
+    let offset = offset(&error).ok_or_else(|| TestCaseError::fail(format!("{}: {error:?} names no offset", format.name)))?;
+    prop_assert!(
+        all.iter().any(|(from, to)| *from == offset && *from <= start && end <= *to),
+        "{}: {:?} is not at a value around the bytes {}..{} of {:?}",
+        format.name,
+        error,
+        start,
+        end,
+        String::from_utf8_lossy(&input)
+    );
+    Ok(())
 }
 
 /// One change of a byte string: a byte set, removed or put in.
@@ -156,7 +231,8 @@ fn laws<V: Debug + PartialEq>(
         if !printed.is_empty() {
             let refused = (format.parse)(&printed, printed.len() - 1);
             prop_assert!(refused.is_err(), "{}: accepted over the size limit", name);
-            prop_assert!(refused.unwrap_err().contains("TooLarge"), "{}: over the limit, and another error", name);
+            let said = refused.unwrap_err();
+            prop_assert!(said.contains("TooLarge") || said.contains("over the size limit"), "{}: over the limit, and another error: {}", name, said);
         }
     }
 
@@ -193,6 +269,37 @@ fn junk() -> impl Strategy<Value = Vec<u8>> {
         proptest::collection::vec(any::<u8>(), 0..64),
         // Bytes that look like S-expressions.
         proptest::collection::vec(prop::sample::select(b"()0123456789:ab \n".to_vec()), 0..48),
+    ]
+}
+
+/// A JSON value. A text of the evaluation is an object or an array, which
+/// ends where its bracket closes; a number alone does not, and is not
+/// generated at the top.
+fn json() -> impl Strategy<Value = Json> {
+    let number = prop_oneof![
+        any::<u64>().prop_map(f64::from_bits),
+        any::<i32>().prop_map(f64::from),
+        (any::<i32>(), 0u32..12).prop_map(|(n, scale)| f64::from(n) / 10f64.powi(scale as i32)),
+    ]
+    .prop_filter_map("a number is finite", Json::number);
+    let leaf = prop_oneof![
+        Just(Json::Null),
+        any::<bool>().prop_map(Json::Bool),
+        number,
+        any::<String>().prop_map(Json::String),
+        "[a-z\\u{80}\\u{fb33}\\u{1f600}\"\\\\\n]{0,6}".prop_map(Json::String),
+    ];
+    let value = leaf.prop_recursive(4, 32, 6, |inner| {
+        prop_oneof![
+            proptest::collection::vec(inner.clone(), 0..6).prop_map(Json::Array),
+            proptest::collection::btree_map(any::<String>(), inner, 0..6)
+                .prop_map(|members| Json::object(members).expect("the names of a map differ")),
+        ]
+    });
+    prop_oneof![
+        proptest::collection::vec(value.clone(), 0..6).prop_map(Json::Array),
+        proptest::collection::btree_map("[a-z_\\u{e9}\\u{1f600}\\u{fb33}]{0,5}", value, 0..6)
+            .prop_map(|members| Json::object(members).expect("the names of a map differ")),
     ]
 }
 
@@ -243,19 +350,52 @@ proptest! {
     }
 
     #[test]
+    fn canonical_json(v in json(), others in proptest::collection::vec(json(), 0..4), c in change(), j in junk()) {
+        // The reader of any layout takes the canonical form too, and a
+        // layout with white space reads as the same value.
+        let printed = cjson::print(&v);
+        let read = cjson::parse(printed.as_bytes(), LIMIT);
+        prop_assert_eq!(read.as_ref(), Ok(&v));
+        let spaced = format!(" \n{}\t {} \r{} \n", &printed[..1], &printed[1..printed.len() - 1], &printed[printed.len() - 1..]);
+        let read = cjson::parse(spaced.as_bytes(), LIMIT);
+        prop_assert_eq!(read.as_ref(), Ok(&v), "{}", spaced);
+        // A double prints as the digits that read back as it.
+        if let Json::Array(items) = &v {
+            for item in items {
+                if let Json::Number(n) = item {
+                    prop_assert_eq!(cjson::print(item).parse::<f64>().ok(), Some(*n));
+                }
+            }
+        }
+        // JSON Lines: the records, each on its line; without the last
+        // line feed, and with a line twice in one, it is no file.
+        let records: Vec<Json> = std::iter::once(v.clone()).chain(others).collect();
+        let file: String = records.iter().map(cjson::print_line).collect();
+        let read = cjson::parse_lines(file.as_bytes(), LIMIT);
+        prop_assert_eq!(read.as_ref(), Ok(&records));
+        prop_assert!(cjson::parse_lines(&file.as_bytes()[..file.len() - 1], LIMIT).is_err());
+        let joined = [printed.as_bytes(), file.as_bytes()].concat();
+        prop_assert!(cjson::parse_lines(&joined, LIMIT).is_err());
+        laws(&CJSON, v, c, &j)?;
+    }
+
+    #[test]
     fn protocol_messages(v in gen::message::message(), c in change(), j in junk()) {
+        an_error_is_at_the_value(&MESSAGE, &v, &c.0)?;
         duplicated(&MESSAGE, &v)?;
         laws(&MESSAGE, v, c, &j)?;
     }
 
     #[test]
     fn cache_entry(v in gen::cache_entry::entry(), c in change(), j in junk()) {
+        an_error_is_at_the_value(&CACHE, &v, &c.0)?;
         duplicated(&CACHE, &v)?;
         laws(&CACHE, v, c, &j)?;
     }
 
     #[test]
     fn proofjson_extension(v in gen::proofjson::entry(), c in change(), j in junk()) {
+        an_error_is_at_the_value(&PROOFJSON, &v, &c.0)?;
         duplicated(&PROOFJSON, &v)?;
         // The member of `proof.json`: the base64 text of the same bytes.
         let member = v.to_member();
@@ -270,18 +410,21 @@ proptest! {
 
     #[test]
     fn dispatch_from_why3find(v in gen::dispatch::from_why3find(), c in change(), j in junk()) {
+        an_error_is_at_the_value(&FROM_WHY3FIND, &v, &c.0)?;
         duplicated(&FROM_WHY3FIND, &v)?;
         laws(&FROM_WHY3FIND, v, c, &j)?;
     }
 
     #[test]
     fn dispatch_to_why3find(v in gen::dispatch::to_why3find(), c in change(), j in junk()) {
+        an_error_is_at_the_value(&TO_WHY3FIND, &v, &c.0)?;
         duplicated(&TO_WHY3FIND, &v)?;
         laws(&TO_WHY3FIND, v, c, &j)?;
     }
 
     #[test]
     fn event_trace(v in record(), c in change(), j in junk()) {
+        an_error_is_at_the_value(&TRACE, &v, &c.0)?;
         duplicated(&TRACE, &v)?;
         // A trace of records reads back, and a trace that was cut does not.
         let line = [v.encode(), b"\n".to_vec()].concat();
@@ -394,4 +537,85 @@ fn the_grammars_spell_their_atoms_with_the_right_lengths() {
     assert!(grammars["proofjson-extension"].contains(&tag(dp.encode())));
     let record = Record { component: "c".into(), seq: 1, action: "A".into(), now: 0, input: String::new(), effects: String::new() };
     assert!(grammars["event-trace"].contains(&tag(record.encode())));
+}
+
+// The offsets of the errors of the decoders above the parser, one of
+// each format: the first byte of the value that is wrong.
+#[test]
+fn a_decoder_names_the_byte_of_the_value_that_is_wrong() {
+    let at = |r: Result<(), String>| offset(&r.unwrap_err());
+    let message = |b: &[u8]| through_sexp(b, LIMIT, |s| Message::decode(s).map(|_| ()).map_err(|e| e.to_string()));
+    // The job name of a cancel is a list.
+    assert_eq!(at(message(b"(6:cancel())")), Some(9));
+    // A tag that no message has, and too many items: the message.
+    assert_eq!(at(message(b"(5:bogus)")), Some(0));
+    assert_eq!(at(message(b"(4:idle1:x)")), Some(0));
+    // The second offer of a Worker has one item; its velocity is no number.
+    assert_eq!(at(message(b"(12:worker-hello1:w((1:p1:1)(1:q)))")), Some(28));
+    assert_eq!(at(message(b"(12:worker-hello1:w((1:p2:01)))")), Some(24));
+    let from = |b: &[u8]| through_sexp(b, LIMIT, |s| FromWhy3find::decode(s).map(|_| ()).map_err(|e| e.to_string()));
+    assert_eq!(at(from(b"(5:hello2:01)")), Some(8));
+    assert_eq!(at(from(b"(5:hello10:4294967296)")), Some(8));
+    let to = |b: &[u8]| through_sexp(b, LIMIT, |s| ToWhy3find::decode(s).map(|_| ()).map_err(|e| e.to_string()));
+    assert_eq!(at(to(b"(6:stored1:r5:maybe)")), Some(12));
+    assert_eq!(at(to(b"(5:cache1:r(5:valid1:x))")), Some(19));
+    let record = |b: &[u8]| Record::decode(b, LIMIT).map(|_| ()).map_err(|e| e.to_string());
+    assert_eq!(at(record(b"(5:trace1:c1:x1:a1:01:i1:e)")), Some(11));
+    assert_eq!(at(record(b"(5:other1:c1:01:a1:01:i1:e)")), Some(1));
+    assert_eq!(at(record(b"(5:trace)")), Some(0));
+    // In a trace, the offset is one in the trace: the second record
+    // starts at byte 28.
+    let good = b"(5:trace1:c1:01:a1:01:i1:e)\n";
+    let trace = |b: &[u8]| Record::decode_all(b, LIMIT).map(|_| ()).map_err(|e| e.to_string());
+    assert_eq!(at(trace(&[&good[..], b"(5:trace1:c1:x1:a1:01:i1:e)\n"].concat())), Some(28 + 11));
+    assert_eq!(at(trace(&[&good[..], &good[..27]].concat())), Some(28 + 27));
+    assert_eq!(at(trace(&[&good[..], &good[..20]].concat())), Some(28 + 20));
+    assert_eq!(at(trace(&[&good[..], b"x"].concat())), Some(28));
+}
+
+// The member `dp` of proof.json is base64: an error is at a character of
+// the member, which is the input.
+#[test]
+fn an_error_in_a_dp_member_is_at_a_character_of_the_member() {
+    let at = |member: &str| {
+        let error = DpEntry::from_member(member, LIMIT).unwrap_err().to_string();
+        let offset = offset(&error).unwrap_or_else(|| panic!("{error:?} names no offset"));
+        assert!(offset <= member.len(), "{error:?} of {member:?}");
+        offset
+    };
+    // A character that base64 does not have; a length that it does not have.
+    assert_eq!(at("KDg6ZHAt*W50cnk="), 8);
+    assert_eq!(at("KDg6Z"), 5);
+    // Padding before the end: the characters after it.
+    assert_eq!(at("KDg=KDg6"), 4);
+    // `(8:dp-entry)` is no entry, from its first byte; `(8:dp-entry` ends
+    // at its byte 11, which is in the character 14 of the member.
+    assert_eq!(at(&dp_formats::proofjson::base64_encode(b"(8:dp-entry)")), 0);
+    assert_eq!(at(&dp_formats::proofjson::base64_encode(b"(8:dp-entry")), 14);
+}
+
+// The Lock_File is text: an error is at the byte of the syntax error, or
+// at the `[[tool]]` line of the entry that is not well formed.
+#[test]
+fn an_error_in_a_lock_file_names_a_byte() {
+    let hash = format!("sha256:{}", "0".repeat(64));
+    let entry = |name: &str, version: &str| {
+        format!("[[tool]]\nname = \"{name}\"\nversion = \"{version}\"\nkind = \"checker\"\n\n[[tool.platform]]\nplatform = \"p\"\nhash = \"{hash}\"\n")
+    };
+    let first = entry("a", "1");
+    let text = format!("{first}\n{}", entry("b", ""));
+    let error = LockFile::parse_lenient(&text).unwrap_err();
+    assert_eq!(error.offset, first.len() + 1, "{error}");
+    assert!(error.what.contains("missing version"), "{error}");
+    assert_eq!(offset(&error.to_string()), Some(error.offset));
+    // A syntax error, at its byte.
+    let text = format!("{first}name = = 1\n");
+    let error = LockFile::parse_lenient(&text).unwrap_err();
+    assert!((first.len()..=text.len()).contains(&error.offset), "{error}");
+    // Text that parses and is not canonical: the first byte that differs.
+    let lock = LockFile::parse_lenient(&first).unwrap();
+    let printed = lock.print();
+    let spaced = printed.replacen("name = ", "name  = ", 1);
+    let error = LockFile::parse(&spaced).unwrap_err();
+    assert_eq!(error.offset, printed.find("name = ").unwrap() + 5, "{error}");
 }

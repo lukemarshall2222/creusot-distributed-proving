@@ -208,18 +208,18 @@ fn file_hash(path: &Path) -> std::io::Result<Hash> {
     Ok(hash::sha256(&fs::read(path)?))
 }
 
-fn json_string(text: &str) -> String {
-    let mut out = String::from("\"");
-    for c in text.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+/// One line of the record file of a measurement run: a record of raw
+/// data, in canonical JSON (RFC 8785, design decision D-7). A number that
+/// a double does not hold exactly is written as its decimal text.
+fn record_line(members: &[(&str, dp_formats::cjson::Json)]) -> Vec<u8> {
+    use dp_formats::cjson::{self, Json};
+    let record = Json::object(members.iter().map(|(name, value)| (name.to_string(), value.clone())))
+        .expect("the members of a record have different names");
+    cjson::print_line(&record).into_bytes()
+}
+
+fn record_number(value: u64) -> dp_formats::cjson::Json {
+    dp_formats::cjson::Json::uint(value).unwrap_or_else(|| dp_formats::cjson::Json::string(value.to_string()))
 }
 
 struct Prover {
@@ -348,7 +348,9 @@ pub struct Session<E: Env, W: Why3find> {
     /// shared with the bridge's responder for cache writes.
     standalone: Rc<RefCell<BTreeSet<(String, String)>>>,
     use_cache: bool,
-    record: Option<fs::File>,
+    /// The record file of a measurement run; a line is added through the
+    /// file store of the environment.
+    record: Option<PathBuf>,
     export: Option<PathBuf>,
     /// Wall-clock time by activity, for the summary line.
     spent: BTreeMap<&'static str, Duration>,
@@ -886,8 +888,10 @@ impl<E: Env, W: Why3find> Session<E, W> {
         let prover = self.prover(&prover_name)?;
         if let Some(dir) = &self.export {
             let file = dir.join(format!("{}{}", task_hash.to_hex(), prover.info.extension));
-            if !file.exists() {
-                fs::write(file, &printed.bytes)?;
+            // The file is named by the hash of its contents: one that is
+            // there is not written again.
+            if self.env.read_file(&file).is_err() {
+                self.env.write_file(&file, &printed.bytes)?;
             }
         }
         self.local.insert(call, LocalRun { task_hash, binary_hash, mismatch, velocity, local_micros });
@@ -1254,7 +1258,19 @@ impl<E: Env, W: Why3find> Session<E, W> {
             }
             CertStage::Checking { proof, .. } => {
                 let checker_hash = self.stored.remove(&cert.call);
-                cert.facts.accepted = !done.timed_out && dp_cert::accepted(done.status, &done.output);
+                // What the checker did is read by the checker-output table
+                // of the TCB_Document. An acceptance with steps taken on
+                // trust is an acceptance of a certificate that is not
+                // complete: checked-incomplete, and nothing is stored.
+                let outcome = if done.timed_out {
+                    dp_cert::CheckerOutcome::Reject
+                } else {
+                    dp_cert::outcome(done.status, &done.output)
+                };
+                cert.facts.accepted = outcome != dp_cert::CheckerOutcome::Reject;
+                if outcome == dp_cert::CheckerOutcome::AcceptWithTrustSteps {
+                    cert.facts.complete = false;
+                }
                 if !cert.facts.accepted {
                     // Why the checker did not accept, in its own words.
                     let said = String::from_utf8_lossy(&done.output);
@@ -1267,7 +1283,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     );
                 }
                 if let (true, Some(checker_hash), Some(certification)) =
-                    (cert.facts.accepted, checker_hash, self.certification.clone())
+                    (outcome == dp_cert::CheckerOutcome::Accept, checker_hash, self.certification.clone())
                 {
                     let certificate = dp_cert::Certificate {
                         goal: cert.goal.clone(),
@@ -1410,22 +1426,24 @@ impl<E: Env, W: Why3find> Session<E, W> {
 
     /// A measurement run has its outcome: one line of the record file.
     fn measure_done(&mut self, measure: Measure, outcome: &str, micros: u64) -> Result<(), SessionError> {
-        if let Some(record) = &mut self.record {
-            use std::io::Write;
+        if let Some(path) = self.record.clone() {
+            use dp_formats::cjson::Json;
             let goal = &self.goals[&measure.gid];
-            writeln!(
-                record,
-                "{{\"file\":{},\"theory\":{},\"goal\":{},\"path\":{},\"prover\":{},\"seed\":null,\"step\":\"matrix\",\"limit_us\":{},\"time_us\":{},\"where\":\"matrix\",\"label\":{},\"task_hash\":{}}}",
-                json_string(&goal.file),
-                json_string(&goal.theory),
-                json_string(&goal.name),
-                json_string(&goal.path),
-                json_string(&measure.prover),
-                self.matrix.limit.unwrap_or(0),
-                micros,
-                json_string(outcome),
-                json_string(&measure.task_hash.to_hex()),
-            )?;
+            let record = record_line(&[
+                ("file", Json::string(&goal.file)),
+                ("theory", Json::string(&goal.theory)),
+                ("goal", Json::string(&goal.name)),
+                ("path", Json::string(&goal.path)),
+                ("prover", Json::string(&measure.prover)),
+                ("seed", Json::Null),
+                ("step", Json::string("matrix")),
+                ("limit_us", record_number(self.matrix.limit.unwrap_or(0))),
+                ("time_us", record_number(micros)),
+                ("where", Json::string("matrix")),
+                ("label", Json::string(outcome)),
+                ("task_hash", Json::string(measure.task_hash.to_hex())),
+            ]);
+            self.env.append_file(&path, &record)?;
         }
         let open = self.matrix.open.entry(measure.gid.clone()).or_insert(1);
         *open -= 1;
@@ -1616,25 +1634,24 @@ impl<E: Env, W: Why3find> Session<E, W> {
         if !matches!(entry, LogEntry::Rejected { .. }) {
             self.cache_store(finished, answer)?;
         }
-        if let Some(record) = &mut self.record {
-            use std::io::Write;
+        if let Some(path) = self.record.clone() {
+            use dp_formats::cjson::Json;
             let goal = &self.goals[&gid];
-            writeln!(
-                record,
-                "{{\"file\":{},\"theory\":{},\"goal\":{},\"path\":{},\"prover\":{},\"seed\":{},\"step\":{},\"limit_us\":{},\"time_us\":{},\"where\":{},\"label\":{},\"task_hash\":{}}}",
-                json_string(&goal.file),
-                json_string(&goal.theory),
-                json_string(&goal.name),
-                json_string(&goal.path),
-                json_string(&prover),
-                seed.map_or("null".to_string(), |s| s.to_string()),
-                json_string(step.name()),
-                micros,
-                finished.micros,
-                json_string(place),
-                json_string(&name),
-                json_string(&finished.task_hash.to_hex()),
-            )?;
+            let record = record_line(&[
+                ("file", Json::string(&goal.file)),
+                ("theory", Json::string(&goal.theory)),
+                ("goal", Json::string(&goal.name)),
+                ("path", Json::string(&goal.path)),
+                ("prover", Json::string(&prover)),
+                ("seed", seed.map_or(Json::Null, record_number)),
+                ("step", Json::string(step.name())),
+                ("limit_us", record_number(micros)),
+                ("time_us", record_number(finished.micros)),
+                ("where", Json::string(place)),
+                ("label", Json::string(&name)),
+                ("task_hash", Json::string(finished.task_hash.to_hex())),
+            ]);
+            self.env.append_file(&path, &record)?;
         }
         Ok(())
     }
@@ -2076,10 +2093,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
             awaiting: BTreeMap::new(),
             standalone,
             use_cache: !config.args.iter().any(|a| a == "--no-cache"),
-            record: match &config.record {
-                Some(path) => Some(fs::OpenOptions::new().create(true).append(true).open(path)?),
-                None => None,
-            },
+            record: config.record.clone(),
             export: config.export.clone(),
             spent: BTreeMap::new(),
             counts: BTreeMap::new(),

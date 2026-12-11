@@ -87,3 +87,10 @@ path = "../trace_record/fuzz_target.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "cjson"
+path = "../cjson/fuzz_target.rs"
+test = false
+doc = false
+bench = false

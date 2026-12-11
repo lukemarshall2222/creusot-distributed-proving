@@ -5,6 +5,11 @@
 //! multiply the number of every test. A failure is kept as a seed in the
 //! committed directory `tests/proptest-regressions/`, in one file per test
 //! file, so that it is tried again first on every later run.
+//!
+//! A mutation run (`sched/mutants-weekly`) sets `DP_PROPTEST_NO_SHRINK`:
+//! there a failing test only has to fail, and the search for a smaller
+//! failing input took so long that a mutant which a test had caught was
+//! counted as one that hangs.
 
 use proptest::test_runner::{Config, FileFailurePersistence};
 
@@ -14,6 +19,12 @@ pub const MIN_CASES: u32 = 100;
 /// The factor of the nightly jobs: `DP_PROPTEST_FACTOR`, 1 without it.
 pub fn factor() -> u32 {
     std::env::var("DP_PROPTEST_FACTOR").ok().and_then(|v| v.parse().ok()).filter(|f| *f >= 1).unwrap_or(1)
+}
+
+/// How many steps a failing test may take to make its input smaller: as
+/// many as proptest allows, and none when `no_shrink` is set.
+pub fn shrink_iters(no_shrink: bool) -> u32 {
+    if no_shrink { 0 } else { Config::default().max_shrink_iters }
 }
 
 /// The number of cases of a test that asks for `base` cases.
@@ -32,6 +43,7 @@ pub fn cases(file: &'static str, base: u32) -> Config {
     Config {
         cases: case_count(base, factor()),
         failure_persistence: Some(Box::new(FileFailurePersistence::Direct(regressions))),
+        max_shrink_iters: shrink_iters(std::env::var_os("DP_PROPTEST_NO_SHRINK").is_some()),
         ..Config::default()
     }
 }
@@ -51,6 +63,12 @@ mod tests {
         assert_eq!(case_count(u32::MAX, 2), u32::MAX);
         // A factor below one does not lower the number.
         assert_eq!(case_count(600, 0), 600);
+    }
+
+    #[test]
+    fn a_mutation_run_does_not_shrink() {
+        assert_eq!(shrink_iters(true), 0);
+        assert!(shrink_iters(false) >= 1024);
     }
 
     #[test]

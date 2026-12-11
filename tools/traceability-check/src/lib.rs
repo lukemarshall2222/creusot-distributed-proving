@@ -79,6 +79,7 @@ pub struct Triples {
 }
 
 pub mod formats;
+pub mod outcomes;
 
 pub const SCOPES: [&str; 3] = ["deferred", "in scope", "dropped"];
 
@@ -406,19 +407,29 @@ pub fn print(table: &Table) -> String {
 pub fn render(table: &Table, tracked: &BTreeSet<String>) -> String {
     let mut out = String::from(
         "# Traceability\n\nGenerated from `docs/traceability.toml` by `traceability-check --write`; do not edit.\n\n\
-         | Requirement | Class | Scope | Properties | Artifacts that exist | Missing artifacts |\n|---|---|---|---|---|---|\n",
+         Levels are the assurance levels of the row's Verification lines; trust items are those that its Trust \
+         subsection cites, which `docs/tcb.md` explains.\n\n\
+         | Requirement | Class | Scope | Properties | Functions | Levels | Jobs | Trust items | Artifacts that exist | Missing artifacts |\n\
+         |---|---|---|---|---|---|---|---|---|---|\n",
     );
+    let code = |items: &[String]| items.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ");
     for row in &table.row {
-        let missing: Vec<&str> = row.artifacts.iter().filter(|a| !exists(a, tracked)).map(String::as_str).collect();
+        let missing: Vec<String> = row.artifacts.iter().filter(|a| !exists(a, tracked)).cloned().collect();
+        // The levels of every Verification line, each once, in their order.
+        let levels: BTreeSet<&str> = row.verification.iter().flat_map(|t| t.levels.iter().map(String::as_str)).collect();
         out.push_str(&format!(
-            "| {} | {} | {} | {} | {} of {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} of {} | {} |\n",
             row.req,
             row.class,
             row.scope,
             row.properties.len(),
+            code(&row.functions),
+            levels.into_iter().collect::<Vec<_>>().join(", "),
+            code(&row.jobs),
+            row.trust.join(", "),
             row.artifacts.len() - missing.len(),
             row.artifacts.len(),
-            missing.iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ")
+            code(&missing)
         ));
     }
     out

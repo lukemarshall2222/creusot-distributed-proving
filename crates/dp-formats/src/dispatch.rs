@@ -5,7 +5,7 @@
 //! `src/dispatch.mli` of `patches/why3find/`. Times and Calibration
 //! velocities are decimal integers, in microseconds and in millionths.
 
-use crate::sexp::Sexp;
+use crate::sexp::{Fault, Sexp};
 
 /// A why3find prover result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +92,7 @@ impl DriverAnswer {
         DriverAnswer::ALL
             .into_iter()
             .find(|a| Some(a.name()) == name)
-            .ok_or_else(|| DecodeError("driver answer".into()))
+            .ok_or_else(|| DecodeError(Fault::at(s, "driver answer").located(s)))
     }
 }
 
@@ -131,7 +131,13 @@ pub enum ToWhy3find {
 
 /// A well-formed S-expression that is not a message of the format.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DecodeError(pub String);
+pub struct DecodeError(pub Fault);
+
+impl From<DecodeError> for Fault {
+    fn from(e: DecodeError) -> Fault {
+        e.0
+    }
+}
 
 impl std::fmt::Display for DecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -149,36 +155,43 @@ fn n(v: u64) -> Sexp {
     Sexp::atom(v.to_string())
 }
 
-fn err<T>(what: &str) -> Result<T, DecodeError> {
-    Err(DecodeError(what.to_string()))
+/// An error about the value `s`.
+fn err_at<T>(s: &Sexp, what: &str) -> Result<T, DecodeError> {
+    Err(DecodeError(Fault::at(s, what)))
+}
+
+/// The error with its byte offset in the print of `root`, the value that
+/// was read (R7.10 criterion 2).
+fn located<T>(root: &Sexp, read: Result<T, DecodeError>) -> Result<T, DecodeError> {
+    read.map_err(|e| DecodeError(e.0.within(root).located(root)))
 }
 
 fn text(s: &Sexp) -> Result<String, DecodeError> {
-    s.as_str().map(str::to_string).ok_or_else(|| DecodeError("expected a text atom".into()))
+    s.as_str().map(str::to_string).ok_or_else(|| DecodeError(Fault::at(s, "expected a text atom")))
 }
 
 fn bytes(s: &Sexp) -> Result<Vec<u8>, DecodeError> {
-    s.as_atom().map(<[u8]>::to_vec).ok_or_else(|| DecodeError("expected an atom".into()))
+    s.as_atom().map(<[u8]>::to_vec).ok_or_else(|| DecodeError(Fault::at(s, "expected an atom")))
 }
 
 /// A decimal integer in canonical form: no sign and no leading zeros.
 fn number(s: &Sexp) -> Result<u64, DecodeError> {
-    let t = s.as_str().ok_or_else(|| DecodeError("expected a number".into()))?;
+    let t = s.as_str().ok_or_else(|| DecodeError(Fault::at(s, "expected a number")))?;
     let canonical = !t.is_empty()
         && t.bytes().all(|b| b.is_ascii_digit())
         && (t == "0" || !t.starts_with('0'));
     match t.parse() {
         Ok(v) if canonical => Ok(v),
-        _ => err("expected a canonical decimal number"),
+        _ => err_at(s, "expected a canonical decimal number"),
     }
 }
 
 fn small(s: &Sexp) -> Result<u32, DecodeError> {
-    u32::try_from(number(s)?).or_else(|_| err("number out of range"))
+    u32::try_from(number(s)?).or_else(|_| err_at(s, "number out of range"))
 }
 
 fn items(s: &Sexp) -> Result<&[Sexp], DecodeError> {
-    s.as_list().ok_or_else(|| DecodeError("expected a list".into()))
+    s.as_list().ok_or_else(|| DecodeError(Fault::at(s, "expected a list")))
 }
 
 impl ProverResult {
@@ -193,6 +206,10 @@ impl ProverResult {
     }
 
     pub fn decode(s: &Sexp) -> Result<ProverResult, DecodeError> {
+        located(s, ProverResult::decode_value(s))
+    }
+
+    fn decode_value(s: &Sexp) -> Result<ProverResult, DecodeError> {
         let l = items(s)?;
         let tag = l.first().and_then(Sexp::as_str);
         match (tag, &l[l.len().min(1)..]) {
@@ -201,7 +218,7 @@ impl ProverResult {
             (Some("valid"), [t]) => Ok(ProverResult::Valid { micros: number(t)? }),
             (Some("unknown"), [t]) => Ok(ProverResult::Unknown { micros: number(t)? }),
             (Some("timeout"), [t]) => Ok(ProverResult::Timeout { micros: number(t)? }),
-            _ => err("result"),
+            _ => err_at(s, "result"),
         }
     }
 }
@@ -222,7 +239,7 @@ impl StrategyStep {
             Some("parallel") => Ok(StrategyStep::Parallel),
             Some("parallel-long") => Ok(StrategyStep::ParallelLong),
             Some("replay") => Ok(StrategyStep::Replay),
-            _ => err("strategy step"),
+            _ => err_at(s, "strategy step"),
         }
     }
 }
@@ -283,10 +300,14 @@ impl FromWhy3find {
     }
 
     pub fn decode(s: &Sexp) -> Result<FromWhy3find, DecodeError> {
+        located(s, FromWhy3find::decode_value(s))
+    }
+
+    fn decode_value(s: &Sexp) -> Result<FromWhy3find, DecodeError> {
         use FromWhy3find::*;
         let l = items(s)?;
         let Some(tag) = l.first().and_then(Sexp::as_str) else {
-            return err("missing tag");
+            return err_at(s, "missing tag");
         };
         match (tag, &l[1..]) {
             ("hello", [v]) => Ok(Hello { version: small(v)? }),
@@ -301,7 +322,7 @@ impl FromWhy3find {
                         [tactic, index] => {
                             Ok(PathStep { tactic: text(tactic)?, index: small(index)? })
                         }
-                        _ => err("path step"),
+                        _ => err_at(p, "path step"),
                     })
                     .collect::<Result<_, _>>()?,
                 task: bytes(task)?,
@@ -343,7 +364,7 @@ impl FromWhy3find {
                             command: text(command)?,
                             extension: text(extension)?,
                         }),
-                        _ => err("prover entry"),
+                        _ => err_at(p, "prover entry"),
                     })
                     .collect::<Result<_, _>>()?,
             }),
@@ -354,7 +375,7 @@ impl FromWhy3find {
                 Ok(AnswerRead { qid: text(qid)?, answer: DriverAnswer::decode(answer)? })
             }
             ("error", [qid, message]) => Ok(Error { qid: text(qid)?, message: text(message)? }),
-            _ => err(tag),
+            _ => err_at(s, tag),
         }
     }
 }
@@ -389,10 +410,14 @@ impl ToWhy3find {
     }
 
     pub fn decode(s: &Sexp) -> Result<ToWhy3find, DecodeError> {
+        located(s, ToWhy3find::decode_value(s))
+    }
+
+    fn decode_value(s: &Sexp) -> Result<ToWhy3find, DecodeError> {
         use ToWhy3find::*;
         let l = items(s)?;
         let Some(tag) = l.first().and_then(Sexp::as_str) else {
-            return err("missing tag");
+            return err_at(s, "missing tag");
         };
         match (tag, &l[1..]) {
             ("cache", [rid, r]) => Ok(Cache { rid: text(rid)?, result: ProverResult::decode(r)? }),
@@ -404,7 +429,7 @@ impl ToWhy3find {
                 store: match s.as_str() {
                     Some("store") => true,
                     Some("skip") => false,
-                    _ => return err("stored"),
+                    _ => return err_at(s, "stored"),
                 },
             }),
             ("print", [qid, gid, prover, ts]) => Ok(Print {
@@ -424,7 +449,7 @@ impl ToWhy3find {
                 status: small(status)?,
                 output: bytes(output)?,
             }),
-            _ => err(tag),
+            _ => err_at(s, tag),
         }
     }
 }

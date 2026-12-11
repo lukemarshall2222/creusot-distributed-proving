@@ -1,0 +1,16 @@
+# The ci/ jobs that the workflow reports and does not gate on yet (the
+# jobs with `continue-on-error` in .github/workflows/ci.yml).
+#
+# R7.11 criterion 3 makes ci/traceability fail when a ci/ job that is named
+# for a requirement in scope did not pass. A job listed here is excused
+# from that, with its reason; every run of ci/traceability prints it. This
+# is a decision outside the requirements. The record fails the check once
+# its job passes, so it cannot outlive its reason.
+
+[[job]]
+name = "ci/kani"
+reason = "Kani has not been built on Linux by this flake; the job moves into the gating job once it passes"
+
+[[job]]
+name = "ci/repro-build"
+reason = "whether the builds are bit-for-bit reproducible on Linux is not known (they are not on macOS); plan tasks 1.3 and 2.5"

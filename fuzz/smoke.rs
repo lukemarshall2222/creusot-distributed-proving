@@ -76,6 +76,7 @@ fn no_input_breaks_a_parser() {
         let number = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok());
         let rounds = number("DP_FUZZ_ROUNDS").unwrap_or(1).max(1) as usize;
         let mut rng = Rng((0x9e37_79b9_7f4a_7c15 ^ name.len() as u64 ^ number("DP_FUZZ_SEED").unwrap_or(0).rotate_left(17)) | 1);
+        let started = std::time::Instant::now();
         let mut inputs = 0u64;
         let mut try_one = |input: &[u8]| {
             inputs += 1;
@@ -108,7 +109,7 @@ fn no_input_breaks_a_parser() {
                 .collect();
             try_one(&input);
         }
-        eprintln!("fuzz-smoke: {name}: {inputs} inputs");
+        eprintln!("fuzz-smoke: {name}: {inputs} inputs in {:?}", started.elapsed());
     }
 }
 

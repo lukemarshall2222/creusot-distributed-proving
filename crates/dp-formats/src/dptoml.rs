@@ -165,13 +165,32 @@ pub struct CertificationOptions {
     pub proof_megabytes: Option<u64>,
 }
 
+/// Why a `dp.toml` was refused, with the byte offset in the text of what
+/// the error is about (R7.10 criterion 2): the place of a syntax error,
+/// or the line that sets an option to a value that it may not have.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ConfigFileError(pub String);
+pub struct ConfigFileError {
+    pub what: String,
+    pub offset: usize,
+}
 
 impl std::fmt::Display for ConfigFileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "dp.toml: {}", self.0)
+        write!(f, "dp.toml: {} at byte {}", self.what, self.offset)
     }
+}
+
+/// The offset of the first line that sets the key `key`, or 0.
+fn key_offset(text: &str, key: &str) -> usize {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        let rest = line.trim_start();
+        if rest.strip_prefix(key).is_some_and(|after| after.trim_start().starts_with('=')) {
+            return at + (line.len() - rest.len());
+        }
+        at += line.len();
+    }
+    0
 }
 
 /// The message of a TOML error with the line that it is about: a value of
@@ -191,7 +210,10 @@ fn located(text: &str, error: &toml::de::Error) -> String {
 
 impl ProjectConfig {
     pub fn parse(text: &str) -> Result<ProjectConfig, ConfigFileError> {
-        let config: ProjectConfig = toml::from_str(text).map_err(|e| ConfigFileError(located(text, &e)))?;
+        let config: ProjectConfig = toml::from_str(text).map_err(|e| ConfigFileError {
+            what: located(text, &e),
+            offset: e.span().map_or(0, |span| span.start.min(text.len())),
+        })?;
         for (name, value) in [
             ("cluster.job_margin_seconds", config.cluster.job_margin_seconds),
             ("cluster.silence_seconds", config.cluster.silence_seconds),
@@ -200,7 +222,11 @@ impl ProjectConfig {
             ("certification.check_seconds", config.certification.check_seconds),
         ] {
             if value.is_some_and(|v| !v.is_finite() || !(0.0..=86_400.0).contains(&v)) {
-                return Err(ConfigFileError(format!("{name} = {}: not a time between 0 and a day", value.unwrap())));
+                let key = name.rsplit('.').next().unwrap_or(name);
+                return Err(ConfigFileError {
+                    what: format!("{name} = {}: not a time between 0 and a day", value.unwrap()),
+                    offset: key_offset(text, key),
+                });
             }
         }
         Ok(config)
@@ -304,13 +330,13 @@ mod tests {
         assert_eq!(config.local.jobs, Some(4));
         assert_eq!(config.tracing.retention, Some(RetentionOption::Complete));
         let e = ProjectConfig::parse("[cluster]\nadress = \"h:1\"\n").unwrap_err();
-        assert!(e.0.contains("adress"), "{e}");
+        assert!(e.what.contains("adress"), "{e}");
         let e = ProjectConfig::parse("[clustre]\n").unwrap_err();
-        assert!(e.0.contains("clustre"), "{e}");
+        assert!(e.what.contains("clustre"), "{e}");
         assert!(ProjectConfig::parse("[local]\njobs = -1\n").is_err());
         assert!(ProjectConfig::parse("[local]\njobs = \"4\"\n").is_err());
         let e = ProjectConfig::parse("[cluster]\nbeat_seconds = -2\n").unwrap_err();
-        assert!(e.0.contains("cluster.beat_seconds"), "{e}");
+        assert!(e.what.contains("cluster.beat_seconds"), "{e}");
         assert!(ProjectConfig::parse("[tracing]\nretention = \"some\"\n").is_err());
     }
 

@@ -92,13 +92,19 @@ fn seconds(text: &str) -> Option<f64> {
 
 /// Loads and validates the configuration of the Session in `dir`.
 pub fn load(dir: &Path, cluster_flag: Option<&str>) -> Result<Options, String> {
-    load_with(dir, &env_text, cluster_flag)
+    load_with(&mut dp_shell::store::OsFiles, dir, &env_text, cluster_flag)
 }
 
-/// `load`, with the environment variables from `source`. `cluster_flag`
-/// is the value of the command-line flag `--cluster`, when it was given.
-pub fn load_with(dir: &Path, source: Source, cluster_flag: Option<&str>) -> Result<Options, String> {
-    let file = match std::fs::read_to_string(dir.join("dp.toml")) {
+/// `load`, with `dp.toml` and the registry from the file store `files`
+/// and the environment variables from `source`. `cluster_flag` is the
+/// value of the command-line flag `--cluster`, when it was given.
+pub fn load_with(
+    files: &mut dyn dp_shell::store::Files,
+    dir: &Path,
+    source: Source,
+    cluster_flag: Option<&str>,
+) -> Result<Options, String> {
+    let file = match dp_shell::store::read_text(files, &dir.join("dp.toml")) {
         Ok(text) => ProjectConfig::parse(&text).map_err(|e| e.to_string())?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => ProjectConfig::default(),
         Err(e) => return Err(format!("dp.toml: {e}")),
@@ -321,7 +327,7 @@ pub fn load_with(dir: &Path, source: Source, cluster_flag: Option<&str>) -> Resu
                 .and_then(|k| ed25519_dalek::VerifyingKey::from_bytes(&k).ok())
                 .ok_or_else(|| format!("{}: not a verification key (64 hex digits)", key.shown))?;
             let path = dir.join(&registry.value);
-            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", registry.shown))?;
+            let bytes = files.read_file(&path).map_err(|e| format!("{}: {e}", registry.shown))?;
             let registry =
                 Registry::verify(&bytes, &verification, 1 << 20).map_err(|e| format!("{}: {e}", registry.shown))?;
             Some(Cluster { address, registry, operator: verification })
