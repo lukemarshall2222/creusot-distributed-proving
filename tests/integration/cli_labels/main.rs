@@ -178,3 +178,39 @@ fn a_pin_mismatch_stops_creusot_cli_before_any_proof_is_written() {
     assert!(!dir.join("why3find.proofs").exists(), "a proof file was written");
     fs::remove_dir_all(dir).unwrap();
 }
+
+// P-ID: P7.7.2, P7.9.3
+//
+// R7.7 criterion 3, for the Creusot_CLI itself: the program that started
+// the Session is a local executable with a Lock_File entry (its patched
+// build, R7.9). With that entry alone changed, the Session stops and
+// says which executable it was; with the Lock_File as it is, the other
+// tests of this file show that the same Creusot_CLI is accepted.
+#[test]
+fn a_creusot_cli_that_is_not_the_pinned_one_stops_the_session() {
+    let Some(frontend) = frontend() else { return };
+    let dir = project("cli-pin", ADD);
+    let lock = fs::read_to_string(std::env::var_os("DP_LOCK").unwrap()).unwrap();
+    // The hash of the entry `creusot`, and no other, with one digit changed.
+    let entry = lock.find("name = \"creusot\"\n").expect("the Lock_File pins Creusot_CLI");
+    let at = entry + lock[entry..].find("sha256:").unwrap() + 7;
+    let other = if &lock[at..at + 1] == "0" { "1" } else { "0" };
+    let tampered = format!("{}{other}{}", &lock[..at], &lock[at + 1..]);
+    let lock_path = dir.join("lock.toml");
+    fs::write(&lock_path, tampered).unwrap();
+    let out = Command::new("cargo")
+        .arg("creusot")
+        .arg("--backend")
+        .arg(&frontend)
+        .current_dir(&dir)
+        .env("CARGO_TARGET_DIR", repo().join("target/cli-fixture"))
+        .env("DP_LOCK", &lock_path)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("pinned dependency check failed: Creusot_CLI ("), "{stderr}");
+    assert!(stderr.contains("cargo-creusot"), "{stderr}");
+    assert!(!dir.join("why3find.proofs").exists(), "a proof file was written");
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -191,16 +191,18 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - As built (2026-11-26): the pretty printer of `sexp.rs` wrote a rendering that abbreviated long atoms and was never read. It now loses nothing: bare words, quoted text, and `#` with hexadecimal digits for atoms that are no text; a list on one line if it fits in 100 columns and item by item otherwise. `parse_pretty` reads it back, and the same notation written by hand. `crates/dp-formats/tests/pretty.rs`: any value reads back from its rendering, two values have two renderings, the reader is total with offsets inside the text; and one value of each stage-1 format with its rendering kept in `tests/snapshots/` (12 files, written again with `DP_BLESS=1`), each of which reads back to its value. The Lock_File is text already, so its print is its snapshot
     - _Requirements: 39.3_
 
-- [ ] 4. Implement the dp-core decision core for the proved-standalone path
-  - [-] 4.1 Implement the machine interface, trace actions and the Front_End machine skeleton (C4)
+- [x] 4. Implement the dp-core decision core for the proved-standalone path
+  - [x] 4.1 Implement the machine interface, trace actions and the Front_End machine skeleton (C4)
     - Create `machine.rs` (`Machine`, `Step`), `trace.rs` (`TlaAction`, generator of `verification/tla/actions.toml`) and `frontend.rs` (the Front_End machine of the Scheduler and Verdict_Recorder) handling Session start, Goal announced, print facts, cache facts, prover call, local process exit and final write; inputs carry `now`; ordered collections only, as strictly increasing vectors (Creusot has no `BTreeMap` contracts), with state rules as Creusot type invariants
     - As built: `frontend.rs` is the whole Front_End machine of the distributed slice (Session start, Goal announced, prover call, print facts, cache hit, local run, remote Result, Job not run, cancellation, Cluster lost, tick, why3find done) with Creusot contracts on `step` (a finished Session takes no step, Goals are kept, recorded Verdicts are kept) and on `decide` (a proof decision implies a standalone and authentic Result); `crates/dp-core/tests/prop_frontend.rs` runs random Sessions against it. Open: the generator of `verification/tla/actions.toml`, action names taken from `Coordinator.tla` (task 14), and the final write as an input
+    - Since 2026-12-10: `verification/tla/actions.toml` exists and is generated. `TlaAction::spec` in `trace.rs` maps each of the 22 action names to the action of `Cluster.tla` that a step with that name is, and to nothing for a step of the Front_End or of a Worker, which the specification does not model, and for a Coordinator step that leaves its state as it is. `crates/dp-core/tests/actions.rs` writes the file (`DP_BLESS=1`) and fails when it is not current or names an action that `Cluster.tla` does not define. `verification/tla/trace_check.py` reads the file: a record whose action is not in it stops validation, and the script refuses to run when the names that it has rules for are not those that the table maps. The final write is the input `Why3findDone` with the action `FinalWrite`. The specification is `Cluster.tla` (task 14 names `Coordinator.tla` for the earlier, smaller model)
     - _Requirements: 32.1, 32.2, 5.10_
     - _Properties: 10, 35_
 
   - [x] 4.2 Implement `labels.rs` (`classify`, `most_informative`) with Creusot contracts
     - why3find's classification of prover answers (AS-31); information order read from the TCB_Document
     - Open: the information order is fixed in `labels.rs`; comparing it with the TCB_Document waits for `docs/tcb.toml` (task 2.4)
+    - Since 2026-11-25: `docs/tcb.toml` has the information order, and `ci/tcb-check` fails when it is not the order that dp-core implements (`implemented_order` in `tools/tcb-check`); the answer table of the pinned why3find is in `prop_verdict.rs` (task 4.10)
     - _Requirements: 31.5, 31.6_
     - _Properties: 30_
 
@@ -210,9 +212,10 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - _Requirements: 30.1, 30.2, 30.4, 30.5, 30.6, 31.4, 5.1, 5.8, 5.13, 41.2_
     - _Properties: 1_
 
-  - [-] 4.4 Implement `cache_key.rs` with Creusot contracts and a Kani harness (C15)
+  - [x] 4.4 Implement `cache_key.rs` with Creusot contracts and a Kani harness (C15)
     - `encode_key` (length-prefixed canonical S-expression of the R7.5 lookup fields), `lookup_ok`, `validate_entry`; `verification/kani/cache_key.rs` for injectivity
     - As built: `cache_key.rs` with `encode_key`, the lemma `encoding_injective`, `lookup_ok` and `validate_entry`, all proved by Creusot; `calibration.rs` with `scale`. Open: the Kani harness `verification/kani/cache_key.rs`
+    - Since 2026-11-26: `verification/kani/cache_key.rs` verifies that `lookup_ok` is equality of encodings (lists of up to three atoms, byte strings of up to two bytes) and that an encoding is accepted for itself. Injectivity of `encode_key` is proved by Creusot for all inputs (`encoding_injective`); two Kani harnesses for it were tried on 2026-12-10 and removed, because Kani decided neither within ten minutes (the note is in the harness file)
     - _Requirements: 34.1, 34.2, 34.5, 34.9, 34.10, 34.11_
     - _Properties: 29_
 
@@ -272,7 +275,7 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - _Requirements: 1.9, 1.10, 1.6_
     - _Properties: 5_
 
-- [ ] 5. Write the dependency patches and the why3find bridge
+- [x] 5. Write the dependency patches and the why3find bridge
   - [x] 5.1 Write the why3find dispatch patch (`patches/why3find/`, C2, D-3, AS-37, TB-23)
     - `why3find prove --dispatch`: Goal announcements with goal path and Goal_Hash input, prover calls tagged with the strategy step, cache reads and writes, legacy `proof.json` written only from dp-frontend's answers; bridge requests for printing with a Driver and Transformation_Pipeline with task count, deterministic untransformed task print, detected provers with command lines, Calibration; a closed pipe is fatal
     - As built: Calibration runs stay inside why3find and use its own cache; the bridge answers only for Goals announced in the current run
@@ -286,11 +289,12 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - _Requirements: 31.2, 31.9, 31.12, 38.1_
     - _Properties: 30_
 
-  - [-] 5.3 Add the patched builds to the Lock_File and implement the bridge client
+  - [x] 5.3 Add the patched builds to the Lock_File and implement the bridge client
     - Lock_File entries for patched why3find and Creusot (never Unpatched_Solver kinds); `crates/dp-shell/src/why3find.rs`: client of the `dispatch` format over a pipe to the why3find child process, with no FFI (D-2), used by dp-frontend, dp-worker and dp-replay
     - Bridge request that addresses a Goal by its goal path without a proving run, for dp-replay (7.1); dp-frontend starts the patched why3find by its explicit path (`DP_WHY3FIND` in the development shell), because Creusot's wrapper puts the unpatched one on `PATH`
     - As built: `dp-formats/src/dispatch.rs`, `dp-shell/src/why3find.rs` with tests against the patched why3find, and a Lock_File entry for patched why3find. Open: the Lock_File entry for patched Creusot, the goal-by-path request, and use by dp-worker and dp-replay
     - Since 2026-11-25: the Lock_File has an entry of kind `creusot` for Creusot_CLI built with `patches/creusot/` (`deps/gen-lock.sh`), and `ci/patches` fails when a patch is named by no entry or an entry names a patch that is not there. Open: nothing checks the running Creusot_CLI against that entry, because the Front_End is its child process; the goal-by-path request; use by dp-worker
+    - Since 2026-12-10: the running Creusot_CLI is checked. When the program that started dp-frontend is `cargo-creusot`, its executable is hashed at Session start and compared with the Lock_File entries of kind `creusot`; a mismatch stops the Session as any pin mismatch does (`tests/integration/cli_labels/`: with the hash of that entry alone changed the Session stops and names Creusot_CLI; with the Lock_File as it is the same Creusot_CLI is accepted). A Session that another program started has no Creusot_CLI to check. The bridge client is used by dp-frontend, by dp-replay and by dp-worker (for its Calibration). The goal-by-path request was not built as a request: dp-replay starts why3find in dispatch mode, takes the Goals as why3find announces them with their paths, asks for the print of each, and answers every prover call with no result, so no solver runs for the addressing (task 7.1). Open: the parent is found through `/proc` on Linux and through `ps` elsewhere, and the Linux path has not run yet
     - _Requirements: 38.2, 38.4, 36.1_
     - _Properties: 36_
 

@@ -1,0 +1,94 @@
+# Generated from dp-core's TlaAction by crates/dp-core/tests/actions.rs
+# (DP_BLESS=1 cargo test -p dp-core --test actions); do not edit.
+#
+# name: the action that a step of a machine returns and the trace records.
+# spec: the action of verification/tla/Cluster.tla that such a step is;
+#       empty for a step that is no action of the specification.
+
+[[action]]
+name = "SessionStart"
+spec = ""
+
+[[action]]
+name = "GoalAnnounced"
+spec = ""
+
+[[action]]
+name = "ProverCall"
+spec = ""
+
+[[action]]
+name = "PrintFacts"
+spec = ""
+
+[[action]]
+name = "CacheHit"
+spec = ""
+
+[[action]]
+name = "LocalExit"
+spec = ""
+
+[[action]]
+name = "RemoteResult"
+spec = ""
+
+[[action]]
+name = "JobNotRun"
+spec = "JobNotRun"
+
+[[action]]
+name = "CancelCall"
+spec = "CancelCall"
+
+[[action]]
+name = "ClusterLost"
+spec = ""
+
+[[action]]
+name = "Tick"
+spec = ""
+
+[[action]]
+name = "FinalWrite"
+spec = ""
+
+[[action]]
+name = "Certificate"
+spec = ""
+
+[[action]]
+name = "FrontEndJoined"
+spec = "FrontEndJoined"
+
+[[action]]
+name = "WorkerJoined"
+spec = "WorkerJoined"
+
+[[action]]
+name = "Submit"
+spec = "Submit"
+
+[[action]]
+name = "Assign"
+spec = "Assign"
+
+[[action]]
+name = "Forward"
+spec = "Forward"
+
+[[action]]
+name = "Heartbeat"
+spec = ""
+
+[[action]]
+name = "PeerLost"
+spec = "PeerLost"
+
+[[action]]
+name = "Operator"
+spec = "Drain"
+
+[[action]]
+name = "Discard"
+spec = ""

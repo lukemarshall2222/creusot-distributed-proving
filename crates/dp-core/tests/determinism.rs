@@ -264,7 +264,7 @@ type Call = fn(&mut Rng) -> String;
 const CALLS: u64 = 300;
 
 /// Every function of the registry, by its path there.
-const FUNCTIONS: [(&str, Call); 30] = [
+const FUNCTIONS: [(&str, Call); 31] = [
     ("verdict::accept_result", |r| format!("{:?}", verdict::accept_result(result(r), &context(r)))),
     ("verdict::accept_remote", |r| format!("{:?}", verdict::accept_remote(result(r), &context(r), remote(r)))),
     ("verdict::label", |r| format!("{:?}", verdict::label(result(r), &context(r)))),
@@ -408,6 +408,7 @@ const FUNCTIONS: [(&str, Call); 30] = [
         out
     }),
     ("trace::name", |r| ACTIONS[r.below(22) as usize].name().to_string()),
+    ("trace::spec", |r| ACTIONS[r.below(22) as usize].spec().to_string()),
     ("fragment::fragment_ok", |r| {
         let commands: Vec<ProofCommand> = (0..r.below(8)).map(|_| proof_command(r)).collect();
         format!("{:?}", fragment::fragment_ok(&commands))

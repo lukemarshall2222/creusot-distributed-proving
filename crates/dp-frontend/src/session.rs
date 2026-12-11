@@ -2207,6 +2207,25 @@ fn final_write(
 }
 
 /// Runs one Session and returns the exit status for Creusot_CLI.
+/// The executable of the process that started this one, when that is the
+/// Creusot_CLI (`cargo-creusot`, which runs its backend as a child).
+/// Nothing when another program started the Session, a test or a script
+/// for example: then there is no Creusot_CLI of this Session to check.
+fn creusot_cli() -> Option<PathBuf> {
+    let parent = std::os::unix::process::parent_id();
+    // Linux says what a process runs; elsewhere `ps` does.
+    let path = fs::read_link(format!("/proc/{parent}/exe")).ok().or_else(|| {
+        let out = std::process::Command::new("/bin/ps").args(["-o", "comm=", "-p", &parent.to_string()]).output().ok()?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        let text = text.trim();
+        (!text.is_empty()).then(|| PathBuf::from(text))
+    })?;
+    let path = fs::canonicalize(&path).unwrap_or(path);
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    // Nix wraps a program as `.<name>-wrapped`.
+    (name == "cargo-creusot" || name == ".cargo-creusot-wrapped").then_some(path)
+}
+
 pub fn run(config: Config) -> Result<i32, SessionError> {
     let platform = current_platform();
     // R7.7 criterion 3: why3find itself is a local executable of the Session.
@@ -2219,6 +2238,18 @@ pub fn run(config: Config) -> Result<i32, SessionError> {
             "why3find ({}): binary hash {actual:?}, Lock_File pins {pinned:?}",
             why3find.display()
         )));
+    }
+    // And so is the Creusot_CLI that started this Session, when one did
+    // (R7.9: its patched build has a Lock_File entry).
+    if let Some(cli) = creusot_cli() {
+        let actual = file_hash(&cli)?;
+        let pinned: Vec<_> = config.lock.pins(Kind::Creusot, &platform).map(|(_, h)| h).collect();
+        if !pinned.contains(&actual) {
+            return Err(SessionError::Pin(format!(
+                "Creusot_CLI ({}): binary hash {actual:?}, Lock_File pins {pinned:?}",
+                cli.display()
+            )));
+        }
     }
     let standalone = Rc::new(RefCell::new(BTreeSet::new()));
     let proved = Rc::clone(&standalone);

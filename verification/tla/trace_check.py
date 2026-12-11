@@ -62,7 +62,35 @@ def field(text, name):
     return int(m.group(1)) if m else None
 
 
+def action_table():
+    """verification/tla/actions.toml: for each action name of dp-core the
+    action of the specification that a step with that name is ("" if none)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    table = {}
+    name = None
+    for line in open(os.path.join(here, "actions.toml")):
+        m = re.match(r'(name|spec) = "(.*)"$', line.strip())
+        if m and m.group(1) == "name":
+            name = m.group(2)
+        elif m:
+            table[name] = m.group(2)
+    return table
+
+
+# The action names whose steps this script turns into actions of the
+# specification. It must be the set that the table maps to one.
+HANDLED = {"FrontEndJoined", "WorkerJoined", "Submit", "CancelCall", "Forward", "JobNotRun", "PeerLost", "Operator", "Assign"}
+
+
 def events(records):
+    table = action_table()
+    mapped = {name for name, spec in table.items() if spec}
+    if mapped != HANDLED:
+        raise SystemExit("actions.toml maps %s to the specification, and this script handles %s" % (sorted(mapped), sorted(HANDLED)))
+    return events_of(records, table)
+
+
+def events_of(records, table):
     """The actions of the specification that the trace takes, with the
     sequence number of the step that each comes from."""
     out = []
@@ -85,8 +113,10 @@ def events(records):
             worker = re.search(r"operation: Drain, worker: Some\((\d+)\)", inp)
             if worker:
                 main = ("Drain", int(worker.group(1)), None, None, None)
-        elif action not in ("Heartbeat", "Tick", "Discard"):
-            raise SystemExit("step %s: unknown action %s" % (seq, action))
+        elif action not in table:
+            raise SystemExit("step %s: the action %s is not in actions.toml" % (seq, action))
+        elif table[action] and action != "Assign":
+            raise SystemExit("step %s: no rule for the action %s" % (seq, action))
         if main:
             out.append((seq, main))
         # A silent peer is dropped and lost in the same step.

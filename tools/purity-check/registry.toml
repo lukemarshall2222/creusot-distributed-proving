@@ -148,6 +148,10 @@ path = "trace::name"
 kind = "helper"
 
 [[function]]
+path = "trace::spec"
+kind = "helper"
+
+[[function]]
 path = "fragment::fragment_ok"
 kind = "decision"
 decides = "whether a certificate may be given to the checker: every command is in the supported fragment (R5.2, R5.3 criterion 19)"
