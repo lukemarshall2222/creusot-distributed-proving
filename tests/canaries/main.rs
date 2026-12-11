@@ -628,7 +628,7 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
             .env("DP_LOCK", &pinned)
             .output()
             .unwrap();
-        assert!(matches!(out.status.code(), Some(0 | 1)), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(matches!(out.status.code(), Some(0 | 1 | 3)), "{}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
     let honest = replay(&dir);
@@ -666,7 +666,13 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
     }
     for c in h.registry.canary.iter().filter(|c| c.kind == "why3") {
         // A canary with a forged label must be answered by replay, not skipped.
-        if forged.lines().any(|l| l.starts_with("not-confirmed ") && l.contains(&format!("Canaries.Canary_{} ", c.id))) {
+        // Any replay outcome but confirmed, which the loop above rules out.
+        let answered = |l: &str| {
+            ["timed-out ", "unknown ", "contradicted ", "binary-mismatch ", "hash-mismatch ", "failed "]
+                .iter()
+                .any(|outcome| l.starts_with(outcome))
+        };
+        if forged.lines().any(|l| answered(l) && l.contains(&format!("Canaries.Canary_{} ", c.id))) {
             ran.canaries += 1;
             ran.quantified += usize::from(c.quantified);
         }

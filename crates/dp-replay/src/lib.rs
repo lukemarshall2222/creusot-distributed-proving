@@ -9,7 +9,9 @@
 //! itself:
 //!
 //! 1. the entry decodes canonically and its label is proved-standalone;
-//! 2. the file's `dp-lock` is the hash of the Lock_File in use;
+//! 2. the file's `dp-lock` is compared with the hash of the Lock_File in
+//!    use; a mismatch is reported first, and the replay goes on with the
+//!    local Lock_File;
 //! 3. the recorded prover is configured here, the recorded binary hash is
 //!    an Unpatched_Solver of the Lock_File, and the local executable has
 //!    that hash;
@@ -17,6 +19,11 @@
 //! 5. the solver, started here with the recorded seed and the recorded
 //!    reference limit scaled by the local Calibration and by the replay
 //!    factor, proves the Goal, as read by the pinned driver.
+//!
+//! The recorded option list is bound by check 4: the recorded Driver is
+//! why3find's digest of the prover configuration, which covers its command
+//! line, so a run with the local command line is a run with the recorded
+//! options.
 //!
 //! A Verdict is confirmed only if all of this holds. Trust in a proof file
 //! therefore needs nothing that the Session stored besides the file: not
@@ -64,18 +71,84 @@ pub struct Config {
     pub checker: Option<dp_cert::Checker>,
 }
 
-/// What replay found for one Goal entry of a proof file.
+/// What replay found for one Goal entry of a proof file: for a
+/// proof-labelled Verdict exactly one of the replay outcomes of R7.6, and
+/// for any other entry its recorded outcome with the mark not replayed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// A proof-labelled Verdict that every check confirms.
+    /// Every check confirms the Verdict.
     Confirmed { prover: String, micros: u64 },
-    /// A proof-labelled Verdict, or a legacy proof, that a check does not
-    /// confirm.
-    NotConfirmed(String),
-    /// A proof-labelled Verdict whose re-run answers Invalid.
+    /// The re-run reached its time limit.
+    TimedOut { prover: String },
+    /// The re-run ended with an answer other than a proof, Invalid or
+    /// timeout.
+    Unknown { prover: String, answer: String },
+    /// The re-run answered Invalid.
     Contradicted { prover: String },
+    /// The local solver binary is not an Unpatched_Solver of the
+    /// Lock_File or not the recorded one, or the checker or its signature
+    /// files are not the pinned ones.
+    BinaryMismatch(String),
+    /// A Task_Hash or a content hash is not the one recorded.
+    HashMismatch(String),
+    /// Every other failure, with its reason.
+    Failed(String),
     /// An entry without a proof: nothing to confirm.
-    NotProved { label: String },
+    NotReplayed { label: String },
+}
+
+impl Outcome {
+    /// The name of the outcome in the report.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Outcome::Confirmed { .. } => "confirmed",
+            Outcome::TimedOut { .. } => "timed-out",
+            Outcome::Unknown { .. } => "unknown",
+            Outcome::Contradicted { .. } => "contradicted",
+            Outcome::BinaryMismatch(_) => "binary-mismatch",
+            Outcome::HashMismatch(_) => "hash-mismatch",
+            Outcome::Failed(_) => "failed",
+            Outcome::NotReplayed { .. } => "not-replayed",
+        }
+    }
+
+    /// What the report says after the Goal.
+    pub fn detail(&self) -> String {
+        match self {
+            Outcome::Confirmed { prover, micros } => format!("{prover} {micros}us"),
+            Outcome::TimedOut { prover } => format!("{prover} reached the replay time limit"),
+            Outcome::Unknown { prover, answer } => format!("{prover} answers {answer}"),
+            Outcome::Contradicted { prover } => format!("{prover} answers Invalid"),
+            Outcome::BinaryMismatch(reason) | Outcome::HashMismatch(reason) | Outcome::Failed(reason) => reason.clone(),
+            Outcome::NotReplayed { label } => label.clone(),
+        }
+    }
+
+    /// A proof-labelled Verdict, or a legacy proof, that is not confirmed
+    /// and not contradicted.
+    pub fn not_confirmed(&self) -> bool {
+        !matches!(self, Outcome::Confirmed { .. } | Outcome::Contradicted { .. } | Outcome::NotReplayed { .. })
+    }
+}
+
+/// The re-run of a proved-standalone Verdict (R7.6 criterion 5): what it
+/// was started with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rerun {
+    /// The prover of the local configuration, with its version.
+    pub prover: String,
+    /// The command line of the local prover configuration, with the
+    /// recorded seed. Its digest is the recorded Driver, so its option
+    /// list is the recorded one.
+    pub command: String,
+    pub seed: Option<u64>,
+    /// The local Calibration value in millionths.
+    pub velocity: u64,
+    pub reference_micros: u64,
+    /// The reference limit scaled by the local Calibration.
+    pub scaled_micros: u64,
+    /// The time limit of the run: the scaled limit times the replay factor.
+    pub limit_micros: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,6 +159,8 @@ pub struct Entry {
     /// The tactic steps from the root Goal.
     pub path: String,
     pub outcome: Outcome,
+    /// The re-run, if the checks got as far as one.
+    pub rerun: Option<Rerun>,
 }
 
 #[derive(Debug, Default)]
@@ -108,11 +183,45 @@ impl Report {
     pub fn exit_status(&self) -> i32 {
         if self.count(|o| matches!(o, Outcome::Contradicted { .. })) > 0 {
             3
-        } else if self.count(|o| matches!(o, Outcome::NotConfirmed(_))) > 0 {
+        } else if self.count(Outcome::not_confirmed) > 0 {
             1
         } else {
             0
         }
+    }
+
+    /// The report for programs: the same content as the lines, as JSON.
+    pub fn json(&self, lock_hash: Hash) -> Value {
+        let entries: Vec<Value> = self
+            .entries
+            .iter()
+            .map(|e| {
+                let mut entry = serde_json::json!({
+                    "file": e.file, "theory": e.theory, "goal": e.goal, "path": e.path,
+                    "outcome": e.outcome.name(), "detail": e.outcome.detail(),
+                });
+                if let Some(r) = &e.rerun {
+                    entry["rerun"] = serde_json::json!({
+                        "prover": r.prover, "command": r.command, "seed": r.seed, "velocity": r.velocity,
+                        "reference_micros": r.reference_micros, "scaled_micros": r.scaled_micros,
+                        "limit_micros": r.limit_micros,
+                    });
+                }
+                entry
+            })
+            .collect();
+        serde_json::json!({
+            "lock": format!("sha256:{}", lock_hash.to_hex()),
+            "lock_mismatches": self.lock_mismatches,
+            "limit_factor": LIMIT_FACTOR,
+            "calibrations": self.calibrations,
+            "entries": entries,
+            "confirmed": self.count(|o| matches!(o, Outcome::Confirmed { .. })),
+            "not_confirmed": self.count(Outcome::not_confirmed),
+            "contradicted": self.count(|o| matches!(o, Outcome::Contradicted { .. })),
+            "not_replayed": self.count(|o| matches!(o, Outcome::NotReplayed { .. })),
+            "exit_status": self.exit_status(),
+        })
     }
 }
 
@@ -152,6 +261,7 @@ struct Leaf {
     /// The value of the member `dp`, if it is a string.
     member: Option<String>,
     outcome: Option<Outcome>,
+    rerun: Option<Rerun>,
 }
 
 type LeafKey = (String, String, Vec<(String, u32)>);
@@ -177,6 +287,7 @@ fn leaves(theory: &str, name: &str, steps: &mut Vec<(String, u32)>, node: &Value
             legacy_prover: node.get("prover").and_then(Value::as_str).map(str::to_string),
             member: node.get("dp").and_then(Value::as_str).map(str::to_string),
             outcome: None,
+            rerun: None,
         },
     );
 }
@@ -196,6 +307,20 @@ fn load(path: &Path, lock_hash: Hash) -> ProofFile {
         }
     }
     file
+}
+
+/// The reason unknown label (R7.2 criterion 10): the entry has no
+/// Assurance_Label, or a label outside the label set.
+pub const UNKNOWN_LABEL: &str = "unknown label";
+
+/// Why a `dp` member does not decode. A member whose label is outside the
+/// label set is refused by the codec for its label.
+fn undecodable(e: &dp_formats::proofjson::DecodeError) -> String {
+    if e.0 == "label" {
+        format!("{UNKNOWN_LABEL}: {e}")
+    } else {
+        e.to_string()
+    }
 }
 
 /// The label of a `dp` member, as dp-core reads label names: anything that
@@ -227,6 +352,8 @@ struct Replay {
     files: BTreeMap<String, ProofFile>,
     report: Report,
     runs: u64,
+    /// The re-run of the check in progress.
+    rerun: Option<Rerun>,
 }
 
 impl Replay {
@@ -254,18 +381,21 @@ impl Replay {
     /// Replays one prover call of why3find: the checks of the module
     /// documentation, in order.
     fn check(&mut self, gid: &str) -> Result<Outcome, ReplayError> {
-        let no = |reason: &str| Ok(Outcome::NotConfirmed(reason.to_string()));
+        let no = |reason: &str| Ok(Outcome::Failed(reason.to_string()));
+        let binary = |reason: &str| Ok(Outcome::BinaryMismatch(reason.to_string()));
         let Some(goal) = self.goals.get(gid) else { return no("the Goal was not announced") };
         let (file, key) = (goal.file.clone(), goal.key.clone());
         let proof = &self.files[&file];
         let Some(leaf) = proof.leaves.get(&key) else { return no("the proof file has no entry for the Goal") };
-        let Some(member) = leaf.member.clone() else { return no("the entry has no dp member") };
-        if !proof.lock_ok {
-            return no("the proof file was written under another Lock_File");
-        }
+        let Some(member) = leaf.member.clone() else {
+            return no(&format!("{UNKNOWN_LABEL}: the entry has no dp member"));
+        };
+        // A file of another Lock_File is replayed with the local one: the
+        // mismatch is at the start of the report (criterion 6), and every
+        // check below is against the local pins.
         let entry = match DpEntry::from_member(&member, ENTRY_LIMIT) {
             Ok(entry) => entry,
-            Err(e) => return no(&e.to_string()),
+            Err(e) => return no(&undecodable(&e)),
         };
         match label_of(&entry) {
             Label::ProvedStandalone => {}
@@ -275,6 +405,10 @@ impl Replay {
             }
         }
         let [replay] = entry.replay.as_slice() else { return no("the entry does not have one set of replay fields") };
+        // A proved-standalone Verdict rests on no import (criterion 5).
+        if entry.imports_hash != hash::imports_hash(&[]) {
+            return no("a non-empty recorded import set for a proved-standalone Verdict");
+        }
         // The prover and its binary: the recorded ones. The winner of a
         // race may be another prover than the one of why3find's call, which
         // is the one that the legacy members name.
@@ -290,10 +424,10 @@ impl Replay {
         let call_prover = &prover.info.prover.clone();
         let (exe, binary_hash, info) = (prover.exe.clone(), prover.binary_hash, prover.info.clone());
         let Some(version) = prover.unpatched_version.clone() else {
-            return no("the local solver binary is not an Unpatched_Solver of the Lock_File");
+            return binary("the local solver binary is not an Unpatched_Solver of the Lock_File");
         };
         if replay.binary_hash != binary_hash || replay.version != version {
-            return no("the recorded solver binary is not the local pinned one");
+            return binary("the recorded solver binary is not the local pinned one");
         }
         // The Goal, as this machine prints it.
         let printed = self.bridge.print(gid, call_prover, &[])?;
@@ -302,7 +436,7 @@ impl Replay {
         }
         let task_hash = hash::task_hash(&printed.bytes, info.digest.as_bytes(), b"");
         if replay.driver != info.digest.as_bytes() || replay.task_hash != task_hash {
-            return no("the recorded Task_Hash is not that of the Goal as printed here");
+            return Ok(Outcome::HashMismatch("the recorded Task_Hash is not that of the Goal as printed here".to_string()));
         }
         // The run.
         let velocity = match self.report.calibrations.get(call_prover) {
@@ -313,11 +447,21 @@ impl Replay {
                 v
             }
         };
-        let limit = calibration::scale(replay.reference_micros, velocity).saturating_mul(LIMIT_FACTOR).max(1);
+        let scaled = calibration::scale(replay.reference_micros, velocity);
+        let limit = scaled.saturating_mul(LIMIT_FACTOR).max(1);
         let command = match replay.seed {
             Some(seed) => solver::with_seed(&info.command, seed),
             None => info.command.clone(),
         };
+        self.rerun = Some(Rerun {
+            prover: call_prover.clone(),
+            command: command.clone(),
+            seed: replay.seed,
+            velocity,
+            reference_micros: replay.reference_micros,
+            scaled_micros: scaled,
+            limit_micros: limit,
+        });
         self.runs += 1;
         let mut run = solver::start(
             &exe,
@@ -335,7 +479,7 @@ impl Replay {
             std::thread::sleep(Duration::from_millis(2));
         };
         if done.timed_out {
-            return no("the solver reached the replay time limit");
+            return Ok(Outcome::TimedOut { prover: name });
         }
         let Some(status) = done.status else { return no("the solver was ended by a signal") };
         match self.bridge.read_answer(call_prover, status, &done.output)? {
@@ -344,7 +488,7 @@ impl Replay {
                 micros: (done.elapsed.as_micros() * 1_000_000 / u128::from(velocity)) as u64,
             }),
             DriverAnswer::Invalid => Ok(Outcome::Contradicted { prover: name }),
-            other => no(&format!("the solver answers {}", other.name())),
+            other => Ok(Outcome::Unknown { prover: name, answer: other.name().to_string() }),
         }
     }
 
@@ -352,11 +496,20 @@ impl Replay {
     /// certificate is checked again, by the local pinned checker, against
     /// this machine's own print of the Goal.
     fn check_certificate(&mut self, gid: &str, entry: &DpEntry) -> Result<Outcome, ReplayError> {
-        let no = |reason: &str| Ok(Outcome::NotConfirmed(reason.to_string()));
+        let no = |reason: &str| Ok(Outcome::Failed(reason.to_string()));
         let Some(content) = entry.certificate else { return no("the certified entry names no certificate") };
-        let certificate = match dp_cert::Certificate::load(&self.config.dir.join(".dp-certs"), content) {
+        // A missing entry is a failure of its own (R5.4 criterion 9).
+        let store = self.config.dir.join(".dp-certs");
+        if !store.join(content.to_hex()).is_dir() {
+            return no("the certificate entry is missing from the Certificate_Store");
+        }
+        let certificate = match dp_cert::Certificate::load(&store, content) {
             Ok(certificate) => certificate,
-            Err(e) => return no(&e.to_string()),
+            // An entry that is there and is not what its content hash
+            // says (R5.4 criterion 8); a missing one is a failure
+            // (criterion 9).
+            Err(e @ dp_cert::StoreError::Damaged(_)) => return Ok(Outcome::HashMismatch(e.to_string())),
+            Err(e) => return no(&format!("the certificate entry cannot be read: {e}")),
         };
         let Some(checker) = self.config.checker.clone() else {
             return no("no checker is configured (DP_ETHOS, DP_CPC_SIGNATURE)");
@@ -366,10 +519,14 @@ impl Replay {
         let (binary, signature) = (checker.binary_hash()?, checker.signature_hash()?);
         let pinned = |kind: Kind, hash: Hash| self.config.lock.pins(kind, &self.platform).any(|(_, pin)| pin == hash);
         if !pinned(Kind::Checker, binary) || !pinned(Kind::CheckerSignature, signature) {
-            return no("the local checker or its signature files are not those of the Lock_File");
+            return Ok(Outcome::BinaryMismatch(
+                "the local checker or its signature files are not those of the Lock_File".to_string(),
+            ));
         }
         if certificate.checker_hash != binary || certificate.signature_hash != signature {
-            return no("the certificate was checked with another checker or other signature files");
+            return Ok(Outcome::BinaryMismatch(
+                "the certificate was checked with another checker or other signature files".to_string(),
+            ));
         }
         // The Goal, as this machine prints it for the certificate's driver.
         if !self.provers()?.contains_key(&certificate.prover) {
@@ -385,7 +542,7 @@ impl Replay {
         };
         let task_hash = hash::task_hash(&printed.bytes, digest.as_bytes(), &dp_cert::pipeline_hash());
         if printed.tasks != 1 || task_hash != certificate.task_hash || printed.bytes != certificate.goal {
-            return no("the certificate is not for the Goal as printed here");
+            return Ok(Outcome::HashMismatch("the certificate is not for the Goal as printed here".to_string()));
         }
         if dp_cert::has_trusted_step(&certificate.proof) {
             return no("the certificate has a step that is taken on trust");
@@ -423,17 +580,22 @@ impl Replay {
                 Ok(())
             }
             FromWhy3find::Prove { rid, gid, micros, .. } => {
+                self.rerun = None;
                 let outcome = self.check(&gid)?;
+                let rerun = self.rerun.take();
                 let result = match &outcome {
                     Outcome::Confirmed { micros, .. } => ProverResult::Valid { micros: *micros },
-                    Outcome::NotConfirmed(reason) if reason.contains("time limit") => ProverResult::Timeout { micros },
+                    Outcome::TimedOut { .. } => ProverResult::Timeout { micros },
                     _ => ProverResult::Unknown { micros: 0 },
                 };
                 if let Some(goal) = self.goals.get(&gid) {
                     if let Some(leaf) = self.files.get_mut(&goal.file).and_then(|f| f.leaves.get_mut(&goal.key)) {
                         // A second call for an entry cannot improve on a
                         // confirmation, and the first failure stays.
-                        leaf.outcome.get_or_insert(outcome);
+                        if leaf.outcome.is_none() {
+                            leaf.outcome = Some(outcome);
+                            leaf.rerun = rerun;
+                        }
                     }
                 }
                 Ok(self.bridge.send(&ToWhy3find::Answer { rid, result })?)
@@ -463,22 +625,32 @@ impl Replay {
                     // No prover call was made for the entry.
                     (None, Some(Ok(entry))) => match label_of(&entry) {
                         Label::NonProof(_) if leaf.legacy_prover.is_none() => {
-                            Outcome::NotProved { label: entry.label }
+                            Outcome::NotReplayed { label: entry.label }
                         }
-                        Label::NonProof(_) => Outcome::NotConfirmed(format!(
+                        Label::NonProof(_) => Outcome::Failed(format!(
                             "the entry is proved for a legacy reader, and its label is {}",
                             entry.label
                         )),
-                        _ => Outcome::NotConfirmed("why3find did not replay the entry".to_string()),
+                        _ => Outcome::Failed("why3find did not replay the entry".to_string()),
                     },
-                    (None, Some(Err(e))) => Outcome::NotConfirmed(e.to_string()),
+                    // Without a legacy proof nothing claims that the Goal
+                    // is proved: it is reported as not proved.
+                    (None, Some(Err(e))) if leaf.legacy_prover.is_some() => Outcome::Failed(undecodable(&e)),
+                    (None, Some(Err(e))) => Outcome::NotReplayed { label: undecodable(&e) },
                     (None, None) if leaf.legacy_prover.is_some() => {
-                        Outcome::NotConfirmed("the entry has no dp member".to_string())
+                        Outcome::Failed(format!("{UNKNOWN_LABEL}: the entry has no dp member"))
                     }
-                    (None, None) => Outcome::NotProved { label: "unresolved".to_string() },
+                    (None, None) => Outcome::NotReplayed { label: UNKNOWN_LABEL.to_string() },
                 };
                 let path: Vec<_> = steps.iter().map(|(t, i)| format!("{t}.{i}")).collect();
-                self.report.entries.push(Entry { file: file.clone(), theory, goal, path: path.join("/"), outcome });
+                self.report.entries.push(Entry {
+                    file: file.clone(),
+                    theory,
+                    goal,
+                    path: path.join("/"),
+                    outcome,
+                    rerun: leaf.rerun,
+                });
             }
         }
         self.report
@@ -518,6 +690,7 @@ pub fn replay(config: Config) -> Result<Report, ReplayError> {
         files: BTreeMap::new(),
         report: Report::default(),
         runs: 0,
+        rerun: None,
     };
     let result = replay.run();
     let _ = fs::remove_dir_all(&tmp);

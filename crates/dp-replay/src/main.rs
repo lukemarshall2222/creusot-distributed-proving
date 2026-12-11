@@ -3,6 +3,12 @@
 //!
 //! Exit status: 0 when every proof-labelled Verdict is confirmed, 1 when
 //! one is not, 3 when one is contradicted, 2 for a usage or setup error.
+//!
+//! The report is one line per Goal entry on the standard output, starting
+//! with the replay outcome (`confirmed`, `timed-out`, `unknown`,
+//! `contradicted`, `binary-mismatch`, `hash-mismatch`, `failed`) or with
+//! `not-replayed` for an entry without a proof. With `DP_REPLAY_REPORT`
+//! set to a path, the same report is written there as JSON.
 
 use std::{path::PathBuf, process::ExitCode};
 
@@ -60,18 +66,25 @@ fn main() -> ExitCode {
     for e in &report.entries {
         let goal = format!("{} {}.{} [{}]", e.file, e.theory, e.goal, e.path);
         match &e.outcome {
-            Outcome::Confirmed { prover, micros } => println!("confirmed {goal} {prover} {micros}us"),
-            Outcome::NotConfirmed(reason) => println!("not-confirmed {goal}: {reason}"),
-            Outcome::Contradicted { prover } => println!("contradicted {goal}: {prover} answers Invalid"),
-            Outcome::NotProved { label } => println!("not-proved {goal} {label}"),
+            Outcome::Confirmed { .. } | Outcome::NotReplayed { .. } => {
+                println!("{} {goal} {}", e.outcome.name(), e.outcome.detail())
+            }
+            outcome => println!("{} {goal}: {}", outcome.name(), outcome.detail()),
         }
     }
     println!(
         "dp-replay: {} confirmed, {} not confirmed, {} contradicted, {} without a proof",
         report.count(|o| matches!(o, Outcome::Confirmed { .. })),
-        report.count(|o| matches!(o, Outcome::NotConfirmed(_))),
+        report.count(Outcome::not_confirmed),
         report.count(|o| matches!(o, Outcome::Contradicted { .. })),
-        report.count(|o| matches!(o, Outcome::NotProved { .. })),
+        report.count(|o| matches!(o, Outcome::NotReplayed { .. })),
     );
+    // The same report for programs (`DP_REPLAY_REPORT`).
+    if let Some(path) = std::env::var_os("DP_REPLAY_REPORT") {
+        let text = serde_json::to_string_pretty(&report.json(lock_hash)).expect("the report is plain data") + "\n";
+        if let Err(e) = std::fs::write(&path, text) {
+            return fail(format!("{}: {e}", PathBuf::from(path).display()));
+        }
+    }
     ExitCode::from(report.exit_status() as u8)
 }
