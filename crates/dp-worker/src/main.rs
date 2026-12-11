@@ -65,7 +65,7 @@ fn calibrate(why3find: &str, provers: &[String]) -> Result<BTreeMap<String, u64>
             std::path::Path::new(why3find),
             &["c.mlw".into()],
             &dir,
-            1 << 24,
+            dp_formats::limits::DISPATCH,
             Box::new(responder),
         )
         .map_err(|e| e.to_string())?;

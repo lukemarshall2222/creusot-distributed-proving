@@ -329,7 +329,7 @@ pub fn load_with(
             let path = dir.join(&registry.value);
             let bytes = files.read_file(&path).map_err(|e| format!("{}: {e}", registry.shown))?;
             let registry =
-                Registry::verify(&bytes, &verification, 1 << 20).map_err(|e| format!("{}: {e}", registry.shown))?;
+                Registry::verify(&bytes, &verification, dp_formats::limits::WORKER_REGISTRY).map_err(|e| format!("{}: {e}", registry.shown))?;
             Some(Cluster { address, registry, operator: verification })
         }
         _ => None,

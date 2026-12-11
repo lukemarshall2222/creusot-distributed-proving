@@ -213,6 +213,10 @@ impl Why3find for Scripted {
         self.out.push_back(FromWhy3find::AnswerRead { qid: qid.clone(), answer: driver(status, output) });
         Ok(qid)
     }
+
+    fn read_answer(&mut self, _prover: &str, status: u32, output: &[u8]) -> Result<DriverAnswer, BridgeError> {
+        Ok(driver(status, output))
+    }
 }
 
 /// A Lock_File that pins the simulated solver binaries.

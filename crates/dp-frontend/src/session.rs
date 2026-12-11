@@ -61,9 +61,8 @@ use dp_shell::{
     why3find::{Bridge, BridgeError, Poll, Printed, Why3find},
 };
 
-/// Size limit of one `dispatch` message and of one cache entry. Working
-/// values, not proposals for `<TBD-22>`.
-const MESSAGE_LIMIT: usize = 1 << 30;
+/// Size limit of one `dispatch` message (`<TBD-22>` of the format).
+const MESSAGE_LIMIT: usize = dp_formats::limits::DISPATCH;
 
 /// The Cluster of a Session: the Coordinator's address and the Worker
 /// registry, already verified against the operator signing key.
@@ -779,6 +778,31 @@ impl<E: Env, W: Why3find> Session<E, W> {
         let (task_hash, result_prover, remote) = match &entry.origin {
             Origin::Local => (local_task_hash, prover.clone(), None),
             Origin::Worker(signed) => {
+                // The Worker signed its run, not the answer field of the
+                // entry: the answer is what the pinned driver reads from
+                // the signed status and output, as for a Result that
+                // arrives. An entry that states another answer is a miss
+                // (R7.5 criterion 4: the store is not trusted).
+                let read = if signed.fields.timed_out {
+                    ProverAnswer::Timeout
+                } else {
+                    let status = signed.fields.status.unwrap_or(1);
+                    match self.bridge.read_answer(&signed.fields.prover, status, &signed.fields.output) {
+                        Ok(answer) => core_answer(answer),
+                        Err(BridgeError::Refused(_)) => ProverAnswer::HighFailure,
+                        Err(e) => return Err(e.into()),
+                    }
+                };
+                // Why3 never reads a proof from a run that a signal ended.
+                let read = if signed.fields.status.is_none() && read == ProverAnswer::Valid {
+                    ProverAnswer::HighFailure
+                } else {
+                    read
+                };
+                if read != core_answer(entry.answer) {
+                    miss("its answer is not the one that the driver reads from the Result that the Worker signed");
+                    return Ok(None);
+                }
                 let facts =
                     accept::stored_result_facts(signed, self.registry.as_ref(), &self.revoked, &prover, seed, &entry);
                 (signed.fields.task_hash, signed.fields.prover.clone(), Some(facts))
@@ -1184,9 +1208,13 @@ impl<E: Env, W: Why3find> Session<E, W> {
             None => {
                 let said = String::from_utf8_lossy(output.as_deref().unwrap_or_default());
                 let said: String = said.trim().chars().take(200).collect();
+                // The print is named by its Task_Hash, under which a
+                // certificate for it would be stored.
                 eprintln!(
-                    "dp-frontend: goal {}: {} produced no certificate within the limits: {said:?}",
-                    cert.gid, cert.prover
+                    "dp-frontend: goal {}: {} produced no certificate within the limits for the print {}: {said:?}",
+                    cert.gid,
+                    cert.prover,
+                    cert.task_hash.to_hex()
                 );
                 self.cert_finish(cert);
                 Ok(())

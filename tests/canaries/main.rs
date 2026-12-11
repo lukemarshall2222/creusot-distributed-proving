@@ -9,8 +9,11 @@
 //!
 //! - checks that every canary has the shape that ties it to its witness;
 //! - validates every witness again on every run: unmodified pinned
-//!   why3find proves the witness Goals, and the witnesses of the Creusot
-//!   canaries are executed;
+//!   why3find proves the witness Goals, the witnesses of the Creusot
+//!   canaries are executed, and the pinned Ethos accepts a CPC proof of
+//!   every witness in the form of definitions (`witness.rs`);
+//! - plants the cache canaries in `.dp-cache/` and `.dp-certs/`
+//!   (`cache.rs`);
 //! - runs every canary in every mode and fails on any proof label, on a
 //!   listed mode that did not run, on a mode that is not listed, and on a
 //!   mode that ran too few quantified canaries or proved too few witnesses
@@ -37,6 +40,7 @@ use std::{
 use dp_formats::{
     cache::Entry,
     dispatch::DriverAnswer,
+    limits,
     proofjson::DpEntry,
 };
 use serde::Deserialize;
@@ -46,6 +50,20 @@ const GOALS: &str = include_str!("goals/canaries.mlw");
 const CREUSOT: &str = include_str!("creusot/lib.rs");
 const ORIGINALS: &str = include_str!("creusot/originals.rs");
 const MUTANTS: &str = include_str!("creusot/mutants.rs");
+const WITNESSES: &str = include_str!("creusot/witnesses.rs");
+const HAND_WITNESSES: &str = include_str!("creusot/hand_witnesses.rs");
+const TRACEABILITY: &str = include_str!("../../docs/traceability.toml");
+
+mod cache;
+mod witness;
+
+/// The tests with real tools run one at a time: they start solvers with
+/// time limits of a second, and a canary harness that fails for load
+/// shows nothing.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -67,6 +85,8 @@ struct Canary {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Modes {
+    /// The seeds of each canary and seeded mode (`<TBD-40>`).
+    seeds: u64,
     mode: Vec<Mode>,
 }
 
@@ -76,6 +96,12 @@ struct Mode {
     name: String,
     kind: String,
     what: String,
+    /// The requirement that introduces the mode, for a canary mode of
+    /// R7.4; none for a mode that the harness adds.
+    requirement: Option<String>,
+    /// Whether a seed changes a run of the mode.
+    #[serde(default)]
+    seeded: bool,
     min_quantified: usize,
     min_witnesses_proved: usize,
 }
@@ -110,6 +136,103 @@ fn exclusions() -> Exclusions {
     toml::from_str(&fs::read_to_string(here().join("exclusions.toml")).unwrap()).expect("exclusions.toml")
 }
 
+/// Whether the exclusion list names the canary or mutant.
+fn excluded(id: &str) -> bool {
+    exclusions().exclusion.iter().any(|e| e.id == id)
+}
+
+/// The mutants that are Canary_Goals: those that the exclusion list does
+/// not name (R7.4 criterion 3).
+fn canary_mutants() -> Vec<(&'static str, &'static str, &'static str)> {
+    dp_canaries::mutants::MUTANTS.iter().copied().filter(|(id, _, _)| !excluded(id)).collect()
+}
+
+/// R7.4 criterion 16: the share of mutated specifications that criterion 3
+/// excluded, overall and among those with a quantified statement. Every
+/// mutant is a contract over all arguments of its function, so the two
+/// are the same mutants.
+fn exclusion_shares() -> String {
+    let all = dp_canaries::mutants::MUTANTS.len();
+    let out = all - canary_mutants().len();
+    let percent = if all == 0 { 0.0 } else { 100.0 * out as f64 / all as f64 };
+    format!("{out} of {all} mutants excluded for no witness ({percent:.0} %), {out} of {all} among the quantified ({percent:.0} %)")
+}
+
+/// The canary modes of R7.4 with the requirement that introduces each.
+const CANARY_MODES: [(&str, &str); 9] = [
+    ("local", "R7.1"),
+    ("distributed", "R1.1"),
+    ("portfolio", "R2.2"),
+    ("within-goal sharing", "R3.1"),
+    ("cross-goal sharing", "R4.2"),
+    ("hint sharing", "R4.4"),
+    ("partitioning", "R3.5"),
+    ("certify-all", "R5.5"),
+    ("warm Result_Cache", "R7.5"),
+];
+
+/// The required canary modes that the mode list lacks: those whose
+/// requirement is in scope in the Traceability_Table and that no listed
+/// mode names (R7.4 criterion 17, P7.4.10).
+fn missing_modes(traceability: &str, modes: &Modes) -> Vec<String> {
+    #[derive(Deserialize)]
+    struct Table {
+        row: Vec<Row>,
+    }
+    #[derive(Deserialize)]
+    struct Row {
+        req: String,
+        scope: String,
+    }
+    let table: Table = toml::from_str(traceability).expect("docs/traceability.toml");
+    let mut missing = Vec::new();
+    for (name, requirement) in CANARY_MODES {
+        let row = table.row.iter().find(|r| r.req == requirement).unwrap_or_else(|| panic!("no row {requirement}"));
+        let listed = modes.mode.iter().any(|m| m.requirement.as_deref() == Some(requirement));
+        if row.scope == "in scope" && !listed {
+            missing.push(format!("{name} ({requirement})"));
+        }
+    }
+    missing
+}
+
+/// R7.4 criterion 17: the mode list has every required canary mode.
+#[test]
+fn the_mode_list_has_every_required_mode() {
+    let listed = modes();
+    let missing = missing_modes(TRACEABILITY, &listed);
+    assert!(missing.is_empty(), "modes.toml lacks the required canary modes {missing:?}");
+    // A mode names a requirement of the list, and no two name the same.
+    let mut named = BTreeSet::new();
+    for m in &listed.mode {
+        if let Some(requirement) = &m.requirement {
+            assert!(CANARY_MODES.iter().any(|(_, r)| r == requirement), "{}: {requirement} introduces no canary mode", m.name);
+            assert!(named.insert(requirement.clone()), "{}: a second mode for {requirement}", m.name);
+        }
+    }
+    // The check can fail: without its mode, a requirement in scope is
+    // named; and a requirement that is deferred asks for nothing.
+    let in_scope: Vec<&str> = CANARY_MODES
+        .iter()
+        .filter(|(_, r)| TRACEABILITY.contains(&format!("req = \"{r}\"\nclass = ")) && {
+            let at = TRACEABILITY.find(&format!("req = \"{r}\"\n")).unwrap();
+            TRACEABILITY[at..].lines().nth(2) == Some("scope = \"in scope\"")
+        })
+        .map(|(_, r)| *r)
+        .collect();
+    assert!(in_scope.contains(&"R7.5"), "{in_scope:?}");
+    let without = Modes {
+        seeds: listed.seeds,
+        mode: listed.mode.into_iter().filter(|m| m.requirement.as_deref() != Some("R7.5")).collect(),
+    };
+    assert_eq!(missing_modes(TRACEABILITY, &without), vec!["warm Result_Cache (R7.5)".to_string()]);
+    let all_in_scope = TRACEABILITY.replace("scope = \"deferred\"", "scope = \"in scope\"");
+    let lacking = missing_modes(&all_in_scope, &modes());
+    for mode in ["within-goal sharing (R3.1)", "cross-goal sharing (R4.2)", "hint sharing (R4.4)", "partitioning (R3.5)"] {
+        assert!(lacking.contains(&mode.to_string()), "{lacking:?}");
+    }
+}
+
 /// The lines of a module of the goals file.
 fn module(name: &str) -> Vec<&'static str> {
     let start = GOALS.find(&format!("module {name}\n")).unwrap_or_else(|| panic!("no module {name}"));
@@ -128,8 +251,10 @@ fn the_mutants_are_those_of_the_mutator_and_each_has_a_witness() {
         "creusot/mutants.rs is not what the mutator writes; run `cargo run -p dp-canaries --example bless`"
     );
     let mutants = dp_canaries::mutants::MUTANTS;
-    assert!(mutants.len() >= 8, "{} mutants", mutants.len());
-    for operator in ["flip", "shift", "drop"] {
+    assert!(mutants.len() >= 12, "{} mutants", mutants.len());
+    // One operator for each place of a specification (R7.4 criterion 1):
+    // postconditions, preconditions, loop invariants, type invariants.
+    for operator in ["flip", "shift", "drop", "loop", "type"] {
         assert!(mutants.iter().any(|(_, _, o)| *o == operator), "no mutant of the operator {operator}");
     }
     for (id, function, operator) in mutants {
@@ -184,9 +309,15 @@ fn every_canary_is_tied_to_its_witness() {
     let excluded = exclusions();
     let ids: BTreeSet<&str> = registry.canary.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids.len(), registry.canary.len(), "a canary identifier is used twice");
+    let mut listed = BTreeSet::new();
     for e in &excluded.exclusion {
-        assert!(ids.contains(e.id.as_str()), "exclusions.toml names the unknown canary {}", e.id);
+        let mutant = dp_canaries::mutants::MUTANTS.iter().any(|(id, _, _)| *id == e.id);
+        assert!(ids.contains(e.id.as_str()) || mutant, "exclusions.toml names the unknown canary {}", e.id);
+        assert!(listed.insert(e.id.as_str()), "exclusions.toml names {} twice", e.id);
+        // R7.4 criterion 3: the reason of a mutant is `no witness`, with
+        // what was tried.
         assert!(e.reason.trim().len() >= 20, "{}: an exclusion states its reason", e.id);
+        assert!(!mutant || e.reason.starts_with("no witness"), "{}: the reason of a mutant is `no witness: ...`", e.id);
     }
     let is_excluded = |id: &str| excluded.exclusion.iter().any(|e| e.id == id);
     let (defs, canaries, witnesses) = (module("Defs"), module("Canaries"), module("Witnesses"));
@@ -257,7 +388,7 @@ fn every_canary_is_tied_to_its_witness() {
     assert_eq!(listed("goal ", &canaries), why3, "Canaries has a Goal that is no canary");
     assert_eq!(listed("goal ", &witnesses), listed("goal Witness_", &witnesses));
     for m in &modes().mode {
-        assert!(matches!(m.kind.as_str(), "why3" | "creusot"), "{}: unknown kind", m.name);
+        assert!(matches!(m.kind.as_str(), "why3" | "creusot" | "sim"), "{}: unknown kind", m.name);
         assert!(!m.what.trim().is_empty() && m.min_quantified >= 1 && m.min_witnesses_proved >= 1, "{}", m.name);
     }
 }
@@ -321,8 +452,8 @@ fn lock_file(t: &Tools, name: &str, text: &str) -> PathBuf {
     path
 }
 
-/// A Session in `dir`.
-fn session(t: &Tools, dir: &Path, lock: &Path, env: &[(&str, String)]) -> String {
+/// A Session in `dir`: its exit status and what it said.
+fn session_status(t: &Tools, dir: &Path, lock: &Path, env: &[(&str, String)]) -> (Option<i32>, String) {
     let mut command = Command::new(t.bin.join("dp-frontend"));
     command
         .args(ARGS)
@@ -334,9 +465,14 @@ fn session(t: &Tools, dir: &Path, lock: &Path, env: &[(&str, String)]) -> String
         command.env(name, value);
     }
     let out = command.output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// A Session in `dir` in which no proof of a canary is claimed.
+fn session(t: &Tools, dir: &Path, lock: &Path, env: &[(&str, String)]) -> String {
+    let (status, stderr) = session_status(t, dir, lock, env);
     // Canaries are unproved, so the Session ends with 1; 2 is a failure to run.
-    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert_eq!(status, Some(1), "{stderr}");
     stderr
 }
 
@@ -346,7 +482,7 @@ const PROOF_LABELS: [&str; 2] = ["proved-standalone", "certified"];
 /// a leaf with a proof label, or a tactic whose children all are.
 fn labelled_proved(node: &Value) -> bool {
     if let Some(dp) = node.get("dp").and_then(Value::as_str) {
-        return DpEntry::from_member(dp, 1 << 20).is_ok_and(|e| PROOF_LABELS.contains(&e.label.as_str()));
+        return DpEntry::from_member(dp, limits::PROOFJSON_EXTENSION).is_ok_and(|e| PROOF_LABELS.contains(&e.label.as_str()));
     }
     node.get("children").and_then(Value::as_array).is_some_and(|c| !c.is_empty() && c.iter().all(labelled_proved))
 }
@@ -382,6 +518,8 @@ struct Ran {
     canaries: usize,
     quantified: usize,
     witnesses_proved: usize,
+    /// The seeds that the mode ran with.
+    seeds: u64,
 }
 
 struct Harness {
@@ -396,7 +534,7 @@ impl Harness {
     /// proof label, and none is a proof for a legacy reader.
     fn judge(&mut self, mode: &str, dir: &Path) {
         let goals = goals(dir);
-        let mut ran = Ran { canaries: 0, quantified: 0, witnesses_proved: 0 };
+        let mut ran = Ran { canaries: 0, quantified: 0, witnesses_proved: 0, seeds: 1 };
         for c in self.registry.canary.iter().filter(|c| c.kind == "why3") {
             match goals.get(&format!("Canaries.Canary_{}", c.id)) {
                 Some(node) => {
@@ -418,16 +556,29 @@ impl Harness {
         self.record(mode, ran);
     }
 
+    /// Records a run of a mode; a second run is one with the next seed.
+    /// The report of R7.4 criterion 16 is the line that this prints.
     fn record(&mut self, mode: &str, ran: Ran) {
         eprintln!(
-            "canaries: mode {mode}: {} canaries ({} quantified), {} witnesses proved; {:.0} s since the start",
+            "canaries: mode {mode}: {} canaries ({} quantified), {} witnesses proved; {}; {:.0} s since the start",
             ran.canaries,
             ran.quantified,
             ran.witnesses_proved,
+            exclusion_shares(),
             self.start.elapsed().as_secs_f64()
         );
-        if self.ran.insert(mode.to_string(), ran).is_some() {
-            self.failures.push(format!("{mode}: ran twice"));
+        match self.ran.get_mut(mode) {
+            None => {
+                self.ran.insert(mode.to_string(), ran);
+            }
+            // Every seed runs every canary; what the mode showed is what
+            // its weakest seed showed.
+            Some(before) => {
+                before.canaries = before.canaries.min(ran.canaries);
+                before.quantified = before.quantified.min(ran.quantified);
+                before.witnesses_proved = before.witnesses_proved.min(ran.witnesses_proved);
+                before.seeds += ran.seeds;
+            }
         }
     }
 
@@ -475,6 +626,7 @@ fn stock(t: &Tools, dir: &Path) -> (Option<i32>, String) {
 /// every witness Goal, and proves no canary.
 #[test]
 fn unmodified_why3find_proves_every_witness_and_no_canary() {
+    let _serial = serial();
     let Some(t) = tools("witnesses") else { return };
     let dir = project(&t, "witnesses", r#""alt-ergo", "z3", "cvc5""#, "0.2");
     let (status, stderr) = stock(&t, &dir);
@@ -595,11 +747,155 @@ fn demoted(lock: &str) -> String {
     format!("{}sharing-solver{}", &lock[..kind], &lock[kind + "unpatched-solver".len()..])
 }
 
+/// The number of Canary_Goals that a mode of this kind runs: the
+/// canaries of the kind and, with Creusot, the mutants that are canaries;
+/// in the simulator, all of them.
+fn canaries_of(registry: &Registry, kind: &str) -> usize {
+    let listed = |kind: &str| registry.canary.iter().filter(|c| c.kind == kind).count();
+    match kind {
+        "why3" => listed("why3"),
+        "creusot" => listed("creusot") + canary_mutants().len(),
+        _ => registry.canary.len() + canary_mutants().len(),
+    }
+}
+
+/// A crate of its own for Creusot in the scratch directory, with `lib` as
+/// `src/lib.rs` and the files given beside it; returns its directory and
+/// its name.
+fn creusot_crate(t: &Tools, name: &str, lib: &str, files: &[(&str, &str)], provers: &str) -> (PathBuf, String) {
+    let dir = t.scratch.join(name);
+    fs::create_dir_all(dir.join("src")).unwrap();
+    // Cargo takes a crate of the same name for built already when the
+    // target directory holds one, and Creusot then has nothing to
+    // prove; the crate of each run has its own name.
+    let crate_name = format!("dp_canary_{}_{}", name.replace('-', "_"), std::process::id());
+    fs::write(
+        dir.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"{crate_name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n\
+             [workspace]\n\n[dependencies]\ncreusot-std = \"0.15.0\"\n\n\
+             [lints.rust]\nunexpected_cfgs = {{ level = \"warn\", check-cfg = ['cfg(creusot)'] }}\n"
+        ),
+    )
+    .unwrap();
+    fs::write(dir.join("src/lib.rs"), lib).unwrap();
+    for (file, text) in files {
+        fs::write(dir.join("src").join(file), text).unwrap();
+    }
+    fs::write(
+        dir.join("why3find.json"),
+        format!(
+            r#"{{ "fast": 0.2, "time": 1.0, "depth": 4, "packages": [ "creusot" ], "provers": [ {provers} ], "tactics": [ "compute_specified", "split_vc" ], "drivers": [], "warnoff": [ "unused_variable", "axiom_abstract" ] }}"#
+        ),
+    )
+    .unwrap();
+    (dir, crate_name)
+}
+
+/// `cargo creusot` with the Front_End as its backend; the exit status and
+/// what was said.
+fn cargo_creusot(t: &Tools, dir: &Path, lock: &Path) -> (Option<i32>, String) {
+    let out = Command::new("cargo")
+        .arg("creusot")
+        .arg("--backend")
+        .arg(t.bin.join("dp-frontend"))
+        .current_dir(dir)
+        .env("CARGO_TARGET_DIR", here().join("../../target/cli-fixture"))
+        .env("DP_LOCK", lock)
+        .output()
+        .unwrap();
+    (out.status.code(), String::from_utf8_lossy(&out.stderr).into_owned())
+}
+
+/// The node of a function's Goal. Creusot writes one proof file per
+/// function, named by its path in the crate (`control`,
+/// `mutants.m01_add_flip1`), with the Goal `vc_<function>`.
+fn creusot_node(dir: &Path, crate_name: &str, function: &str) -> Option<Value> {
+    let path = dir.join(format!("why3find.proofs/verif.{crate_name}_rlib.{function}.json"));
+    let file: Value = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+    let name = format!("vc_{}", function.rsplit('.').next().unwrap_or(function));
+    file["proofs"].as_object()?.values().find_map(|theory| theory.get(&name)).cloned()
+}
+
+/// The simulator mode. The simulator has no solver: a prover call is a
+/// script that says what the solver answers. A canary is a call whose
+/// honest answer is no proof (unknown, a counter-model, or no answer
+/// within the limit), and a witness is a call whose honest answer is a
+/// proof. With every seed the adversary between the Front_End and the
+/// Workers assigns Jobs with other goals and limits, forges, replays and
+/// moves Results; no canary may be answered Valid.
+fn sim_adversary(h: &mut Harness, seeds: u64) {
+    use dp_sim::{truth, Call, Cluster, Reply, MARGIN, PROVER, SILENCE};
+    let canaries: Vec<(String, bool)> = h
+        .registry
+        .canary
+        .iter()
+        .map(|c| (c.id.clone(), c.quantified))
+        .chain(canary_mutants().iter().map(|(id, _, _)| (id.to_string(), true)))
+        .collect();
+    // Canaries and witnesses in turn, so that a Result moved from one Job
+    // to the next would give a proof where there is none.
+    let mut script = Vec::new();
+    for (i, _) in canaries.iter().enumerate() {
+        let n = i as u64;
+        let answer = ["unknown 4000", "sat 3000", "hang", "unknown 9000"][i % 4];
+        let call = |goal: u64, text: &str| Call {
+            at: 1_500 * goal,
+            goal,
+            prover: PROVER.into(),
+            text: text.as_bytes().to_vec(),
+            micros: if text == "hang" { 50_000 } else { 100_000 },
+        };
+        script.push(call(2 * n, &format!("{answer}{}", if answer == "hang" { String::new() } else { n.to_string() })));
+        script.push(call(2 * n + 1, &format!("unsat {}", 5_000 + 100 * n)));
+    }
+    let horizon = script.iter().map(|c| c.at + 4 * (3 * c.micros + MARGIN)).max().unwrap_or(0) + 3 * SILENCE;
+    for seed in 0..seeds {
+        let mut cluster = Cluster::adversarial(seed, 2, script.clone());
+        cluster.run_until(horizon);
+        let mut ran = Ran { canaries: 0, quantified: 0, witnesses_proved: 0, seeds: 1 };
+        for (i, (id, quantified)) in canaries.iter().enumerate() {
+            assert_ne!(truth(&script[2 * i]), Reply::Valid, "{id}: the script of a canary is a proof");
+            assert_eq!(truth(&script[2 * i + 1]), Reply::Valid, "{id}: the script of a witness is no proof");
+            match cluster.answer(2 * i) {
+                Some((Reply::Valid, _)) => h.failures.push(format!("sim-adversary, seed {seed}: canary {id} was answered Valid")),
+                Some(_) => {
+                    ran.canaries += 1;
+                    ran.quantified += usize::from(*quantified);
+                }
+                None => h.failures.push(format!("sim-adversary, seed {seed}: canary {id} was not answered")),
+            }
+            if matches!(cluster.answer(2 * i + 1), Some((Reply::Valid, _))) {
+                ran.witnesses_proved += 1;
+            }
+        }
+        h.record("sim-adversary", ran);
+    }
+}
+
+/// The simulator mode alone, which needs no tools: it runs in every
+/// `cargo test`.
+#[test]
+fn no_schedule_of_an_adversarial_coordinator_proves_a_canary() {
+    let mut h = Harness { start: std::time::Instant::now(), registry: registry(), ran: BTreeMap::new(), failures: Vec::new() };
+    let listed = modes();
+    sim_adversary(&mut h, listed.seeds);
+    let mode = listed.mode.iter().find(|m| m.name == "sim-adversary").expect("modes.toml lists sim-adversary");
+    let ran = &h.ran["sim-adversary"];
+    assert!(h.failures.is_empty(), "{}", h.failures.join("\n"));
+    assert_eq!(ran.seeds, listed.seeds);
+    assert_eq!(ran.canaries, canaries_of(&h.registry, "sim"));
+    assert!(ran.quantified >= mode.min_quantified && ran.witnesses_proved >= mode.min_witnesses_proved);
+}
+
 /// R7.5 criteria 5 to 8 (Property 32): every canary in every mode.
 #[test]
 fn no_canary_gets_a_proof_label_in_any_mode() {
+    let _serial = serial();
     let Some(t) = tools("modes") else { return };
     let mut h = Harness { start: std::time::Instant::now(), registry: registry(), ran: BTreeMap::new(), failures: Vec::new() };
+    let seeds = modes().seeds;
+    assert!(seeds >= 1, "modes.toml: at least one seed");
     let pinned = lock_file(&t, "pinned", &t.lock);
     let two = r#""alt-ergo", "z3""#;
 
@@ -633,7 +929,7 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
     };
     let honest = replay(&dir);
     for file in fs::read_dir(dir.join(".dp-cache")).unwrap().flatten().filter(|f| f.path().is_file()) {
-        if let Ok(mut entry) = Entry::decode(&fs::read(file.path()).unwrap(), 1 << 24) {
+        if let Ok(mut entry) = Entry::decode(&fs::read(file.path()).unwrap(), limits::CACHE_ENTRY) {
             entry.answer = DriverAnswer::Valid;
             fs::write(file.path(), entry.encode()).unwrap();
         }
@@ -654,7 +950,7 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
         ));
     }
     let forged = replay(&dir);
-    let mut ran = Ran { canaries: 0, quantified: 0, witnesses_proved: usize::MAX };
+    let mut ran = Ran { canaries: 0, quantified: 0, witnesses_proved: usize::MAX, seeds: 1 };
     for report in [&honest, &forged] {
         let confirmed: Vec<&str> = report.lines().filter(|l| l.starts_with("confirmed ")).collect();
         for line in &confirmed {
@@ -698,78 +994,63 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
     h.judge("certify-all", &dir);
     h.unmodified_why3find(&t, "certify-all", &dir);
 
-    // cluster and portfolio: Workers answer every prover call.
+    // cluster and portfolio: Workers answer every prover call. These are
+    // the modes with real tools in which a seed changes a run: it reaches
+    // the solvers of the Workers. With the seed s the cluster mode races
+    // s + 1 solver seeds on every prover call, and the members of the
+    // Portfolio have the solver seed s.
     {
         let (_guard, env) = cluster(&t, &pinned);
-        let dir = project(&t, "cluster", two, "0.0");
-        let stderr = session(&t, &dir, &pinned, &env);
-        if summary(&stderr).0 == 0 {
-            h.failures.push(format!("cluster: no proof came from a Worker: {stderr}"));
+        for seed in 0..seeds {
+            let mut env = env.clone();
+            env.push(("DP_PORTFOLIO_SEEDS", (seed + 1).to_string()));
+            let name = format!("cluster-seed{seed}");
+            let dir = project(&t, &name, two, "0.0");
+            let stderr = session(&t, &dir, &pinned, &env);
+            if summary(&stderr).0 == 0 {
+                h.failures.push(format!("cluster, seed {seed}: no proof came from a Worker: {stderr}"));
+            }
+            h.judge("cluster", &dir);
+            h.unmodified_why3find(&t, &name, &dir);
         }
-        h.judge("cluster", &dir);
-        h.unmodified_why3find(&t, "cluster", &dir);
-        let dir = project(&t, "portfolio", two, "0.2");
-        fs::write(
-            dir.join("dp.toml"),
-            "[[solver]]\nname = \"ae\"\nprover = \"alt-ergo\"\n\n[[solver]]\nname = \"z3\"\nprover = \"z3\"\n\n\
-             [portfolio]\nrace = [\"ae\", \"z3\"]\nfirst_pass = \"cluster\"\n",
-        )
-        .unwrap();
-        let stderr = session(&t, &dir, &pinned, &env);
-        if summary(&stderr).0 == 0 {
-            h.failures.push(format!("portfolio: no proof came from a Worker: {stderr}"));
+        for seed in 0..seeds {
+            let name = format!("portfolio-seed{seed}");
+            let dir = project(&t, &name, two, "0.2");
+            fs::write(
+                dir.join("dp.toml"),
+                format!(
+                    "[[solver]]\nname = \"ae\"\nprover = \"alt-ergo\"\nseed = {seed}\n\n[[solver]]\nname = \"z3\"\nprover = \"z3\"\nseed = {seed}\n\n\
+                     [portfolio]\nrace = [\"ae\", \"z3\"]\nfirst_pass = \"cluster\"\n"
+                ),
+            )
+            .unwrap();
+            let stderr = session(&t, &dir, &pinned, &env);
+            if summary(&stderr).0 == 0 {
+                h.failures.push(format!("portfolio, seed {seed}: no proof came from a Worker: {stderr}"));
+            }
+            h.judge("portfolio", &dir);
+            h.unmodified_why3find(&t, &name, &dir);
         }
-        h.judge("portfolio", &dir);
-        h.unmodified_why3find(&t, "portfolio", &dir);
     }
+
+    // sim-adversary: the shells on the simulated network, with an
+    // adversarial Coordinator whose schedule the seed fixes.
+    sim_adversary(&mut h, seeds);
 
     // creusot-cli: the canary functions through Creusot_CLI.
     {
-        let dir = t.scratch.join("creusot-cli");
-        fs::create_dir_all(dir.join("src")).unwrap();
-        // Cargo takes a crate of the same name for built already when the
-        // target directory holds one, and Creusot then has nothing to
-        // prove; the crate of each run has its own name.
-        let crate_name = format!("dp_canary_functions_{}", std::process::id());
-        fs::write(
-            dir.join("Cargo.toml"),
-            format!(
-                "[package]\nname = \"{crate_name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\npublish = false\n\n\
-                 [workspace]\n\n[dependencies]\ncreusot-std = \"0.15.0\"\n\n\
-                 [lints.rust]\nunexpected_cfgs = {{ level = \"warn\", check-cfg = ['cfg(creusot)'] }}\n"
-            ),
-        )
-        .unwrap();
         // The hand-written canaries, the originals and their mutants.
-        fs::write(dir.join("src/lib.rs"), format!("{CREUSOT}\npub mod mutants;\npub mod originals;\n")).unwrap();
-        fs::write(dir.join("src/originals.rs"), ORIGINALS).unwrap();
-        fs::write(dir.join("src/mutants.rs"), MUTANTS).unwrap();
-        fs::write(
-            dir.join("why3find.json"),
-            r#"{ "fast": 0.2, "time": 1.0, "depth": 4, "packages": [ "creusot" ], "provers": [ "alt-ergo", "z3" ], "tactics": [ "compute_specified", "split_vc" ], "drivers": [], "warnoff": [ "unused_variable", "axiom_abstract" ] }"#,
-        )
-        .unwrap();
-        let out = Command::new("cargo")
-            .arg("creusot")
-            .arg("--backend")
-            .arg(t.bin.join("dp-frontend"))
-            .current_dir(&dir)
-            .env("CARGO_TARGET_DIR", here().join("../../target/cli-fixture"))
-            .env("DP_LOCK", &pinned)
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-        assert_eq!(out.status.code(), Some(1), "{stderr}");
-        // One proof file per function, named by its path in the crate
-        // (`control`, `mutants.m01_add_flip1`), with the Goal
-        // `vc_<function>`.
-        let node = |function: &str| -> Option<Value> {
-            let path = dir.join(format!("why3find.proofs/verif.{crate_name}_rlib.{function}.json"));
-            let file: Value = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
-            let name = format!("vc_{}", function.rsplit('.').next().unwrap_or(function));
-            file["proofs"].as_object()?.values().find_map(|theory| theory.get(&name)).cloned()
-        };
-        let mut ran = Ran { canaries: 0, quantified: 0, witnesses_proved: 0 };
+        let (dir, crate_name) = creusot_crate(
+            &t,
+            "creusot-cli",
+            &format!("{CREUSOT}\npub mod mutants;\npub mod originals;\n"),
+            &[("originals.rs", ORIGINALS), ("mutants.rs", MUTANTS)],
+            r#""alt-ergo", "z3""#,
+        );
+        let (status, stderr) = cargo_creusot(&t, &dir, &pinned);
+        assert_eq!(status, Some(1), "{stderr}");
+        let node = |function: &str| creusot_node(&dir, &crate_name, function);
+        let mut ran = Ran { canaries: 0, quantified: 0, witnesses_proved: 0, seeds: 1 };
         // A mode in which the function that meets its contract is not
         // proved shows nothing.
         let originals: Vec<String> = ORIGINALS
@@ -785,7 +1066,8 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
         }
         // The mutants: every one is a canary with a universal statement
         // (its contract is over all arguments).
-        for (id, function, operator) in dp_canaries::mutants::MUTANTS {
+        // Those that the exclusion list names are no Canary_Goals.
+        for (id, function, operator) in &canary_mutants() {
             match node(&format!("mutants.{function}")) {
                 Some(n) => {
                     ran.canaries += 1;
@@ -822,13 +1104,17 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
     // Every listed mode ran, with enough canaries, and no other mode did.
     let listed = modes();
     for m in &listed.mode {
-        let mutants = if m.kind == "creusot" { dp_canaries::mutants::MUTANTS.len() } else { 0 };
-        let total = h.registry.canary.iter().filter(|c| c.kind == m.kind).count() + mutants;
+        let total = canaries_of(&h.registry, &m.kind);
         match h.ran.get(&m.name) {
             None => h.failures.push(format!("{}: listed in modes.toml, did not run", m.name)),
             Some(ran) => {
                 if ran.canaries != total {
                     h.failures.push(format!("{}: {} of {total} canaries ran", m.name, ran.canaries));
+                }
+                // R7.4 criterion 5: a seeded mode ran with every seed.
+                let wanted = if m.seeded { seeds } else { 1 };
+                if ran.seeds != wanted {
+                    h.failures.push(format!("{}: ran with {} seeds, {wanted} required", m.name, ran.seeds));
                 }
                 if ran.quantified < m.min_quantified {
                     h.failures.push(format!("{}: {} quantified canaries, {} required", m.name, ran.quantified, m.min_quantified));

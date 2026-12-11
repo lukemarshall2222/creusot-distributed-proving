@@ -17,6 +17,10 @@ pub mod originals;
 #[cfg(not(creusot))]
 #[path = "creusot/mutants.rs"]
 pub mod mutants;
+/// The witnesses of the mutants as functions whose Goals Creusot states.
+#[cfg(not(creusot))]
+#[path = "creusot/witnesses.rs"]
+pub mod witnesses;
 #[cfg(not(creusot))]
 pub mod mutator;
 

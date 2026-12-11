@@ -2,9 +2,21 @@
 # harness fails if a mode listed here did not run, if it ran a mode that is
 # not listed, and if a mode ran fewer quantified canaries, or proved fewer
 # witnesses, than it states. `kind` says which canaries the mode takes.
+#
+# requirement: for a canary mode of R7.4, the requirement that introduces
+#   it. The harness fails if a canary mode whose requirement is in scope
+#   in docs/traceability.toml has no mode here (R7.4 criterion 17).
+# seeded: a seed changes a run of the mode, and the mode runs with every
+#   seed. In the other modes nothing takes a seed: the solvers run on this
+#   machine with the seed of Why3's command line, so one run is all runs.
+
+# The seeds per canary and seeded mode: the value of <TBD-40>. A seed
+# fixes the solver seeds and the schedule of the adversarial Coordinator.
+seeds = 3
 
 [[mode]]
 name = "local"
+requirement = "R7.1"
 kind = "why3"
 what = "one Session on this machine, nothing stored before"
 min_quantified = 10
@@ -12,6 +24,7 @@ min_witnesses_proved = 10
 
 [[mode]]
 name = "warm-cache"
+requirement = "R7.5"
 kind = "why3"
 what = "a second Session on the Result_Cache of the first"
 min_quantified = 10
@@ -26,6 +39,7 @@ min_witnesses_proved = 8
 
 [[mode]]
 name = "certify-all"
+requirement = "R5.5"
 kind = "why3"
 what = "every reported proof needs a certificate"
 min_quantified = 10
@@ -33,6 +47,8 @@ min_witnesses_proved = 6
 
 [[mode]]
 name = "cluster"
+requirement = "R1.1"
+seeded = true
 kind = "why3"
 what = "every prover call goes to Workers through a Coordinator"
 min_quantified = 10
@@ -40,6 +56,8 @@ min_witnesses_proved = 10
 
 [[mode]]
 name = "portfolio"
+requirement = "R2.2"
+seeded = true
 kind = "why3"
 what = "a Portfolio of two provers races on the Cluster, the first pass included"
 min_quantified = 10
@@ -57,4 +75,12 @@ name = "creusot-cli"
 kind = "creusot"
 what = "cargo creusot --backend on the hand-written canary functions and on the mutants of the specification mutator"
 min_quantified = 10
-min_witnesses_proved = 12
+min_witnesses_proved = 16
+
+[[mode]]
+name = "sim-adversary"
+seeded = true
+kind = "sim"
+what = "the shells on the simulated network with an adversarial Coordinator; a canary is a call whose honest answer is no proof"
+min_quantified = 20
+min_witnesses_proved = 1

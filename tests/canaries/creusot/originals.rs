@@ -4,9 +4,11 @@
 //! proved nothing.
 //!
 //! Above each function, `// sample:` gives arguments that satisfy its
-//! precondition, and `// bad:` arguments that violate it. Contracts are
-//! one per line and use integer views, constants, arithmetic and
-//! comparisons only, so that a mutated contract can also be evaluated.
+//! precondition, and `// bad:` arguments that violate it. Contracts, loop
+//! invariants and type invariants are one per line and use integer views,
+//! constants, arithmetic and comparisons only, so that a mutated one can
+//! also be evaluated. A type with an invariant is a tuple struct of one
+//! `u32`, declared before the function that builds it.
 
 use creusot_std::prelude::*;
 
@@ -45,4 +47,32 @@ pub fn minus(a: u32, b: u32) -> u32 {
 #[ensures(result@ == a@ + 1)]
 pub fn next(a: u32) -> u32 {
     a + 1
+}
+
+// sample: (4)
+#[ensures(result@ == n@)]
+pub fn count(n: u32) -> u32 {
+    let mut i = 0;
+    #[invariant(i@ <= n@)]
+    while i < n {
+        i += 1;
+    }
+    i
+}
+
+/// A number that is at most ten.
+pub struct Small(pub u32);
+
+impl Invariant for Small {
+    #[logic(open)]
+    fn invariant(self) -> bool {
+        pearlite! { self.0@ <= 10 }
+    }
+}
+
+// sample: (3)
+#[requires(a@ <= 10)]
+#[ensures(result.0@ == a@)]
+pub fn small(a: u32) -> Small {
+    Small(a)
 }

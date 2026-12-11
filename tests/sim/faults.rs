@@ -669,6 +669,53 @@ fn a_front_end_that_crashes_starts_again_and_reuses_what_it_stored() {
     }
 }
 
+/// R7.5 criterion 4: the store is not trusted with the answer of a
+/// Worker's Result. An entry holds the Result as the Worker signed it and
+/// the answer that the driver read from it; an entry whose answer was
+/// changed to a proof is a miss, because the answer is read again from
+/// the signed run. Found by the cache canaries of `tests/canaries/`.
+#[test]
+fn a_stored_worker_result_with_a_changed_answer_is_a_miss() {
+    use dp_formats::{
+        cache::{Entry, Origin},
+        dispatch::DriverAnswer,
+        limits,
+    };
+    let script = mixed();
+    let setup = Setup { cache: true, ..Setup::plain() };
+    let mut cluster = Cluster::with(23, Faults::none(), 2, 0, script.clone(), setup);
+    cluster.run_until(horizon(&script));
+    // Every stored Result of a Worker that is no proof now says Valid.
+    let mut forged = Vec::new();
+    for ((node, path), bytes) in cluster.world.borrow_mut().files.iter_mut() {
+        if *node != dp_sim::FRONT_END || !path.display().to_string().contains(".dp-cache/") {
+            continue;
+        }
+        let Ok(entry) = Entry::decode(bytes, limits::CACHE_ENTRY) else { continue };
+        if matches!(entry.origin, Origin::Worker(_)) && entry.answer != DriverAnswer::Valid {
+            *bytes = Entry { answer: DriverAnswer::Valid, ..entry }.encode();
+            forged.push(path.clone());
+        }
+    }
+    assert!(forged.len() >= 2, "{forged:?}");
+    let runs = cluster.world.borrow().started.len();
+    cluster.crash_front_end(true);
+    let restart = cluster.now() + 10_000;
+    cluster.run_until(restart);
+    cluster.restart_front_end();
+    cluster.run_until(restart + horizon(&script));
+    let mut unproved_run_again = 0;
+    for (rid, call) in script.iter().enumerate() {
+        let reply = cluster.answer(rid).unwrap_or_else(|| panic!("call {rid} has no answer")).0;
+        assert_eq!(reply == Reply::Valid, truth(call) == Reply::Valid, "call {rid}: {reply:?}");
+        // What the forged entries were for ran again; the proofs did not.
+        let again = cluster.world.borrow().started[runs..].iter().any(|(_, _, input)| *input == call.text);
+        assert_eq!(again, truth(call) != Reply::Valid, "call {rid}");
+        unproved_run_again += usize::from(again);
+    }
+    assert!(unproved_run_again >= forged.len(), "{unproved_run_again} runs for {} forged entries", forged.len());
+}
+
 /// The Coordinator's state file and the Front_End's revocations are in
 /// the simulated file store of their machines, and nowhere on disk.
 #[test]

@@ -1,6 +1,7 @@
 # The format registry (R7.10): for each exchanged format its grammar file,
 # its codec module, its round-trip test, its fuzz target and its size
-# limit in bytes. `ci/traceability` fails when an entry names something
+# limit in bytes, which is the constant of the format in
+# crates/dp-formats/src/limits.rs (a test compares the two). `ci/traceability` fails when an entry names something
 # that does not exist, and when a format that a requirement in scope is
 # cited for is neither registered nor pending.
 #
@@ -78,7 +79,7 @@ grammar = "docs/formats/event-trace.abnf"
 codec = "crates/dp-formats/src/trace.rs"
 roundtrip = "crates/dp-formats/tests/roundtrip.rs"
 fuzz = "fuzz/trace_record/"
-size_limit = "<TBD-22>"
+size_limit = "268435456"
 
 [[format]]
 name = "solver-configuration"

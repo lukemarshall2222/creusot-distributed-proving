@@ -16,8 +16,8 @@ use dp_core::cache_key;
 use dp_formats::cache::{self, Entry};
 use dp_shell::env::Env;
 
-/// Size limit of one entry. A working value, not a proposal for `<TBD-22>`.
-pub const ENTRY_LIMIT: usize = 1 << 24;
+/// Size limit of one entry (`<TBD-22>` of the format).
+pub const ENTRY_LIMIT: usize = dp_formats::limits::CACHE_ENTRY;
 
 pub fn formats_atoms(atoms: &[cache_key::Atom]) -> Vec<cache::Atom> {
     atoms

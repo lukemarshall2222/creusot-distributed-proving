@@ -2,6 +2,8 @@
 //! `originals.rs`. Generated: do not edit; `cargo run -p dp-canaries
 //! --example bless` rewrites this file.
 
+#[allow(unused_imports)]
+use crate::originals::*;
 use creusot_std::prelude::*;
 
 /// m01: `add`, operator `flip`.
@@ -76,6 +78,83 @@ pub fn m09_next_drop(a: u32) -> u32 {
     a + 1
 }
 
+/// m10: `count`, operator `flip`.
+#[ensures(result@ != n@)]
+pub fn m10_count_flip1(n: u32) -> u32 {
+    let mut i = 0;
+    #[invariant(i@ <= n@)]
+    while i < n {
+        i += 1;
+    }
+    i
+}
+
+/// m11: `count`, operator `shift`.
+#[ensures(result@ == n@ + 1)]
+pub fn m11_count_shift1(n: u32) -> u32 {
+    let mut i = 0;
+    #[invariant(i@ <= n@)]
+    while i < n {
+        i += 1;
+    }
+    i
+}
+
+/// m12: `count`, operator `loop`.
+#[ensures(result@ == n@)]
+pub fn m12_count_loop(n: u32) -> u32 {
+    let mut i = 0;
+    #[invariant(i@ > n@)]
+    while i < n {
+        i += 1;
+    }
+    i
+}
+
+#[cfg(not(creusot))]
+#[allow(clippy::all, unused_parens, unused_must_use, path_statements)]
+fn m12_count_loop_violated(n: u32) -> bool {
+    let mut i = 0;
+    if !((i as i128) > (n as i128)) { return true; }
+    while i < n {
+        i += 1;
+        if !((i as i128) > (n as i128)) { return true; }
+    }
+    i;
+    false
+}
+
+/// m13: `small`, operator `flip`.
+#[requires(a@ <= 10)]
+#[ensures(result.0@ != a@)]
+pub fn m13_small_flip1(a: u32) -> Small {
+    Small(a)
+}
+
+/// m14: `small`, operator `shift`.
+#[requires(a@ <= 10)]
+#[ensures(result.0@ == a@ + 1)]
+pub fn m14_small_shift1(a: u32) -> Small {
+    Small(a)
+}
+
+/// The type `Small` with its invariant mutated, for m15.
+pub struct M15Small(pub u32);
+
+impl Invariant for M15Small {
+    #[logic(open)]
+    fn invariant(self) -> bool {
+        pearlite! { self.0@ > 10 }
+    }
+}
+
+/// m15: `small`, operator `type`.
+#[requires(a@ <= 10)]
+#[ensures(result.0@ == a@)]
+pub fn m15_small_type(a: u32) -> M15Small {
+    M15Small(a)
+}
+
 /// Identifier, function and operator of every mutant.
 #[cfg(not(creusot))]
 pub const MUTANTS: &[(&str, &str, &str)] = &[
@@ -88,6 +167,12 @@ pub const MUTANTS: &[(&str, &str, &str)] = &[
     ("m07", "m07_next_flip1", "flip"),
     ("m08", "m08_next_shift1", "shift"),
     ("m09", "m09_next_drop", "drop"),
+    ("m10", "m10_count_flip1", "flip"),
+    ("m11", "m11_count_shift1", "shift"),
+    ("m12", "m12_count_loop", "loop"),
+    ("m13", "m13_small_flip1", "flip"),
+    ("m14", "m14_small_shift1", "shift"),
+    ("m15", "m15_small_type", "type"),
 ];
 
 /// Whether the mutant's contract is violated at its recorded arguments,
@@ -103,6 +188,12 @@ pub fn witness(id: &str) -> Option<bool> {
         "m06" => { let a: u32 = 7; let b: u32 = 2; let result = m06_minus_flip1(a, b); !((result as i128) > (a as i128)) },
         "m07" => { let a: u32 = 5; let result = m07_next_flip1(a); !((result as i128) != (a as i128) + 1) },
         "m08" => { let a: u32 = 5; let result = m08_next_shift1(a); !((result as i128) == (a as i128) + 1 + 1) },
+        "m10" => { let n: u32 = 4; let result = m10_count_flip1(n); !((result as i128) != (n as i128)) },
+        "m11" => { let n: u32 = 4; let result = m11_count_shift1(n); !((result as i128) == (n as i128) + 1) },
+        "m12" => m12_count_loop_violated(4),
+        "m13" => { let a: u32 = 3; let result = m13_small_flip1(a); !((result.0 as i128) != (a as i128)) },
+        "m14" => { let a: u32 = 3; let result = m14_small_shift1(a); !((result.0 as i128) == (a as i128) + 1) },
+        "m15" => { let a: u32 = 3; let result = m15_small_type(a); !((result.0 as i128) > 10) },
         _ => return None,
     })
 }

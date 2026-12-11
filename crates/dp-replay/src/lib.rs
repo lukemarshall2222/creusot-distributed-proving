@@ -55,8 +55,8 @@ use serde_json::Value;
 /// than the locally scaled reference limit.
 pub const LIMIT_FACTOR: u64 = 2;
 
-const MESSAGE_LIMIT: usize = 1 << 30;
-const ENTRY_LIMIT: usize = 1 << 20;
+const MESSAGE_LIMIT: usize = dp_formats::limits::DISPATCH;
+const ENTRY_LIMIT: usize = dp_formats::limits::PROOFJSON_EXTENSION;
 
 pub struct Config {
     /// The patched why3find.

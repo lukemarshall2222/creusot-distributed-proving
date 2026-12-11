@@ -3,14 +3,21 @@
 # exclusions.toml that says why it has none.
 #
 # kind = "why3":    Goal `Canaries.Canary_<id>` of goals/canaries.mlw; the
-#                   witness is the Goal `Witnesses.Witness_<id>`, which
-#                   unmodified why3find must prove.
+#                   witness is the Goal `Witnesses.Witness_<id>`: the
+#                   canary's statement at one value, negated. Unmodified
+#                   why3find must prove it, and the pinned Ethos must
+#                   accept a CPC proof of it (witness.rs).
 # kind = "creusot": function `<id>_*` of creusot/lib.rs, named by `goal`;
-#                   the witness is `witness("<id>")` there, which is run.
+#                   the witness is the function `w<id>` of
+#                   creusot/hand_witnesses.rs, whose Goal Ethos must
+#                   accept a CPC proof of, and `witness("<id>")` of
+#                   creusot/lib.rs, which is run.
 #
 # Not listed here: the mutants that the specification mutator (mutator.rs)
 # writes to creusot/mutants.rs from creusot/originals.rs. The harness takes
-# them from the table `MUTANTS` of that file, each with its witness.
+# them from the table `MUTANTS` of that file, each with its witnesses: the
+# function `wNN` of creusot/witnesses.rs, and the run of its body. A mutant
+# without a confirmed witness is listed in exclusions.toml and is no canary.
 #
 # quantified: the canary's statement has a universal quantifier, so that an
 #             unsound instantiation or a dropped hypothesis could "prove" it.

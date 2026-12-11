@@ -63,7 +63,7 @@ impl Durable {
     }
 
     fn decode(bytes: &[u8]) -> Option<Durable> {
-        let parsed = sexp::parse(bytes, 1 << 24).ok()?;
+        let parsed = sexp::parse(bytes, dp_formats::limits::LOCAL_STATE).ok()?;
         let [tag, incarnation, serial, revocations] = parsed.as_list()? else { return None };
         if tag.as_str() != Some("coordinator-state") {
             return None;

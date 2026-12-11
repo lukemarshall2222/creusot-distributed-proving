@@ -22,9 +22,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-/// Size limit of the document. A working value, not a proposal for
-/// `<TBD-22>`.
-pub const LIMIT: usize = 1 << 20;
+/// Size limit of the document.
+pub const LIMIT: usize = crate::limits::TCB_DOCUMENT;
 
 pub const SIGNATURE: &str = "<signature>";
 pub const INPUT: &str = "<input>";

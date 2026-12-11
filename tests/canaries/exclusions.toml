@@ -1,7 +1,16 @@
-# Canaries without a witness, each with the reason (R7.5 criterion 4). A
-# canary that is listed here is still run in every mode; it does not count
-# towards the witnessed canaries of a mode.
+# The canary exclusion list (R7.4 criterion 3): canaries and mutants
+# without a confirmed witness, each with the reason.
+#
+# A mutant of the specification mutator (`mNN`) whose witness the pinned
+# Ethos does not confirm is listed here with a reason that starts with
+# `no witness`. It is then no Canary_Goal: no mode counts it, and every
+# run reports the share of the mutants that this list excludes. The
+# harness fails for a mutant without a confirmed witness that is not
+# listed, and for a listed mutant whose witness is confirmed.
+#
+# A hand-written canary that is listed here is still run in every mode;
+# it does not count towards the witnessed canaries of a mode.
 #
 # [[exclusion]]
 # id = "..."
-# reason = "..."
+# reason = "no witness: ..."

@@ -334,6 +334,9 @@ pub trait Why3find {
     fn provers(&mut self) -> Result<Vec<ProverInfo>, BridgeError>;
     fn calibration(&mut self, prover: &str) -> Result<u64, BridgeError>;
     fn ask_answer(&mut self, prover: &str, status: u32, output: &[u8]) -> Result<String, BridgeError>;
+    /// The driver's answer on a run, waited for: for a run that is not of
+    /// this Session, such as the stored Result of a Worker.
+    fn read_answer(&mut self, prover: &str, status: u32, output: &[u8]) -> Result<DriverAnswer, BridgeError>;
 }
 
 impl Why3find for Bridge {
@@ -354,5 +357,8 @@ impl Why3find for Bridge {
     }
     fn ask_answer(&mut self, prover: &str, status: u32, output: &[u8]) -> Result<String, BridgeError> {
         Bridge::ask_answer(self, prover, status, output)
+    }
+    fn read_answer(&mut self, prover: &str, status: u32, output: &[u8]) -> Result<DriverAnswer, BridgeError> {
+        Bridge::read_answer(self, prover, status, output)
     }
 }

@@ -1,0 +1,61 @@
+//! The size limit of each exchanged format, in bytes (R7.10 criterion 5).
+//!
+//! These are the values of `<TBD-22>`: one per format, named here, and
+//! equal to the `size_limit` of the format's entry in
+//! `docs/formats/index.toml` (the test `tests/limits.rs` compares the
+//! two). A program that reads a format passes the constant of that format
+//! to its codec; no program chooses a limit of its own.
+
+/// One Result message of a Worker.
+pub const RESULT_MESSAGE: usize = 1 << 28;
+/// One entry of the Result_Cache.
+pub const CACHE_ENTRY: usize = 1 << 24;
+/// The `dp` member of one node of a proof file.
+pub const PROOFJSON_EXTENSION: usize = 1 << 20;
+/// The manifest of one entry of the Certificate_Store.
+pub const CERTIFICATE_MANIFEST: usize = 1 << 16;
+/// One message of the cluster protocol. A Result message is one of them,
+/// so this is not smaller than [`RESULT_MESSAGE`].
+pub const PROTOCOL_MESSAGES: usize = 1 << 28;
+/// One status report of a Worker.
+pub const STATUS_REPORT: usize = 1 << 28;
+/// The Lock_File.
+pub const LOCK_FILE: usize = 1 << 20;
+/// One message between why3find and the Front_End. It holds a whole
+/// printed task and its solver's output.
+pub const DISPATCH: usize = 1 << 30;
+/// One record of an event trace. A record holds the input of a step,
+/// which can be a whole cluster message.
+pub const EVENT_TRACE: usize = 1 << 28;
+/// The project configuration `dp.toml`.
+pub const SOLVER_CONFIGURATION: usize = 1 << 20;
+
+/// The formats of the registry by name, with their limits.
+pub const REGISTERED: [(&str, usize); 10] = [
+    ("result-message", RESULT_MESSAGE),
+    ("cache-entry", CACHE_ENTRY),
+    ("proofjson-extension", PROOFJSON_EXTENSION),
+    ("certificate-manifest", CERTIFICATE_MANIFEST),
+    ("protocol-messages", PROTOCOL_MESSAGES),
+    ("status-report", STATUS_REPORT),
+    ("lock-file", LOCK_FILE),
+    ("dispatch", DISPATCH),
+    ("event-trace", EVENT_TRACE),
+    ("solver-configuration", SOLVER_CONFIGURATION),
+];
+
+// Formats that the registry lists as pending, and files that only the
+// program that wrote them reads.
+
+/// The signed Worker registry.
+pub const WORKER_REGISTRY: usize = 1 << 20;
+/// The TCB_Document.
+pub const TCB_DOCUMENT: usize = 1 << 20;
+/// The durable state of a Coordinator, and the revocation list that the
+/// Front_End keeps.
+pub const LOCAL_STATE: usize = 1 << 24;
+
+/// The limit of a registered format.
+pub fn of(format: &str) -> Option<usize> {
+    REGISTERED.iter().find(|(name, _)| *name == format).map(|(_, limit)| *limit)
+}

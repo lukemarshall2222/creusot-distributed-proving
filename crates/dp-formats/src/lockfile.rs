@@ -196,6 +196,10 @@ impl LockFile {
     /// contents of a Lock_File; nothing that pins a tool reads one this
     /// way.
     pub fn parse_lenient(text: &str) -> Result<LockFile, LockError> {
+        // The size limit, before any parsing (R7.10 criterion 5).
+        if text.len() > crate::limits::LOCK_FILE {
+            return Err(LockError { what: "larger than the size limit".to_string(), offset: crate::limits::LOCK_FILE });
+        }
         let lock: LockFile = toml::from_str(text).map_err(|e| LockError {
             what: e.message().to_string(),
             offset: e.span().map_or(0, |span| span.start.min(text.len())),

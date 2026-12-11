@@ -203,7 +203,7 @@ mod tests {
         assert_eq!(lines.len(), 3);
         // The sequence numbers of the last three steps, in order.
         for (line, seq) in lines.iter().zip(["8", "9", "10"]) {
-            let record = Record::decode(line.as_bytes(), 1 << 16).unwrap();
+            let record = Record::decode(line.as_bytes(), dp_formats::limits::EVENT_TRACE).unwrap();
             assert_eq!(record.seq.to_string(), seq, "{line}");
         }
         // A writer that is off keeps nothing, and still counts.

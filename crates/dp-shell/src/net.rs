@@ -22,9 +22,8 @@ use std::{
 
 use dp_formats::{cluster::Message, sexp};
 
-/// Size limit of one cluster message. A working value, not a proposal for
-/// `<TBD-22>`.
-pub const MESSAGE_LIMIT: usize = 1 << 28;
+/// Size limit of one cluster message (`<TBD-22>` of the format).
+pub const MESSAGE_LIMIT: usize = dp_formats::limits::PROTOCOL_MESSAGES;
 
 /// The greeting of ZMTP 3.0 with the NULL mechanism: the signature, the
 /// version 3.0, the mechanism name, not a server, and filler.

@@ -185,7 +185,7 @@ mod tests {
     } } }"#;
 
     fn label_of(node: &Value) -> String {
-        DpEntry::from_member(node["dp"].as_str().unwrap(), 1 << 20).unwrap().label
+        DpEntry::from_member(node["dp"].as_str().unwrap(), dp_formats::limits::PROOFJSON_EXTENSION).unwrap().label
     }
 
     // P-ID: P7.2.6
@@ -280,7 +280,7 @@ mod conflict_tests {
         let file: Value = serde_json::from_str(&out).unwrap();
         let node = &file["proofs"]["T"]["A"];
         assert_eq!(node["prover"], "z3");
-        let entry = DpEntry::from_member(node["dp"].as_str().unwrap(), 1 << 20).unwrap();
+        let entry = DpEntry::from_member(node["dp"].as_str().unwrap(), dp_formats::limits::PROOFJSON_EXTENSION).unwrap();
         assert!(entry.conflict);
         assert_eq!(entry.invalid, vec![invalid]);
     }

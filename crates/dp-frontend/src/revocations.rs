@@ -23,7 +23,7 @@ fn file(dir: &Path) -> std::path::PathBuf {
 
 fn read(env: &mut impl Env, dir: &Path) -> Vec<SignedCommand> {
     let Ok(bytes) = env.read_file(&file(dir)) else { return Vec::new() };
-    let Ok(parsed) = sexp::parse(&bytes, 1 << 24) else { return Vec::new() };
+    let Ok(parsed) = sexp::parse(&bytes, dp_formats::limits::LOCAL_STATE) else { return Vec::new() };
     let Some([tag, entries @ ..]) = parsed.as_list() else { return Vec::new() };
     if tag.as_str() != Some("revocations") {
         return Vec::new();

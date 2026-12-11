@@ -228,7 +228,7 @@ impl Certificate {
             return Err(StoreError::Damaged("the manifest does not have the content hash".into()));
         }
         let damaged = || StoreError::Damaged("the manifest is not a certificate manifest".into());
-        let parsed = sexp::parse(&manifest, 1 << 16).map_err(|_| damaged())?;
+        let parsed = sexp::parse(&manifest, dp_formats::limits::CERTIFICATE_MANIFEST).map_err(|_| damaged())?;
         let Some([tag, goal_hash, extension, proof_hash, task_hash, driver, prover, checker, signature]) =
             parsed.as_list()
         else {

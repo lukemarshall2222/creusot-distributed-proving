@@ -210,6 +210,13 @@ fn located(text: &str, error: &toml::de::Error) -> String {
 
 impl ProjectConfig {
     pub fn parse(text: &str) -> Result<ProjectConfig, ConfigFileError> {
+        // The size limit, before any parsing (R7.10 criterion 5).
+        if text.len() > crate::limits::SOLVER_CONFIGURATION {
+            return Err(ConfigFileError {
+                what: "larger than the size limit".to_string(),
+                offset: crate::limits::SOLVER_CONFIGURATION,
+            });
+        }
         let config: ProjectConfig = toml::from_str(text).map_err(|e| ConfigFileError {
             what: located(text, &e),
             offset: e.span().map_or(0, |span| span.start.min(text.len())),

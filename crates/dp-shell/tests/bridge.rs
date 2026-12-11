@@ -15,7 +15,7 @@ use std::{
 use dp_formats::dispatch::{FromWhy3find, ProverResult, StrategyStep, ToWhy3find};
 use dp_shell::why3find::{Bridge, BridgeError, Poll};
 
-const LIMIT: usize = 1 << 26; // a test value, not a proposal for <TBD-22>
+const LIMIT: usize = 1 << 26; // a test value, smaller than the limit of the format
 
 const ARITH: &str = r#"module Arith
   use int.Int
