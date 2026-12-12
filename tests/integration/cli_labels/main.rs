@@ -101,7 +101,7 @@ fn entry(dir: &Path, name: &str, function: &str) -> (String, bool) {
     let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     let file: serde_json::Value = serde_json::from_str(&text).unwrap();
     let goal = &file["proofs"]["Coma"][format!("vc_{function}")];
-    let dp = DpEntry::from_member(goal["dp"].as_str().unwrap_or_else(|| panic!("no dp member: {text}")), 1 << 20).unwrap();
+    let dp = DpEntry::from_member(goal["dp"].as_str().unwrap_or_else(|| panic!("no dp member: {text}")), dp_formats::limits::PROOFJSON_EXTENSION).unwrap();
     assert!(file["dp-lock"].as_str().is_some_and(|l| l.starts_with("sha256:")), "{text}");
     (dp.label, goal.get("prover").is_some())
 }
@@ -212,5 +212,116 @@ fn a_creusot_cli_that_is_not_the_pinned_one_stops_the_session() {
     assert!(stderr.contains("pinned dependency check failed: Creusot_CLI ("), "{stderr}");
     assert!(stderr.contains("cargo-creusot"), "{stderr}");
     assert!(!dir.join("why3find.proofs").exists(), "a proof file was written");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A function whose contract holds, with a number in it by which the
+/// stand-in prover of the conflict test knows its Goal.
+const BUMP: &str = r#"
+#[requires(a@ < 1000)]
+#[ensures(result@ == a@ + 271828)]
+pub fn bump(a: u32) -> u32 {
+    a + 271828
+}
+"#;
+
+// P-ID: P7.2.5, P7.2.9
+//
+// R7.2 criteria 7 and 8 through Creusot_CLI: one prover answers Invalid
+// for a Goal and another proves it. The conflict is displayed to the
+// user of `cargo creusot`, with the Goal and the prover; the counts per
+// label are displayed; and although why3find proved every Goal, Creusot_CLI
+// ends with the Front_End's status 1.
+//
+// None of the pinned Drivers has a pattern for Invalid, so the test uses
+// a stand-in for Alt-Ergo that answers Invalid on the Goal of `bump` and
+// is Alt-Ergo otherwise, with the pinned Driver of Alt-Ergo and that
+// pattern (as `crates/dp-frontend/tests/local_session.rs` does without
+// Creusot_CLI). Creusot_CLI gives its backend its own Why3 configuration,
+// so the backend here is a script that sets the configuration of the test
+// and then is the Front_End: the same process, started by Creusot_CLI.
+#[test]
+fn a_conflict_is_displayed_through_creusot_cli_and_is_no_success() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(frontend) = frontend() else { return };
+    let home = PathBuf::from(std::env::var_os("DP_CREUSOT_HOME").unwrap());
+    let datadir = Command::new("why3").arg("--print-datadir").output().expect("why3 is on PATH");
+    assert!(datadir.status.success());
+    let datadir = PathBuf::from(String::from_utf8(datadir.stdout).unwrap().trim());
+    let dir = project("conflict", &format!("{ADD}{BUMP}"));
+    let executable = |path: &Path, script: &str| {
+        fs::write(path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    // The stand-in, first on the PATH of the backend.
+    let real = dp_shell::solver::find_executable("alt-ergo").unwrap();
+    let bin = dir.join("stand-in");
+    fs::create_dir_all(&bin).unwrap();
+    let script = format!(
+        "#!/bin/sh\nfor last; do :; done\nif grep -q 271828 \"$last\" 2>/dev/null; then\n  \
+         echo '; File \"goal\", line 1, characters 1-2: Invalid'\n  exit 0\nfi\nexec '{}' \"$@\"\n",
+        real.display()
+    );
+    executable(&bin.join("alt-ergo"), &script);
+    // The Driver with the pattern, and the Why3 configuration that names it.
+    let driver = dir.join("invalid.drv");
+    fs::write(
+        &driver,
+        format!(
+            "import \"{}\"\ninvalid \"^; File \\\".*\\\", line [0-9]+, characters [0-9]+-[0-9]+: ?Invalid\"\n",
+            datadir.join("drivers/alt_ergo_26.drv").display()
+        ),
+    )
+    .unwrap();
+    let conf = fs::read_to_string(home.join("creusot_why3.conf")).unwrap();
+    assert!(conf.contains("driver = \"alt_ergo_26\""), "{conf}");
+    let why3_conf = dir.join("why3.conf");
+    fs::write(&why3_conf, conf.replacen("driver = \"alt_ergo_26\"", &format!("driver = \"{}\"", driver.display()), 1)).unwrap();
+    // The Lock_File pins the stand-in where it pinned Alt-Ergo.
+    let lock = fs::read_to_string(std::env::var_os("DP_LOCK").unwrap()).unwrap();
+    let pinned = dp_formats::hash::sha256(&fs::read(&real).unwrap()).to_hex();
+    assert!(lock.contains(&pinned), "the Lock_File does not pin the Alt-Ergo on PATH");
+    let lock_path = dir.join("lock.toml");
+    fs::write(&lock_path, lock.replace(&pinned, &dp_formats::hash::sha256(script.as_bytes()).to_hex())).unwrap();
+    let backend = dir.join("backend");
+    executable(
+        &backend,
+        &format!(
+            "#!/bin/sh\nPATH='{}':\"$PATH\" WHY3CONFIG='{}' DP_LOCK='{}' exec '{}' \"$@\"\n",
+            bin.display(),
+            why3_conf.display(),
+            lock_path.display(),
+            frontend.display()
+        ),
+    );
+    let out = creusot(&dir, Some(&backend));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // Not a success, although every Goal is proved.
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(!stderr.contains("✘"), "{stderr}");
+    // The display of the conflict: the proof file, the Goal, its label
+    // and the prover that answered Invalid; then the count.
+    let line = stderr.lines().find(|l| l.starts_with("dp-frontend: conflict: ")).unwrap_or_else(|| panic!("{stderr}"));
+    assert!(line.contains(&format!("verif.{}_rlib.bump.json", crate_name("conflict"))), "{line}");
+    assert!(line.contains("vc_bump : labelled proved-standalone, and alt-ergo answered Invalid"), "{line}");
+    assert_eq!(stderr.lines().filter(|l| l.starts_with("dp-frontend: conflict: ")).count(), 1, "{stderr}");
+    assert!(stderr.contains("dp-frontend: 1 Goals have a proof label and an Invalid answer"), "{stderr}");
+    // Counts per label, for each proof file's Goals.
+    assert!(stderr.contains("dp-frontend: Goals by label: 2 proved-standalone"), "{stderr}");
+    // The proof files say the same.
+    let member = |function: &str| {
+        let path = dir.join(format!("why3find.proofs/verif.{}_rlib.{function}.json", crate_name("conflict")));
+        let file: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        let goal = file["proofs"]["Coma"][format!("vc_{function}")].clone();
+        (DpEntry::from_member(goal["dp"].as_str().unwrap(), dp_formats::limits::PROOFJSON_EXTENSION).unwrap(), goal)
+    };
+    let (bump, goal) = member("bump");
+    assert_eq!(bump.label, "proved-standalone");
+    assert!(bump.conflict);
+    assert_eq!(bump.invalid.len(), 1);
+    assert_eq!(bump.invalid[0].prover, "alt-ergo");
+    assert_eq!(goal["prover"].as_str().map(|p| p.split('@').next().unwrap()), Some("z3"), "{goal}");
+    let (add, _) = member("add");
+    assert!(add.label == "proved-standalone" && !add.conflict && add.invalid.is_empty());
     fs::remove_dir_all(dir).unwrap();
 }

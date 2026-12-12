@@ -507,3 +507,43 @@ fn trust_items_and_triples_that_differ_from_the_requirements_fail() {
     });
     fails(&problems, &format!("{}: trust items differ from requirements.md (missing [\"TB-999\"]", row.req));
 }
+
+// R7.11 criterion 12, for the rows that stage 1 switched to in scope
+// (plan task 10.4): R7.11 and R7.13 (task 2.2), R7.9 (2.7), R7.3 (4.9),
+// R7.12 (9.4) and R2.3 (9.5). Each is in scope in the repository as it
+// is. Set back to deferred, with its artifacts all there, the check
+// fails and names the row; and with the row in scope, deleting any one
+// of its artifacts fails and names the row and the artifact.
+#[test]
+fn a_row_that_stage_1_switched_cannot_be_set_back_or_lose_an_artifact() {
+    let inputs = repository();
+    let rows = table(&inputs).row;
+    let mut deleted = 0;
+    for req in ["R7.11", "R7.13", "R7.9", "R7.3", "R7.12", "R2.3"] {
+        let row = rows.iter().find(|r| r.req == req).unwrap_or_else(|| panic!("{req} has a row"));
+        assert_eq!(row.scope, "in scope", "{req}");
+        assert!(!row.artifacts.is_empty(), "{req}: a row in scope names its artifacts");
+        // Back to deferred.
+        let problems = changed(|copy| {
+            edit_table(copy, |t| t.row.iter_mut().find(|r| r.req == req).unwrap().scope = "deferred".into())
+        });
+        fails(&problems, &format!("{req}: deferred, but every artifact"));
+        // Nothing else is wrong with that copy: the one change is judged.
+        assert!(problems.iter().all(|p| p.starts_with(&format!("{req}: "))), "{problems:#?}");
+        // One artifact deleted, each in turn.
+        for artifact in &row.artifacts {
+            let problems = changed(|copy| remove(copy, artifact));
+            fails(&problems, &format!("{req}: in scope, and its artifact {artifact} does not exist"));
+            deleted += 1;
+        }
+        // Deleted and set back at once, the row is excused: this is what
+        // the switch of the row took away.
+        let last = row.artifacts.iter().max_by_key(|a| a.len()).unwrap();
+        let problems = changed(|copy| {
+            remove(copy, last);
+            edit_table(copy, |t| t.row.iter_mut().find(|r| r.req == req).unwrap().scope = "deferred".into());
+        });
+        assert!(!problems.iter().any(|p| p.starts_with(&format!("{req}: "))), "{req}: {problems:#?}");
+    }
+    assert!(deleted >= 6, "{deleted} artifacts");
+}

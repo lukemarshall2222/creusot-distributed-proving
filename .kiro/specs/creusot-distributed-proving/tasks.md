@@ -432,17 +432,18 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - As built (2026-11-25): `tests/diff/cache_on_off/`: a cache whose entries each differ from the stored ones in one lookup field (each position in turn) or one validation field (solver binary hash, Calibration value, local time limit, import-set hash) answers no prover call, and the Session gives the labels of a Session without a cache; the unchanged entries do answer
     - **Validates: Requirements 34.5, 34.9**
 
-- [ ] 10. Wire stage 1 end to end
+- [x] 10. Wire stage 1 end to end
   - [x] 10.1 Wire the Creusot_CLI backend path to dp-frontend local mode
     - `cargo creusot prove` with the backend option runs `dp-frontend prove`, which drives dispatch-mode why3find, the Result_Cache and the final `proof.json`; with every feature off this is the legacy configuration (R7.12)
     - As built (2026-11-25): the path existed since 5.2 (`cargo creusot --backend PROGRAM`); it is now tested end to end. Finding: two Sessions that start in one project directory at the same time both had why3find create `.why3find`, and the second stopped on it; the Front_End now creates the directory before it starts why3find
     - _Requirements: 31.2, 31.12, 41.1, 1.2_
     - _Properties: 30, 33_
 
-  - [ ] 10.2 Write the Creusot_CLI output snapshot test
+  - [x] 10.2 Write the Creusot_CLI output snapshot test
     - **Property 30: proof.json and the Creusot_CLI report labels faithfully** (display part)
     - `tests/integration/cli_labels/`: labels, counts per label, conflict display and exit status
     - As built (2026-11-25): `tests/integration/cli_labels/` builds a small Creusot crate and runs `cargo creusot --backend dp-frontend` on it: a crate with one true and one false contract ends with the Front_End's exit status 1, both reports reach the user, and the proof files carry the labels; a proved crate ends with 0 and unmodified why3find accepts its proof files afterwards; a Lock_File that does not match the solvers ends with status 2 and no proof file. Not snapshots: the assertions name the lines and fields. Open: the display of a conflict through Creusot_CLI
+    - Since 2026-12-11: the display of a conflict through Creusot_CLI. A crate with two functions whose contracts hold; a stand-in for Alt-Ergo answers Invalid on the Goal of one of them and Z3 proves it. `cargo creusot --backend` shows the line of the conflict (the proof file, the Goal, its label proved-standalone and the prover that answered Invalid), the count of Goals with a proof label and an Invalid answer, and the counts per label, and ends with the Front_End's status 1 although why3find proved every Goal; the proof file has the conflict field and the Invalid answer. Creusot_CLI gives its backend its own Why3 configuration, so the backend of this test is a script that sets the test's configuration (the Driver with a pattern for Invalid, which no pinned Driver has) and then is the Front_End. The suite runs in `ci/test`
     - **Validates: Requirements 31.2, 31.9, 31.12**
 
   - [x] 10.3 Write the configuration and pin integration tests
@@ -451,14 +452,16 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - As built (2026-11-26): `tests/integration/pins/`: a solver or a why3find that is not the pinned one, and a Lock_File that is malformed, has a hash that is no hash, marks a patched build as an Unpatched_Solver or has no entry for the platform, each stop the Session with status 2; the tool and both hashes are named, no proof file and no cache entry is written, and for a why3find that is not started the project directory is byte for byte as it was. `tests/integration/config/` does not exist: the configuration cases are in `crates/dp-frontend/tests/config.rs`
     - **Validates: Requirements 1.6, 2.7, 6.7, 9.17, 25.5, 36.3**
 
-  - [ ] 10.4 Extend the scope-switch self-test to the stage-1 rows
+  - [x] 10.4 Extend the scope-switch self-test to the stage-1 rows
     - In the self-test of task 2.3, seeded mutations on a copy of the repository for each row that stage 1 switched (R7.11 and R7.13 in 2.2, R7.9 in 2.7, R7.3 in 4.9, R7.12 in 9.4, R2.3 in 9.5): setting the row back to deferred fails `ci/traceability` (R7.11 criterion 12), and deleting one of its artifacts fails it (criterion 2)
+    - As built (2026-12-11): `a_row_that_stage_1_switched_cannot_be_set_back_or_lose_an_artifact` in `tools/traceability-check/tests/self_test.rs`, on copies of the repository's inputs held in memory, as the other cases of the self-test: each of R7.11, R7.13, R7.9, R7.3, R7.12 and R2.3 is in scope; set back to deferred the check fails for that row and for nothing else; with any one of its artifacts deleted it fails and names the row and the artifact; set back and with an artifact deleted at once, the row is excused, which is what its switch took away
     - _Requirements: 40.2, 40.12_
     - _Properties: 37_
 
-- [ ] 11. Checkpoint: dp-foundations gate
+- [-] 11. Checkpoint: dp-foundations gate
   - `ci/repro-build`, `ci/patches`, `ci/purity`, `ci/tcb-check`, `ci/lean` (`verdict_sound` with its import-closure check), `ci/creusot` (labels, verdict, cache key, `decode_label`), `ci/kani` (cache key), `ci/test`, `ci/fuzz-smoke`, `ci/diff` (`legacy_compat/`, `legacy_reader/`, `cache_on_off/`, `label_lean_vs_rust/`), `ci/replay`, `ci/canaries` (local and warm-cache modes), `ci/integration-cluster` (local-mode `cli_labels/`, `config/`, `pins/`) and `ci/traceability` pass, with rows R7.3, R7.9, R7.11, R7.12, R7.13 and R2.3 in scope, and `sched/mutants-weekly` has a passing run
   - Ensure all tests pass, ask the user if questions arise.
+  - Run of 2026-12-11, on aarch64-darwin in the development shells, on the tree with tasks 10.2 and 10.4: `ci/patches`, `ci/purity`, `ci/tcb-check`, `ci/lean` (with `DP_REQUIRE_LEAN`), `ci/creusot`, `ci/kani` (4 harnesses), `ci/test` (which runs `cli_labels/`, `pins/` and the configuration cases; `ci/integration-cluster` runs the cluster suite), `ci/fuzz-smoke`, `ci/diff`, `ci/replay`, `ci/canaries`, `ci/integration-cluster` and `ci/traceability` pass, as do the other jobs of the gating list (certs, sim, tlc, trace-validation, lean-partition, corpus-check, eval-smoke, eval-report). The rows R7.3, R7.9, R7.11, R7.12, R7.13 and R2.3 are in scope (10.4 tests it). Not passed: `ci/repro-build` ends with 1. The Lock_File has no entries for the two Linux platforms, and on macOS none of alt-ergo, z3, cvc5, ethos, carcara and patched why3find is rebuilt bit for bit (tasks 1.2 and 1.3, which need Linux). The workspace package did not build under Nix since 2026-11-25, because its build ran the tests without the files that they include; it now builds without running them, and its rebuild gives the same output. `sched/mutants-weekly`: the passing run is that of 2026-12-11 for task 2.8, before tasks 3.1, 9 and 10; a run on this tree was started and stopped at the user's word, so the lines added since (among them the check of a stored Worker Result's answer in `session.rs`) have had no mutation run. Nothing here was run on GitHub
 
 ### Stage 2: dp-evaluation, corpus milestone
 

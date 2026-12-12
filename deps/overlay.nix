@@ -29,6 +29,11 @@ let
     version = "0.0.0";
     src = craneLib.cleanCargoSource workspaceRoot;
     strictDeps = true;
+    # The package is the executables. The tests are run by the `ci/` jobs,
+    # with the tools and with the files of the repository that they read
+    # (goal files, grammars, the requirements), which are no part of this
+    # source: `cleanCargoSource` keeps Rust and Cargo files only.
+    doCheck = false;
   };
 
   # Patches under patches/<dependency>/, in file-name order (R7.9).
