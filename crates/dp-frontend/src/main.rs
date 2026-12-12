@@ -116,6 +116,13 @@ fn main() -> ExitCode {
         },
         certify_all: options.certify_all,
         export: std::env::var_os("DP_EXPORT_DIR").map(PathBuf::from),
+        // The Corpus_Exporter and the Experiment_Runner (R6.1, R6.3); not
+        // project options.
+        export_index: std::env::var_os("DP_EXPORT_INDEX").map(PathBuf::from),
+        run_seed: match (env_number("DP_RUN_SEED"), env_number("DP_REPETITION")) {
+            (Some(seed), repetition) => Some((seed, repetition.unwrap_or(0))),
+            _ => None,
+        },
         trace: options.trace,
         trace_keep: options.trace_keep,
         lock_hash,
@@ -130,4 +137,9 @@ fn main() -> ExitCode {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
         Err(e) => fail(e),
     }
+}
+
+/// A number of the environment, for the evaluation's switches.
+fn env_number(name: &str) -> Option<u64> {
+    std::env::var(name).ok().and_then(|v| v.parse().ok())
 }

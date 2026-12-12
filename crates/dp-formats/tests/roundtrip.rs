@@ -1,11 +1,14 @@
 // Feature: creusot-distributed-proving, Property 34: Exchanged formats parse strictly and print canonically
 // P-ID: P7.10.1, P7.10.2, P7.10.3, P7.10.4, P7.10.6, P7.10.7, P7.10.9
+// Feature: creusot-distributed-proving, Property 38: The corpus is exact, deterministic and complete
+// P-ID: P6.1.3
 
 //! The laws of the Format_Codec, for every format of stage 1 in one place:
 //! the canonical S-expression, the protocol messages (the Result message
 //! and the status report among them), the Result_Cache entry, the
 //! `proof.json` extension, the two directions of `dispatch`, the event
-//! trace record and the Lock_File.
+//! trace record, the Lock_File, and the metadata and the exclusion list
+//! of a corpus release (P6.1.3).
 //!
 //! For any value v and any input t of a format:
 //!
@@ -25,6 +28,7 @@ use dp_formats::{
     cache::Entry,
     cjson::{self, Json},
     cluster::Message,
+    corpus::{Exclusions, Metadata},
     dispatch::{FromWhy3find, ToWhy3find},
     lockfile::LockFile,
     proofjson::DpEntry,
@@ -85,6 +89,19 @@ const LOCK: Format<LockFile> = Format {
     print: |v| v.print().into_bytes(),
     parse: |b, _| LockFile::parse(std::str::from_utf8(b).map_err(|e| e.to_string())?).map_err(|e| e.to_string()),
     limited: false,
+};
+
+const CORPUS_METADATA: Format<Metadata> = Format {
+    name: "corpus-metadata",
+    print: |v| v.encode(),
+    parse: |b, l| Metadata::decode(b, l).map_err(|e| e.to_string()),
+    limited: true,
+};
+const CORPUS_EXCLUSIONS: Format<Exclusions> = Format {
+    name: "corpus-exclusions",
+    print: |v| v.encode(),
+    parse: |b, l| Exclusions::decode(b, l).map_err(|e| e.to_string()),
+    limited: true,
 };
 
 const CJSON: Format<Json> = Format {
@@ -391,6 +408,20 @@ proptest! {
         an_error_is_at_the_value(&CACHE, &v, &c.0)?;
         duplicated(&CACHE, &v)?;
         laws(&CACHE, v, c, &j)?;
+    }
+
+    #[test]
+    fn corpus_metadata(v in gen::corpus::metadata(), c in change(), j in junk()) {
+        an_error_is_at_the_value(&CORPUS_METADATA, &v, &c.0)?;
+        duplicated(&CORPUS_METADATA, &v)?;
+        laws(&CORPUS_METADATA, v, c, &j)?;
+    }
+
+    #[test]
+    fn corpus_exclusions(v in gen::corpus::exclusions(), c in change(), j in junk()) {
+        an_error_is_at_the_value(&CORPUS_EXCLUSIONS, &v, &c.0)?;
+        duplicated(&CORPUS_EXCLUSIONS, &v)?;
+        laws(&CORPUS_EXCLUSIONS, v, c, &j)?;
     }
 
     #[test]

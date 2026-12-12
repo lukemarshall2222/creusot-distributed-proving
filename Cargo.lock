@@ -280,6 +280,7 @@ dependencies = [
  "dp-core",
  "dp-formats",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

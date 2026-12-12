@@ -479,6 +479,8 @@ impl Cluster {
             }),
             certify_all: false,
             export: None,
+            export_index: None,
+            run_seed: None,
             trace: None,
             trace_keep: 200,
             lock_hash,

@@ -1,19 +1,68 @@
-# Sources of the corpus of Creusot goals (R6.1, OQ-N9). Goals are taken from
-# the Coma files that each project commits, at the pinned commit; no Rust is
-# compiled. Not yet here: the selection rule, the CI selection rule
-# (OQ-N50), license records (AS-15) and content-hashed releases.
+# The corpus configuration (R6.1): the sources of the candidates, the
+# license rule, the reference Portfolio, the CI selection rule and the
+# source of the Canary_Goals. eval/corpus/config.py reads it; the
+# pre-registration of the hardness measurement fixes its hash (R6.2
+# criterion 17).
+
+# Sources (R6.1 criterion 3, OQ-N9). Goals are taken from the Coma files
+# that each project commits, at the pinned commit; no Rust is compiled.
+# `creusot` is the version that generated those files; `license` is the
+# project's SPDX identifier (AS-15).
 
 [[source]]
 name = "creusot-examples"
 repository = "https://github.com/creusot-rs/creusot"
 commit = "fd4d85b2c237ef93147e99f6a0c04acfc89a6a17" # v0.15.0, the pinned Creusot
 directory = "examples"
-# Proved with the why3find.json of the pinned Creusot.
+why3find_json = "why3find.json"
+license = "LGPL-2.1-or-later"
+creusot = "0.15.0"
 
 [[source]]
 name = "creusat"
 repository = "https://github.com/sarsko/CreuSAT"
 commit = "232edff08ec6a5713cc3d61797f353550ca94d6f"
 directory = "verif"
-# Proved with the why3find.json of the project. Its Coma files were generated
-# by Creusot 0.14.0-dev; they load with the prelude of the pinned Creusot.
+why3find_json = "why3find.json"
+license = "MIT"
+# Its Coma files load with the prelude of the pinned Creusot.
+creusot = "0.14.0-dev"
+
+# The Canary_Goals of every release (R6.1 criterion 5): the hand-written
+# Goals `<theory>.<goal_prefix><id>` of the files, each with the witness
+# Goal `<witness_theory>.<witness_prefix><id>` of the same file
+# (tests/canaries/registry.toml). The Canary_Goals that the Canary_Suite
+# makes from Rust (tests/canaries/creusot/) are not exported yet: they
+# need Creusot to generate their Coma files.
+[canaries]
+name = "canaries"
+directory = "tests/canaries/goals"
+files = ["canaries.mlw"]
+theory = "Canaries"
+goal_prefix = "Canary_"
+witness_theory = "Witnesses"
+witness_prefix = "Witness_"
+# This repository states no license; SPDX has this value for that. The
+# license rule does not apply to Canary_Goals.
+license = "NOASSERTION"
+
+[export]
+# The provers whose Drivers every exported Goal_Version is printed for.
+reference_portfolio = ["alt-ergo", "cvc4", "cvc5", "z3"]
+# A project with another license is left out, with the reason license
+# (R6.1 criterion 7).
+allow_licenses = ["MIT", "Apache-2.0", "MIT OR Apache-2.0", "LGPL-2.1-or-later"]
+
+# The versions of the pinned tools, as the Lock_File names them.
+[tools]
+why3 = "05bf4ddf55cb3042f34c3bc0ed3aff56a226978a"
+why3find = "89dd8721fb9de7fea5d00e58ebdabdc75a8235b8"
+
+# The CI selection rule (R6.1 criterion 10, OQ-N50): from each project,
+# the hard Goals in the order of their measured times, the cheapest first,
+# at most `per_project` of them and while their times together stay within
+# `budget_seconds`. An unsolved Goal counts with the reference time limit.
+[ci]
+rule = "per-project"
+per_project = 8
+budget_seconds = 60

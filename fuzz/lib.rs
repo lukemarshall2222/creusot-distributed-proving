@@ -21,6 +21,8 @@ pub mod checker_output;
 pub mod cjson;
 #[path = "config_parser/harness.rs"]
 pub mod config_parser;
+#[path = "corpus_metadata/harness.rs"]
+pub mod corpus_metadata;
 #[path = "dispatch/harness.rs"]
 pub mod dispatch;
 #[path = "lock_file/harness.rs"]
@@ -40,7 +42,7 @@ pub const LIMIT: usize = 1 << 16;
 /// A harness and its seeds, by the name of its directory.
 pub type Target = (&'static str, fn(&[u8]), fn() -> Vec<Vec<u8>>);
 
-pub const TARGETS: [Target; 11] = [
+pub const TARGETS: [Target; 12] = [
     ("cjson", cjson::run, cjson::seeds),
     ("dispatch", dispatch::run, dispatch::seeds),
     ("trace_record", trace_record::run, trace_record::seeds),
@@ -52,4 +54,5 @@ pub const TARGETS: [Target; 11] = [
     ("cert_manifest", cert_manifest::run, cert_manifest::seeds),
     ("config_parser", config_parser::run, config_parser::seeds),
     ("checker_output", checker_output::run, checker_output::seeds),
+    ("corpus_metadata", corpus_metadata::run, corpus_metadata::seeds),
 ];

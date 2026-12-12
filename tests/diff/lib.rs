@@ -149,3 +149,41 @@ pub fn legacy_cache(dir: &Path) -> Vec<String> {
     out.sort();
     out
 }
+
+/// The CI corpus (R6.1 criterion 10): the directory that the entry
+/// `ci_corpus` of `tests/diff/corpus.toml` names, and its metadata as the
+/// Format_Codec reads them.
+pub struct CiCorpus {
+    pub dir: PathBuf,
+    pub metadata: dp_formats::corpus::Metadata,
+}
+
+impl CiCorpus {
+    /// The file of a print of an entry.
+    pub fn print_file(&self, print: &dp_formats::corpus::Print) -> PathBuf {
+        self.dir.join("goals").join(format!("{}{}", print.task_hash.to_hex(), print.extension))
+    }
+
+    /// The directory of the source files of a project.
+    pub fn sources(&self, project: &str) -> PathBuf {
+        self.dir.join("sources").join(project)
+    }
+}
+
+/// The repository's directory.
+pub fn repository() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// The CI corpus of the configuration entry. A corpus that is missing or
+/// that the codec refuses is a failure: the tests on it would check
+/// nothing.
+pub fn ci_corpus() -> CiCorpus {
+    let entry: toml::Value =
+        toml::from_str(&fs::read_to_string(repository().join("tests/diff/corpus.toml")).unwrap()).unwrap();
+    let dir = repository().join(entry["ci_corpus"].as_str().expect("tests/diff/corpus.toml: ci_corpus"));
+    let bytes = fs::read(dir.join("metadata.csexp")).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    let metadata = dp_formats::corpus::Metadata::decode(&bytes, dp_formats::limits::CORPUS_METADATA)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+    CiCorpus { dir, metadata }
+}

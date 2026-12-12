@@ -94,3 +94,10 @@ path = "../cjson/fuzz_target.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "corpus_metadata"
+path = "../corpus_metadata/fuzz_target.rs"
+test = false
+doc = false
+bench = false

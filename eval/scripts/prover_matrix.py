@@ -4,7 +4,7 @@ first prover of the default order, and what a race of the provers would gain.
 
     prover_matrix.py --records DIR --provers P1,P2,... --out DIR
 
-DIR/records holds the record files of `corpus_hardness.py` runs made with
+DIR/records holds the record files of `prove_files.py` runs made with
 `--env DP_MATRIX_SECONDS=T`: for every goal that got a prover call, one line
 per prover with the outcome of that prover alone at the reference limit T.
 P1,P2,... is the order of the provers in the project's why3find.json.

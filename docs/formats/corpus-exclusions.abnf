@@ -1,0 +1,23 @@
+; The exclusion list of a corpus release (R6.1 criterion 6). Codec:
+; crates/dp-formats/src/corpus.rs (`Exclusions`). The Corpus_Exporter
+; (eval/corpus/) writes the file `exclusions.csexp` of a release in this
+; form: every candidate that is not exported, with one reason. Only the
+; canonical print of a value is read.
+
+corpus-exclusions = "(" %s"17:corpus-exclusions" *excluded ")"   ; in the strict order of (project, file, goal path)
+excluded          = "(" text          ; the source project
+                        text          ; the file of the Goal in the project
+                        text          ; why3find's goal path
+                        reason
+                    ")"
+reason            = %s"8:not-hard" / %s"14:export-failure" / %s"7:license"
+
+; Shared rules. Every value is a canonical S-expression
+; (canonical-sexp.abnf): an atom is its length in decimal, a colon and
+; that many octets; a list has no whitespace between its items.
+
+text    = atom                        ; its octets are UTF-8
+atom    = length ":" *OCTET           ; exactly <length> octets follow the colon
+length  = "0" / (%x31-39 *DIGIT)
+DIGIT   = %x30-39
+OCTET   = %x00-FF

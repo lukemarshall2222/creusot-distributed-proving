@@ -55,6 +55,7 @@ const HAND_WITNESSES: &str = include_str!("creusot/hand_witnesses.rs");
 const TRACEABILITY: &str = include_str!("../../docs/traceability.toml");
 
 mod cache;
+mod corpus;
 mod witness;
 
 /// The tests with real tools run one at a time: they start solvers with

@@ -1,0 +1,17 @@
+{
+  "fast": 0.2,
+  "time": 1.0,
+  "depth": 4,
+  "packages": [],
+  "provers": [
+    "alt-ergo",
+    "cvc4",
+    "cvc5",
+    "z3"
+  ],
+  "tactics": [
+    "split_vc"
+  ],
+  "drivers": [],
+  "warnoff": []
+}

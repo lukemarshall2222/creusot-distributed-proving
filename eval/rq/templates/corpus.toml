@@ -1,0 +1,35 @@
+# Template of the pre-registration of the hardness measurement (R6.2
+# criterion 17). The pre-registration itself is eval/rq/corpus.toml: a copy
+# of this file with every field filled. While a field holds its
+# placeholder, eval/scripts/corpus_hardness/prereg.py reports it as
+# missing and no run other than a smoke run starts (R6.2 criterion 2).
+#
+# The commit that adds eval/rq/corpus.toml switches R6.1 to in scope in
+# docs/traceability.toml (R7.11 criterion 12).
+
+# The SHA-256 of eval/corpus/corpus.toml, in hex.
+corpus_configuration_hash = "<the hash of eval/corpus/corpus.toml>"
+
+# The provers whose Drivers the Goals are printed for; the list of
+# eval/corpus/corpus.toml.
+reference_portfolio = ["alt-ergo", "cvc4", "cvc5", "z3"]
+
+# The run seed, from which every solver seed is derived (R6.3 criterion 2).
+run_seed = "<the run seed>"
+
+# Which runs the release is made of: this rule, or a list of run
+# identifiers.
+run_selection = "all eligible runs at this hash, pooled"
+
+# The default budget of the Local_Fast_Pass, in seconds.
+fast_budget_seconds = "<TBD-1>"
+
+# The median time to a proof above which a proved Goal is hard, in seconds
+# of reference time.
+hard_threshold_seconds = "<TBD-16>"
+
+# The number of repetitions.
+repetitions = "<TBD-17>"
+
+# The reference time limit per Goal, in seconds.
+reference_limit_seconds = "<TBD-36>"

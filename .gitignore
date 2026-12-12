@@ -4,6 +4,8 @@ __pycache__/
 # Creusot: generated Coma files, erasure data and the why3find cache
 _creusot_erasure
 *.coma
+# The source files of the CI corpus are Coma files that are kept.
+!eval/corpus/ci/sources/**/*.coma
 .why3find
 
 # Python test caches

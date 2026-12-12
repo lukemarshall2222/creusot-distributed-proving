@@ -89,6 +89,22 @@ roundtrip = "crates/dp-formats/tests/prop_config.rs"
 fuzz = "fuzz/config_parser/"
 size_limit = "1048576"
 
+[[format]]
+name = "corpus-metadata"
+grammar = "docs/formats/corpus-metadata.abnf"
+codec = "crates/dp-formats/src/corpus.rs"
+roundtrip = "crates/dp-formats/tests/roundtrip.rs"
+fuzz = "fuzz/corpus_metadata/"
+size_limit = "67108864"
+
+[[format]]
+name = "corpus-exclusions"
+grammar = "docs/formats/corpus-exclusions.abnf"
+codec = "crates/dp-formats/src/corpus.rs"
+roundtrip = "crates/dp-formats/tests/roundtrip.rs"
+fuzz = "fuzz/corpus_metadata/"
+size_limit = "67108864"
+
 [[pending]]
 name = "worker-registry"
 missing = ["grammar", "fuzz"]

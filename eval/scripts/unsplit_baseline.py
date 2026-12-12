@@ -15,7 +15,7 @@ outcome of a prover on them depends on its random seed.
 
 `measure` proves every Coma file under DIR/<subdir of the project> with a
 copy of the project's why3find.json in which the tactics are taken away
-(depth 0), through `corpus_hardness.py` with `DP_MATRIX_SECONDS=N`: every
+(depth 0), through `prove_files.py` with `DP_MATRIX_SECONDS=N`: every
 prover alone on every verification condition, at the reference limit N.
 With `--unproved-at M` it runs only the files that have a verification
 condition that no prover proved in the run at the limit M. The Printed_Goals
@@ -31,7 +31,7 @@ proved at the limit M.
 Run `measure` and `seeds` inside the development shell of this repository.
 
 Output, under --out:
-  <name>-<N>s/        output of corpus_hardness.py: records/, goals.jsonl, runs.jsonl
+  <name>-<N>s/        output of prove_files.py: records/, goals.jsonl, runs.jsonl
   seeds-<N>s.jsonl    one line per run: goal, prover, seed, outcome, seconds
   vcs.jsonl           one line per verification condition, with its class
   hard.jsonl          the hard and the out-of-reach ones
@@ -59,7 +59,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def matrix_runs(directory):
-    """Per verification condition of a corpus_hardness output: the run of
+    """Per verification condition of a prove_files.py output: the run of
     every prover on it."""
     goals = collections.OrderedDict()
     records = os.path.join(directory, "records")
@@ -119,7 +119,7 @@ def measure(args):
             if file in done_files(directory):
                 break
             p = subprocess.run(
-                [sys.executable, os.path.join(HERE, "corpus_hardness.py"), "--prover", args.frontend,
+                [sys.executable, os.path.join(HERE, "prove_files.py"), "--prover", args.frontend,
                  "--project", project, "--out", directory, "--file-timeout", str(args.file_timeout),
                  "--env", "DP_MATRIX_SECONDS=%d" % args.seconds, "--env", "DP_EXPORT_DIR=" + exported, file],
                 capture_output=True)

@@ -1,0 +1,6 @@
+# The CI corpus that the differential tests run on (R6.1 criterion 10):
+# the one entry that says where it is. `dp_diff::ci_corpus()` reads it,
+# and so does the canary harness (tests/canaries/corpus.rs). The first
+# release of a pre-registered hardness measurement replaces the corpus by
+# changing the directory's contents, or this entry.
+ci_corpus = "eval/corpus/ci"

@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 9fc9651eb3a27db8ffa89e495b6b95c4050b798024366d2c14a3ca7bf7068c3e # shrinks to v = Exclusions([]), c = (Index(0), 0, 0), j = []
+cc 0e6c106ba4c8ac2e808b2fbaa7914650d74a06f1af75b8f9f70c3ae5ec552f3b # shrinks to v = Metadata { params: Params { fast_micros: 0, hard_micros: 0, limit_micros: 9148858, repetitions: 1 }, run_id: "é_QM", raw_hash: sha256:4e3c4191febf576137880defd0a97b9b98904d26b0dc7f36464b9b505676e7d3, config_hash: sha256:603522430b64ea968c884e559c6852a8739580f4a82db6f0b79d7e9d3b7f0f11, smoke: false, entries: [] }, c = (Index(37802677091782140), 97, 65), j = [76, 142, 157, 206, 233, 13, 202, 42, 238, 153, 223, 127, 190, 154, 233, 105, 54, 169, 89]

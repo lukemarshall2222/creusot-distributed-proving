@@ -1,0 +1,15 @@
+# Test values for smoke runs of the hardness measurement (ci/eval-smoke,
+# and the bootstrap of the CI corpus by eval/corpus/bootstrap.sh). They are
+# not proposals for <TBD-1>, <TBD-16>, <TBD-17> and <TBD-36>: a run under
+# this file has the smoke flag in its manifest and in the metadata of its
+# release, and is never eligible (R6.3 criterion 16).
+smoke = true
+
+corpus_configuration_hash = "any"
+reference_portfolio = ["alt-ergo", "cvc4", "cvc5", "z3"]
+run_seed = 20261211
+run_selection = "all eligible runs at this hash, pooled"
+fast_budget_seconds = 0.2
+hard_threshold_seconds = 1
+repetitions = 1
+reference_limit_seconds = 5

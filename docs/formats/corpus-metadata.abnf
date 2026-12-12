@@ -1,0 +1,75 @@
+; The metadata of a corpus release (R6.1 criteria 2 and 4). Codec:
+; crates/dp-formats/src/corpus.rs (`Metadata`). The Corpus_Exporter
+; (eval/corpus/) writes the file `metadata.csexp` of a release in this
+; form. Only the canonical print of a value is read, and the value must
+; hold what the comments below state.
+
+corpus-metadata = "(" %s"15:corpus-metadata" params measurement entries ")"
+params          = "(" %s"6:params"
+                      number          ; the budget of the Local_Fast_Pass in microseconds (TBD-1)
+                      number          ; the median time above which a proved Goal is hard, in microseconds (TBD-16)
+                      number          ; the reference time limit per Goal in microseconds (TBD-36)
+                      number          ; the number of repetitions (TBD-17), not zero
+                  ")"
+measurement     = "(" %s"11:measurement"
+                      text            ; the run identifier of the hardness measurement
+                      hash            ; the hash of its raw data
+                      hash            ; the hash of the corpus configuration
+                      run-kind
+                  ")"
+run-kind        = %s"5:smoke" / %s"4:full"   ; smoke: test values, evidence for nothing
+entries         = "(" %s"7:entries" *entry ")"   ; in the strict order of (project, file, goal path)
+
+entry           = "(" %s"5:entry" source rust goal tools prints hardness canary ")"
+source          = "(" %s"6:source"
+                      text            ; the source project
+                      text            ; its commit
+                      text            ; its license identifier
+                      text            ; the file of the Goal in the project
+                  ")"
+rust            = "(" %s"4:rust"
+                      text            ; the Rust crate
+                      text            ; the module
+                      text            ; the function
+                  ")"
+goal            = "(" %s"4:goal"
+                      text            ; why3find's goal path
+                      hash            ; the Goal_Hash
+                      text            ; the Sibling_Goals group
+                      status          ; the known status: invalid for a Canary_Goal and for no other entry
+                  ")"
+status          = %s"5:valid" / %s"7:unknown" / %s"7:invalid"
+tools           = "(" %s"5:tools"
+                      text            ; the Creusot version
+                      text            ; the Why3 version
+                      text            ; the why3find version
+                  ")"
+prints          = "(" %s"6:prints" 1*print ")"   ; in the strict order of their provers
+print           = "(" text            ; the prover
+                      text            ; the version of the solver
+                      bytes           ; the Driver hash
+                      bytes           ; the Transformation_Pipeline hash
+                      hash            ; the Task_Hash; the print is the file goals/<its hex><extension>
+                      text            ; the extension of the file that the solver reads
+                  ")"
+; An entry has a hardness class or the canary flag, never both.
+hardness        = "(" %s"8:hardness" [ class optional-number number ] ")"
+                                      ; the median time to a proof in microseconds, none without a proof,
+                                      ; and the number of repetitions with a proof: all of them for
+                                      ; proved-hard, fewer for unsolved
+class           = %s"11:proved-hard" / %s"8:unsolved"
+canary          = "(" %s"6:canary" [ text ] ")"   ; the reference to the invalidity witness
+optional-number = "(" [number] ")"
+
+; Shared rules. Every value is a canonical S-expression
+; (canonical-sexp.abnf): an atom is its length in decimal, a colon and
+; that many octets; a list has no whitespace between its items.
+
+hash    = %s"32:" 32OCTET
+number  = atom                        ; its octets are a decimal number below 2^64 without leading zeros
+text    = atom                        ; its octets are UTF-8
+bytes   = atom
+atom    = length ":" *OCTET           ; exactly <length> octets follow the colon
+length  = "0" / (%x31-39 *DIGIT)
+DIGIT   = %x30-39
+OCTET   = %x00-FF

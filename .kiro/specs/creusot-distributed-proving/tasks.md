@@ -465,46 +465,54 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
 
 ### Stage 2: dp-evaluation, corpus milestone
 
-- [ ] 12. Implement the Corpus_Exporter and the CI corpus
-  - [-] 12.1 Implement the corpus configuration and metadata formats
+- [x] 12. Implement the Corpus_Exporter and the CI corpus
+  - [x] 12.1 Implement the corpus configuration and metadata formats
     - Corpus configuration (projects at pinned commits, license allow-list, CI selection rule field of OQ-N50, reference Portfolio); corpus metadata and exclusion-list codecs in dp-formats with their grammars, round-trip cases in `crates/dp-formats/tests/roundtrip.rs` (P6.1.3), `fuzz/corpus_metadata/` (run by `ci/fuzz-smoke` and `sched/fuzz-nightly`) and registry entries; pre-registration template `eval/rq/templates/corpus.toml` with the R6.2 criterion 17 fields and `<TBD-1>`, `<TBD-16>`, `<TBD-36>`, `<TBD-17>` as named placeholders, which the parser reports as missing fields for any non-smoke run
     - As built so far: `eval/corpus/corpus.toml` (Creusot's examples and CreuSAT at pinned commits), `eval/scripts/corpus_hardness.py`, `DP_RECORD` and `DP_EXPORT_DIR` in dp-frontend, and an exploratory run in `eval/raw/exploratory-2026-11-17/`. Finding: every goal of both sources is proved by the default strategy (CreuSAT: 601 goals, 587 by the first sequential pass, 14 after it, none unsolved), so neither source has goals beyond the default strategy's reach. Open: the exporter proper, hardness classes with `<TBD-16>` and `<TBD-36>`, metadata, releases, licenses
     - Per-prover measurement (2026-11-18): `DP_MATRIX_SECONDS` makes dp-frontend also run every prover alone on every goal that gets a prover call and record the outcome; `eval/scripts/prover_matrix.py` classifies the goals. Exploratory run in `eval/raw/matrix-2026-11-18/`: of 2179 goals of Creusot's examples the first prover of the order does not prove 296 alone (224 are proved by a later prover, 72 by no single prover); of 748 goals of CreuSAT, 33 (24 and 9). These goals, listed with their Task_Hashes in `matrix/hard.jsonl`, are the candidates for the hard part of the corpus. Open: a run on a quiet machine, the check that why3find calls the provers in the order of `why3find.json`, and the selection as a pinned release
+    - As built (2026-12-11): the corpus configuration `eval/corpus/corpus.toml`, read by `eval/corpus/config.py`, names the two sources with their licenses, the allow-list, the reference Portfolio (alt-ergo, cvc4, cvc5, z3), the CI selection rule (per project, the cheapest hard Goals first, at most 8 and within 60 s) and the source of the Canary_Goals. The codecs of the metadata and of the exclusion list are `crates/dp-formats/src/corpus.rs` (canonical S-expressions; a file that has a Goal twice, a candidate with two reasons, or a canary flag together with a hardness class is refused), with the grammars `docs/formats/corpus-metadata.abnf` and `corpus-exclusions.abnf`, the limits `CORPUS_METADATA` and `CORPUS_EXCLUSIONS`, two registry entries, the round-trip cases `corpus_metadata` and `corpus_exclusions` of `roundtrip.rs`, the generator `gen::corpus` and the target `fuzz/corpus_metadata/`. The template is `eval/rq/templates/corpus.toml`; `eval/scripts/corpus_hardness/prereg.py` reports a field that is absent or that holds a placeholder as missing, and starts no run other than a smoke run. The exploratory script moved to `eval/scripts/prove_files.py`
     - _Requirements: 26.2, 26.3, 27.2, 27.17, 39.1, 39.4, 39.7_
     - _Properties: 34, 38_
 
-  - [ ] 12.2 Implement the Corpus_Exporter (`eval/corpus/`, C19)
+  - [x] 12.2 Implement the Corpus_Exporter (`eval/corpus/`, C19)
     - Drives dp-frontend in dispatch mode to capture the exact Printed_Goal of every candidate for each Driver and Transformation_Pipeline of the reference Portfolio; records metadata; applies hardness selection and the license rule; exclusion list with one reason each; every Canary_Goal with the canary flag; canonical release whose version is its content hash; CI corpus by the selection rule plus every Canary_Goal
+    - As built (2026-12-11): the Front_End, with `DP_EXPORT_DIR` and `DP_EXPORT_INDEX`, prints every Goal that gets a prover call for every prover of the project and writes one index line per print (Goal_Hash, Driver hash, Task_Hash). `eval/corpus/release.py` makes the release as a function of the configuration and of one measurement: `metadata.csexp`, `exclusions.csexp`, `goals/`, `VERSION` (the hash of the first two; the prints are named by their hashes in the metadata) and the CI corpus `ci/`, which also holds the source file of each of its entries. `eval/corpus/export.py` is the command. Decisions: a candidate is a Goal of a file before any tactic; the time to a proof is the prover time of the whole proof search; the reasons of an exclusion are tried in the order license, not hard, export failure; a Canary_Goal that was proved or that has no print stops the export. Open: the Canary_Goals of a release are the 12 hand-written ones of `tests/canaries/goals/canaries.mlw`. Those that the Canary_Suite makes from Rust (4 functions and the mutants) are not exported, because their Coma files need Creusot to be generated, and no canary is generated from the source projects themselves
     - _Requirements: 26.1, 26.2, 26.3, 26.5, 26.6, 26.7, 26.8, 26.9, 26.10_
     - _Properties: 38_
 
-  - [ ] 12.3 Write the hardness measurement script (`eval/scripts/corpus_hardness/`)
+  - [x] 12.3 Write the hardness measurement script (`eval/scripts/corpus_hardness/`)
     - Pinned dependencies, derived seeds, `<TBD-17>` repetitions, thresholds `<TBD-16>` and `<TBD-36>`, run manifest `eval/raw/corpus/<run-id>/manifest.json` and raw records `eval/raw/corpus/<run-id>/records.jsonl` (canonical JSON); reads `eval/rq/corpus.toml` and refuses a non-smoke run while that file is absent
+    - As built (2026-12-11): `python3 eval/scripts/corpus_hardness fetch|run` (`measure.py`, `prereg.py`, `derive.py`). `run` proves every file from scratch once per repetition through the Front_End, with the pre-registered budget and limit in the project's `why3find.json`, and writes `manifest.json`, `records.jsonl`, `candidates.jsonl` and `goals/`. Seeds: with `DP_RUN_SEED` and `DP_REPETITION` the Front_End runs a local prover with `derived_seed` of `crates/dp-shell/src/solver.rs`; the script computes the same value in Python and fails the run on a difference. Alt-Ergo has no seed option in this build and is recorded as unseeded. A proved canary or a fault gives the status failed, a file without a measurement the status incomplete. Not recorded: the Calibrations (the manifest says so), and the solver binary hash per Job (the manifest has the pinned hashes of the Lock_File, which the Front_End checks before every run)
     - _Requirements: 26.4, 28.1, 28.2, 28.3, 28.4, 28.9_
     - _Properties: 38_
 
-  - [ ] 12.4 Write the corpus tests
+  - [x] 12.4 Write the corpus tests
     - **Property 38: The corpus is exact, deterministic and complete** (P-ID tests)
     - `eval/corpus/tests/` for P6.1.2 and P6.1.4 to P6.1.7: byte-identical exports, version identifiers, hard-exactly selection, canary inclusion, one exclusion reason per candidate
+    - As built (2026-12-11): `eval/corpus/tests/test_release.py` over the generated inputs of `fixtures.py` (licenses inside and outside the allow-list, every kind of repetition, every way in which a print is broken, canaries), with the rule hard written a second time from the requirement's text; 11 faults put into `release.py` one at a time were each caught
     - **Validates: Requirements 26.2, 26.3, 26.4, 26.5, 26.6, 26.7, 26.8, 26.9, 26.10**
 
-  - [ ] 12.5 Write the export differential test
+  - [x] 12.5 Write the export differential test
     - **Property 38: The corpus is exact, deterministic and complete** (exactness part)
     - `tests/diff/export_vs_why3find/`: dispatch-mode prints equal the bytes captured from unmodified why3find and hash to the recorded Task_Hash
+    - As built (2026-12-11): every prover is replaced by a program that keeps a copy of the file that it is given and then runs the real prover; each file of the CI corpus is proved once per prover by unmodified why3find, without tactics. For the 28 entries, the 112 prints of this build in dispatch mode have the recorded Task_Hashes, are the files of the corpus and are among the copies. A second test, without tools, checks that the CI corpus decodes and that each print hashes to its name
     - **Validates: Requirements 26.1**
 
-  - [ ] 12.6 Write the umbrella property test for Property 38
+  - [x] 12.6 Write the umbrella property test for Property 38
     - **Property 38: The corpus is exact, deterministic and complete**
     - `property_38_corpus_exact` in `eval/corpus/tests/` over generated pinned-input fixtures
+    - As built (2026-12-11): `test_property_38_corpus_exact` in `eval/corpus/tests/test_property_38.py`, 1000 cases
     - **Validates: Requirements 26.1, 26.4, 26.8, 26.9**
 
-  - [ ] 12.7 Generate the bootstrap CI corpus and the full-corpus canary job
+  - [x] 12.7 Generate the bootstrap CI corpus and the full-corpus canary job
     - Script that runs the exporter with the smoke flag and the test-only parameter file `eval/tests/fixtures/smoke-params.toml` (test values, not proposals for the TBDs, never eligible) and commits the CI corpus; one configuration entry that every `tests/diff/` suite reads; `sched/canaries-full` generates the Canary_Suite from the full corpus release
+    - As built (2026-12-11): `eval/corpus/bootstrap.sh` fetches the sources, runs the smoke measurement and puts the CI corpus in `eval/corpus/ci/`. Run `smoke-2026-12-12` (the date is UTC) on this Mac: 207 files, 4082 candidates, no file without a measurement, no canary proved, no seed fault; raw data without the prints in `eval/raw/corpus/smoke-2026-12-12/`. Its release has 137 hard Goals (129 proved-hard, 8 unsolved, under the test values 0.2 s, 1 s, 5 s and one repetition) and the 12 canaries; 3933 candidates are excluded as not hard. The CI corpus has 28 entries: 8 of each source and the 12 canaries, 7.5 MB. These classes are test values on a busy machine and say nothing about the corpus. The entry is `ci_corpus` of `tests/diff/corpus.toml`, read by `dp_diff::ci_corpus()`. Open: of the suites of `tests/diff/`, only `export_vs_why3find/` runs on the CI corpus; `legacy_compat/`, `legacy_reader/`, `cache_on_off/` and `label_lean_vs_rust/` still run on their own inputs. `sched/canaries-full` runs the harness with a test (`tests/canaries/corpus.rs`) that the Canary_Goals of the release are those of the suite, from the same file; without a full release it checks the CI corpus and says so
     - _Requirements: 26.10, 33.11_
     - _Properties: 32, 38_
 
-  - [ ] 12.8 Extend the scope-switch self-test to R6.1's deferred state
+  - [x] 12.8 Extend the scope-switch self-test to R6.1's deferred state
     - R6.1's last artifact is the filled pre-registration `eval/rq/corpus.toml`, which needs decided `<TBD-1>`, `<TBD-16>`, `<TBD-17>` and `<TBD-36>` values and is outside this plan, so R6.1 stays deferred; seeded cases in the self-test of task 2.3: with the file absent, R6.1 deferred passes and R6.1 in scope fails (R7.11 criterion 2); adding a fixture `eval/rq/corpus.toml` without switching R6.1 fails (criterion 12)
+    - As built (2026-12-11): `r6_1_is_deferred_for_its_pre_registration_alone` in `tools/traceability-check/tests/self_test.rs`; it also holds that `eval/rq/corpus.toml` is the only artifact of R6.1 that is missing
     - _Requirements: 40.2, 40.12_
     - _Properties: 37_
 

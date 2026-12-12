@@ -30,8 +30,14 @@ pub const EVENT_TRACE: usize = 1 << 28;
 /// The project configuration `dp.toml`.
 pub const SOLVER_CONFIGURATION: usize = 1 << 20;
 
+/// The metadata of a corpus release: one entry per exported Goal_Version.
+pub const CORPUS_METADATA: usize = 1 << 26;
+/// The exclusion list of a corpus release: one line per candidate that is
+/// not exported.
+pub const CORPUS_EXCLUSIONS: usize = 1 << 26;
+
 /// The formats of the registry by name, with their limits.
-pub const REGISTERED: [(&str, usize); 10] = [
+pub const REGISTERED: [(&str, usize); 12] = [
     ("result-message", RESULT_MESSAGE),
     ("cache-entry", CACHE_ENTRY),
     ("proofjson-extension", PROOFJSON_EXTENSION),
@@ -42,6 +48,8 @@ pub const REGISTERED: [(&str, usize); 10] = [
     ("dispatch", DISPATCH),
     ("event-trace", EVENT_TRACE),
     ("solver-configuration", SOLVER_CONFIGURATION),
+    ("corpus-metadata", CORPUS_METADATA),
+    ("corpus-exclusions", CORPUS_EXCLUSIONS),
 ];
 
 // Formats that the registry lists as pending, and files that only the

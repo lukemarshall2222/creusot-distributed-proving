@@ -139,6 +139,47 @@ pub fn with_seed(command: &str, seed: u64) -> String {
     out.join(" ")
 }
 
+/// The number of seeds that the solver of `command` takes, if it has a
+/// known seed option: its seeds are the numbers below that. `None` for a
+/// solver that runs unseeded.
+pub fn seed_range(command: &str) -> Option<u64> {
+    let program = words(command).into_iter().next()?;
+    match program.rsplit('/').next().unwrap_or(&program) {
+        // An unsigned 32-bit option.
+        "z3" => Some(1 << 32),
+        // `--seed` is a 64-bit option; the same range as Z3 is used.
+        "cvc5" | "cvc4" => Some(1 << 32),
+        _ => None,
+    }
+}
+
+/// The domain tag of the derived seeds.
+pub const TAG_SEED: &str = "dp/seed/v1";
+
+/// `derive(s, c, g, i)` of R6.3 criterion 2: the seed of repetition
+/// `repetition` of a run of the prover `prover` (as why3find names it,
+/// with the seed that its command configures) on the Goal with the hash
+/// `goal`, under the run seed `run`. The hash of the five values is
+/// reduced to the seed range of the solver; `None` for a solver that takes
+/// no seed option, whose run is recorded as unseeded.
+pub fn derived_seed(command: &str, run: u64, prover: &str, goal: &dp_formats::hash::Hash, repetition: u64) -> Option<u64> {
+    use dp_formats::sexp::Sexp;
+    let range = seed_range(command)?;
+    let n = |v: u64| Sexp::atom(v.to_string());
+    let configured = configured_seed(command).map_or_else(|| Sexp::list([]), |seed| Sexp::list([n(seed)]));
+    let hash = dp_formats::hash::h(TAG_SEED, &[n(run), Sexp::atom(prover), configured, Sexp::atom(goal.0), n(repetition)]);
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&hash.0[..8]);
+    Some(u64::from_be_bytes(first) % range)
+}
+
+/// The seed that a command line sets, if it sets one.
+pub fn configured_seed(command: &str) -> Option<u64> {
+    words(command).iter().find_map(|w| {
+        w.strip_prefix("--seed=").or_else(|| w.split_once("random_seed=").map(|(_, v)| v)).and_then(|v| v.parse().ok())
+    })
+}
+
 /// A solver process that is running.
 pub struct Run {
     child: Child,
@@ -332,6 +373,35 @@ mod tests {
             "z3 -smt2 -T:%t sat.random_seed=7 nlsat.randomize=false smt.random_seed=7 -st %f"
         );
         assert_eq!(with_seed("'/a b/z3' -smt2 %f", 7), "'/a b/z3' -smt2 %f sat.random_seed=7 smt.random_seed=7");
+    }
+
+    // R6.3 criterion 2: the derived seed is a function of the run seed, the
+    // prover with its configured seed, the Goal and the repetition, within
+    // the solver's range; a solver without a seed option runs unseeded.
+    #[test]
+    fn a_derived_seed_depends_on_each_of_its_five_values() {
+        let (g, other) = (dp_formats::hash::Hash([1; 32]), dp_formats::hash::Hash([2; 32]));
+        let z3 = "z3 -smt2 -T:%t sat.random_seed=42 smt.random_seed=42 %f";
+        let base = derived_seed(z3, 5, "z3@4.15", &g, 0).unwrap();
+        assert_eq!(derived_seed(z3, 5, "z3@4.15", &g, 0), Some(base));
+        assert!(base < 1 << 32);
+        let others = [
+            derived_seed(z3, 6, "z3@4.15", &g, 0),
+            derived_seed(z3, 5, "z3@4.16", &g, 0),
+            derived_seed("z3 -smt2 sat.random_seed=43 %f", 5, "z3@4.15", &g, 0),
+            derived_seed(z3, 5, "z3@4.15", &other, 0),
+            derived_seed(z3, 5, "z3@4.15", &g, 1),
+        ];
+        for seed in others {
+            assert_ne!(seed, Some(base));
+        }
+        assert_eq!(configured_seed(z3), Some(42));
+        assert_eq!(configured_seed("cvc5 --seed=9 %f"), Some(9));
+        assert_eq!(configured_seed("cvc5 %f"), None);
+        assert!(derived_seed("/nix/store/x/bin/cvc5 --lang=smt2 %f", 5, "cvc5", &g, 0).is_some());
+        assert_eq!(derived_seed("alt-ergo %f", 5, "alt-ergo", &g, 0), None);
+        // The value is fixed: the hardness script computes the same one.
+        assert_eq!(base, 2_280_083_554);
         assert_eq!(
             with_seed("cvc5 --stats-internal --tlimit=%T %f", 3),
             "cvc5 --stats-internal --tlimit=%T --seed=3 %f"

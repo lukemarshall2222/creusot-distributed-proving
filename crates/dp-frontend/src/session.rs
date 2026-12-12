@@ -155,6 +155,14 @@ pub struct Config {
     /// When set, every Printed_Goal that a prover call runs on is written to
     /// this directory, named by its Task_Hash.
     pub export: Option<PathBuf>,
+    /// Corpus export (R6.1 criterion 1): with `export`, every Goal that
+    /// gets a prover call is printed for every prover of the project, and
+    /// one line per print is appended to this file.
+    pub export_index: Option<PathBuf>,
+    /// Evaluation runs (R6.3 criterion 2): the run seed and the number of
+    /// the repetition. A local run of a prover that takes a seed option
+    /// then gets the seed derived from them, its prover and its Goal.
+    pub run_seed: Option<(u64, u64)>,
     /// Where the event trace goes and how much of it is kept (R1.5 criteria
     /// 18 and 19).
     pub trace: Option<(PathBuf, Retention)>,
@@ -246,6 +254,8 @@ struct Goal {
     path: String,
     /// The tactic steps from the root Goal.
     steps: Vec<(String, u32)>,
+    /// The Goal_Hash, when a corpus export or an evaluation run needs it.
+    goal_hash: Option<Hash>,
     /// The non-proof outcomes of the runs on the Goal, for its final label.
     outcomes: Vec<Outcome>,
     /// The replay fields of the run that proved the Goal.
@@ -351,6 +361,12 @@ pub struct Session<E: Env, W: Why3find> {
     /// file store of the environment.
     record: Option<PathBuf>,
     export: Option<PathBuf>,
+    export_index: Option<PathBuf>,
+    /// The Goals whose prints are in the export index.
+    exported: std::collections::BTreeSet<String>,
+    run_seed: Option<(u64, u64)>,
+    /// The derived seeds of the local runs of an evaluation run.
+    run_seeds: BTreeMap<CallId, u64>,
     /// Wall-clock time by activity, for the summary line.
     spent: BTreeMap<&'static str, Duration>,
     counts: BTreeMap<String, u64>,
@@ -897,8 +913,20 @@ impl<E: Env, W: Why3find> Session<E, W> {
         let velocity = self.velocity(&prover_name)?;
         let prover = self.prover(&prover_name)?;
         let (exe, program, pinned) = (prover.exe.clone(), prover.program.clone(), prover.pinned);
+        // R6.3 criterion 2: in an evaluation run the seed of the prover's
+        // configuration gives way to the one derived from the run seed.
+        let seed = match (self.run_seed, self.goals[&gid].goal_hash) {
+            (Some((run, repetition)), Some(goal)) => {
+                solver::derived_seed(&prover.info.command, run, &prover.info.prover, &goal, repetition)
+            }
+            _ => None,
+        };
+        let command = match seed {
+            Some(seed) => solver::with_seed(&prover.info.command, seed),
+            None => prover.info.command.clone(),
+        };
         let spec = RunSpec::solver(
-            prover.info.command.clone(),
+            command,
             printed.bytes.clone(),
             prover.info.extension.clone(),
             calibration::scale(micros, velocity).max(1),
@@ -909,6 +937,9 @@ impl<E: Env, W: Why3find> Session<E, W> {
         let mismatch = binary_hash != pinned;
         let local_micros = calibration::scale(micros, velocity);
         self.env.start(call, &exe, &spec)?;
+        if let Some(seed) = seed {
+            self.run_seeds.insert(call, seed);
+        }
         let prover = self.prover(&prover_name)?;
         if let Some(dir) = &self.export {
             let file = dir.join(format!("{}{}", task_hash.to_hex(), prover.info.extension));
@@ -1404,6 +1435,60 @@ impl<E: Env, W: Why3find> Session<E, W> {
         self.stored.remove(&call);
     }
 
+    // ---- Corpus export ------------------------------------------------------
+
+    /// The prints of a Goal that gets its first prover call, for every
+    /// prover of the project (R6.1 criterion 1): each print is a file of
+    /// the export directory, named by its Task_Hash, and a line of the
+    /// export index. A prover whose driver does not print the Goal as one
+    /// task has a line and no file.
+    fn export_candidate(&mut self, gid: &str) -> Result<(), SessionError> {
+        let (Some(index), Some(dir)) = (self.export_index.clone(), self.export.clone()) else { return Ok(()) };
+        if !self.exported.insert(gid.to_string()) {
+            return Ok(());
+        }
+        use dp_formats::cjson::Json;
+        self.load_provers()?;
+        let provers: Vec<String> = self.provers.as_ref().expect("loaded").keys().cloned().collect();
+        for prover_name in provers {
+            let (printed, task_hash) = self.print_local(gid, &prover_name)?;
+            let prover = self.prover(&prover_name)?;
+            let (extension, digest, version, command) = (
+                prover.info.extension.clone(),
+                prover.info.digest.clone(),
+                prover.version.clone(),
+                prover.info.command.clone(),
+            );
+            if printed.tasks == 1 {
+                let file = dir.join(format!("{}{extension}", task_hash.to_hex()));
+                if self.env.read_file(&file).is_err() {
+                    self.env.write_file(&file, &printed.bytes)?;
+                }
+            }
+            let goal = &self.goals[gid];
+            let line = record_line(&[
+                ("file", Json::string(&goal.file)),
+                ("theory", Json::string(&goal.theory)),
+                ("goal", Json::string(&goal.name)),
+                ("path", Json::string(&goal.path)),
+                ("depth", record_number(goal.steps.len() as u64)),
+                ("goal_hash", Json::string(goal.goal_hash.map(Hash::to_hex).unwrap_or_default())),
+                ("prover", Json::string(&prover_name)),
+                ("version", Json::string(&version)),
+                // The command line as configured: its seed option, if
+                // any, is one of the values of a derived seed.
+                ("command", Json::string(&command)),
+                ("driver", Json::string(&digest)),
+                ("pipeline", Json::string("")),
+                ("extension", Json::string(&extension)),
+                ("tasks", record_number(u64::from(printed.tasks))),
+                ("task_hash", Json::string(task_hash.to_hex())),
+            ]);
+            self.env.append_file(&index, &line)?;
+        }
+        Ok(())
+    }
+
     // ---- Measurement runs (corpus mode) --------------------------------------
 
     /// Queues one run of every prover on a Goal that gets its first call.
@@ -1570,7 +1655,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
             _ => return Ok(()),
         };
         let (place, seed) = match &finished.source {
-            Source::Local { .. } => ("local", None),
+            Source::Local { .. } => ("local", self.run_seeds.get(&finished.call).copied()),
             Source::Worker { seed, .. } => ("worker", Some(*seed)),
             Source::Cache { .. } => ("cache", None),
         };
@@ -1849,8 +1934,10 @@ impl<E: Env, W: Why3find> Session<E, W> {
             FromWhy3find::Hello { version } => {
                 Err(SessionError::Unsupported(format!("dispatch protocol version {version}")))
             }
-            FromWhy3find::Goal { gid, file, theory, name, path, .. } => {
+            FromWhy3find::Goal { gid, file, theory, name, path, task } => {
                 let id = self.goals.len() as u64;
+                let goal_hash =
+                    (self.export_index.is_some() || self.run_seed.is_some()).then(|| hash::goal_hash(&task));
                 let steps: Vec<_> = path.iter().map(|p| (p.tactic.clone(), p.index)).collect();
                 let path = path.iter().map(|p| format!("{}.{}", p.tactic, p.index)).collect::<Vec<_>>().join("/");
                 self.goals.insert(
@@ -1862,6 +1949,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                         name,
                         path,
                         steps,
+                        goal_hash,
                         outcomes: Vec::new(),
                         replay: None,
                         invalid: Vec::new(),
@@ -1881,6 +1969,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 let prover_id = self.intern(&format!("call-prover:{prover}"));
                 self.call_ids.insert(rid.clone(), call);
                 self.measure(&gid)?;
+                self.export_candidate(&gid)?;
                 // The budget of the first pass is the limit of its calls
                 // from here on: for the run, for the Cache_Key and for the
                 // answer (R1.2 criterion 6).
@@ -2123,6 +2212,10 @@ impl<E: Env, W: Why3find> Session<E, W> {
             use_cache: !config.args.iter().any(|a| a == "--no-cache"),
             record: config.record.clone(),
             export: config.export.clone(),
+            export_index: config.export_index.clone(),
+            exported: std::collections::BTreeSet::new(),
+            run_seed: config.run_seed,
+            run_seeds: BTreeMap::new(),
             spent: BTreeMap::new(),
             counts: BTreeMap::new(),
             cache_hits: 0,

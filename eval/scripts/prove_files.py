@@ -3,7 +3,7 @@
 project from scratch and records, per goal, whether it was proved and what it
 took.
 
-    corpus_hardness.py --prover PROGRAM --project DIR --out DIR [--files-from FILE]
+    prove_files.py --prover PROGRAM --project DIR --out DIR [--files-from FILE]
                        [--file-timeout SECONDS] [--export] [--env NAME=VALUE ...] [FILE.coma ...]
 
 PROGRAM is `dp-frontend` or unmodified `why3find`. DIR holds a why3find.json

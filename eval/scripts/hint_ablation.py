@@ -7,7 +7,7 @@ project is made in which that function has none; nothing else is changed.
 Each variant is translated to Coma again, and the Coma files that the change
 touched are proved in the original and in the ablated version, with every
 prover alone on every goal (`DP_MATRIX_SECONDS` of dp-frontend, through
-`corpus_hardness.py`): first at a short limit, then at a long limit on the
+`prove_files.py`): first at a short limit, then at a long limit on the
 files that have a goal that no prover proved at the short one.
 
     hint_ablation.py scan      --src DIR --out DIR [--crates A,B,...]
@@ -27,7 +27,7 @@ Output, under --out:
   patches/<id>.diff       the change of each variant
   translate.jsonl         per variant: compiled or not and why, the Coma files it changed
   original-<N>s/, ablated-<N>s/
-                          the output of corpus_hardness.py at the limit N:
+                          the output of prove_files.py at the limit N:
                           records/ (one line per prover run), goals.jsonl, runs.jsonl
   goals.jsonl             one line per goal of either version, with its class
   hard.jsonl              the hard goals of the ablated versions
@@ -381,7 +381,7 @@ def variants(out):
 
 
 def matrix_runs(directory):
-    """Per goal of a corpus_hardness output: the run of every prover."""
+    """Per goal of a prove_files.py output: the run of every prover."""
     goals = collections.OrderedDict()
     records = os.path.join(directory, "records")
     if not os.path.isdir(records):
@@ -429,7 +429,7 @@ def measure(args):
                 if rel in done_files(directory):
                     break
                 p = subprocess.run(
-                    [sys.executable, os.path.join(HERE, "corpus_hardness.py"), "--prover", args.frontend,
+                    [sys.executable, os.path.join(HERE, "prove_files.py"), "--prover", args.frontend,
                      "--project", os.path.join(args.work, version), "--out", directory,
                      "--file-timeout", str(args.file_timeout), "--env", "DP_MATRIX_SECONDS=%d" % seconds, rel],
                     capture_output=True)

@@ -547,3 +547,41 @@ fn a_row_that_stage_1_switched_cannot_be_set_back_or_lose_an_artifact() {
     }
     assert!(deleted >= 6, "{deleted} artifacts");
 }
+
+// Criteria 2 and 12 for R6.1 (plan task 12.8). Every artifact of R6.1
+// exists but the last: the pre-registration `eval/rq/corpus.toml`, which
+// needs decided values of `<TBD-1>`, `<TBD-16>`, `<TBD-17>` and
+// `<TBD-36>`. So R6.1 is deferred, and that passes; in scope without the
+// file it fails; and a commit that adds the file must switch the row.
+#[test]
+fn r6_1_is_deferred_for_its_pre_registration_alone() {
+    const PREREGISTRATION: &str = "eval/rq/corpus.toml";
+    let inputs = repository();
+    let row = table(&inputs).row.into_iter().find(|r| r.req == "R6.1").expect("R6.1 has a row");
+    assert_eq!(row.scope, "deferred");
+    let missing: Vec<&String> = row.artifacts.iter().filter(|a| !exists(&inputs, a)).collect();
+    assert_eq!(missing, [PREREGISTRATION], "what R6.1 still lacks");
+    // Deferred, with the file absent: nothing is said about the row.
+    let problems = changed(|_| {});
+    assert!(!problems.iter().any(|p| p.starts_with("R6.1: ")), "{problems:#?}");
+    // In scope, with the file absent (criterion 2).
+    let problems = changed(|copy| {
+        edit_table(copy, |t| t.row.iter_mut().find(|r| r.req == "R6.1").unwrap().scope = "in scope".into())
+    });
+    fails(&problems, &format!("R6.1: in scope, and its artifact {PREREGISTRATION} does not exist"));
+    // The file added, as a fixture, and the row not switched (criterion 12).
+    let problems = changed(|copy| add(copy, PREREGISTRATION));
+    fails(&problems, "R6.1: deferred, but every artifact");
+    assert!(problems.iter().all(|p| p.starts_with("R6.1: ")), "{problems:#?}");
+    // Added and switched in one commit: neither of the two.
+    let problems = changed(|copy| {
+        add(copy, PREREGISTRATION);
+        edit_table(copy, |t| t.row.iter_mut().find(|r| r.req == "R6.1").unwrap().scope = "in scope".into());
+    });
+    assert!(
+        !problems.iter().any(|p| p.starts_with("R6.1: deferred") || p.contains(PREREGISTRATION)),
+        "{problems:#?}"
+    );
+    // The template is no pre-registration: it does not count as the file.
+    assert!(exists(&inputs, "eval/rq/templates/corpus.toml"), "the template of the pre-registration");
+}
