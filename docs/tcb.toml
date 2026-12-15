@@ -88,13 +88,13 @@ reason = "Checks verdict_sound and the reference definitions that the Rust decis
 name = "tlc"
 trusted_for = "the protocol models, no label"
 items = ["NG-4"]
-reason = "Model-checks Coordinator.tla and Cluster.tla and validates traces of the Coordinator's shell."
+reason = "Model-checks Coordinator.tla, Acceptance.tla and Cluster.tla and validates traces of the Coordinator's shell."
 
 [[tool]]
 name = "apalache"
-trusted_for = "nothing yet"
+trusted_for = "bounded checks of the protocol model, no label"
 items = ["NG-4"]
-reason = "Pinned for the nightly bounded checks of the protocol models; no specification has an Apalache configuration yet."
+reason = "Checks the safety properties of Coordinator.tla nightly, for a few steps, with more Goals, Workers and faults than TLC enumerates."
 
 [[tool]]
 name = "kani"

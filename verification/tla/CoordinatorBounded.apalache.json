@@ -1,0 +1,10 @@
+{
+  "checker": {
+    "cinit": "ConstInit",
+    "init": "Connected",
+    "next": "Next",
+    "inv": ["Invariants", "StepInvariants"],
+    "length": 5,
+    "no-deadlock": true
+  }
+}

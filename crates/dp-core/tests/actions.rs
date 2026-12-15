@@ -59,6 +59,15 @@ fn the_action_table_is_current_and_names_actions_of_the_specification() {
         }
     }
     assert!(mapped >= 9, "{mapped} actions of the specification");
+    // Every name is an action of the protocol model as well.
+    let protocol = std::fs::read_to_string(tla.join("Coordinator.tla")).unwrap();
+    for action in TlaAction::ALL {
+        let name = action.name();
+        let defined = protocol
+            .lines()
+            .any(|l| l.strip_prefix(name).is_some_and(|rest| rest.starts_with('(') || rest.trim_start().starts_with("==")));
+        assert!(defined, "Coordinator.tla defines no action {name}");
+    }
     // The steps that every Coordinator trace has are among them.
     for (action, spec) in [(TlaAction::Submit, "Submit"), (TlaAction::Assign, "Assign"), (TlaAction::PeerLost, "PeerLost")] {
         assert_eq!(action.spec(), spec);

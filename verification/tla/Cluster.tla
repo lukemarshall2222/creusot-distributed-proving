@@ -10,7 +10,9 @@
 
    What the model leaves out: time. A peer is lost when the machine says so
    (a closed connection or a silence); heartbeats change nothing here. The
-   soundness of labels is not this model's subject: see Coordinator.tla. *)
+   soundness of labels is not this model's subject: see Acceptance.tla. The
+   protocol that the requirements ask for, with the Front_End, the Workers and
+   the network, is Coordinator.tla. *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS

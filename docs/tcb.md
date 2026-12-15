@@ -17,8 +17,8 @@ Generated from `docs/tcb.toml` by `tcb-check --write`; do not edit.
 | why3 | every label | NG-2 | Generates the verification conditions, applies the transformations and prints every Goal with the pinned drivers. |
 | carcara | nothing yet | NG-4 | The checker of Alethe proofs. Pinned for the Carcara route of stage 5; no label rests on it until that route exists. |
 | lean | the metatheorems, no label | NG-4 | Checks verdict_sound and the reference definitions that the Rust decision functions are compared with. |
-| tlc | the protocol models, no label | NG-4 | Model-checks Coordinator.tla and Cluster.tla and validates traces of the Coordinator's shell. |
-| apalache | nothing yet | NG-4 | Pinned for the nightly bounded checks of the protocol models; no specification has an Apalache configuration yet. |
+| tlc | the protocol models, no label | NG-4 | Model-checks Coordinator.tla, Acceptance.tla and Cluster.tla and validates traces of the Coordinator's shell. |
+| apalache | bounded checks of the protocol model, no label | NG-4 | Checks the safety properties of Coordinator.tla nightly, for a few steps, with more Goals, Workers and faults than TLC enumerates. |
 | kani | bounded checks of dp-core, no label | NG-4 | Checks the compiled arithmetic of scale and the comparison of Cache_Key encodings within recorded bounds. |
 | cargo-mutants | the mutation gate, no label | NG-4 | Makes the mutants that the tests of the soundness-critical functions must catch. |
 | rust-toolchain | every label | NG-4 | Compiles the System: the decision core that Creusot proves is trusted as compiled. |
