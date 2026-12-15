@@ -108,7 +108,7 @@ size_limit = "67108864"
 [[pending]]
 name = "worker-registry"
 missing = ["grammar", "fuzz"]
-reason = "R1.3 is in scope. The registry is read and its signature checked in crates/dp-formats/src/cluster.rs, with a property test; plan task 13 adds the grammar and fuzz/worker_registry/."
+reason = "R1.3 is in scope. The registry is read and its signature checked in crates/dp-formats/src/cluster.rs, with a property test; plan task 16.1 adds the grammar and fuzz/worker_registry/."
 
 [[pending]]
 name = "checker-output"

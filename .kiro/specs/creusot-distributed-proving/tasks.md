@@ -516,10 +516,11 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - _Requirements: 40.2, 40.12_
     - _Properties: 37_
 
-- [ ] 13. Checkpoint: corpus milestone gate
+- [x] 13. Checkpoint: corpus milestone gate
   - `ci/corpus-check`, `ci/fuzz-smoke` (`fuzz/corpus_metadata/`) and `ci/diff` (including `export_vs_why3find/`) pass and `ci/traceability` is green for the in-scope rows
   - The design's gate also names an eligible `sched/eval` corpus run, and its deliverables name the first full release; both need a filled `eval/rq/corpus.toml` with decided TBD values, which is a decision rather than a coding task, so they are outside this checkpoint. The commit that adds that file must also switch R6.1 to in scope (R7.11 criterion 12)
   - Ensure all tests pass, ask the user if questions arise.
+  - Run of 2026-12-15, on aarch64-darwin in the `ci` shell, on the tree of commit `b1f07c5`, one run without reruns: `ci/corpus-check` (16 tests), `ci/fuzz-smoke` (`corpus_metadata` among its targets), `ci/diff` (`export_vs_why3find/`: the 112 prints of the 28 entries of the CI corpus equal unmodified why3find's bytes) and `ci/traceability` pass, as do purity, tcb-check, test, certs, canaries, sim, replay, integration-cluster, tlc, trace-validation, eval-smoke, lean (with `DP_REQUIRE_LEAN`) and creusot; `ci/lean-partition` and `ci/eval-report` exit with 0 but have no inputs yet. Not run on this tree: `ci/patches`, `ci/kani`, `ci/repro-build` and a mutation run (see task 11). Nothing here was run on GitHub. `ci/traceability` is green with R6.1 deferred, because `eval/rq/corpus.toml` is absent; the CI corpus comes from a smoke run, and the eligible corpus run and the first full release of the design's gate are still open. The pending entry of the Worker registry in `docs/formats/index.toml` named this task as the one that adds its grammar; it now names task 16.1
 
 ### Stage 3: dp-distribution
 
