@@ -34,5 +34,9 @@ path = "label_lean_vs_rust/main.rs"
 name = "export_vs_why3find"
 path = "export_vs_why3find/main.rs"
 
+[[test]]
+name = "dist_vs_local"
+path = "dist_vs_local/main.rs"
+
 [lints]
 workspace = true

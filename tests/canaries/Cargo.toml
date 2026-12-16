@@ -16,8 +16,13 @@ creusot-std = "0.15.0"
 [dev-dependencies]
 dp-cert.workspace = true
 dp-formats.workspace = true
-# The simulator, for the mode with an adversarial Coordinator.
+# The simulator, for the modes with an adversarial Coordinator.
 dp-sim = { path = "../sim" }
+# The test Worker and the Front_End's side of the pipeline canaries.
+dp-core.workspace = true
+dp-shell = { workspace = true, features = ["cluster"] }
+dp-frontend = { path = "../../crates/dp-frontend" }
+ed25519-dalek = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"

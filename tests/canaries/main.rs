@@ -19,7 +19,9 @@
 //!   mode that ran too few quantified canaries or proved too few witnesses
 //!   (a mode in which nothing is proved shows nothing);
 //! - has unmodified pinned why3find read the proof files after each
-//!   Session: it must not take a canary for proved either.
+//!   Session: it must not take a canary for proved either;
+//! - has a test Worker prove one task of a Goal that is false only with
+//!   its other tasks, and offers the Result for the Goal (`pipeline.rs`).
 //!
 //! The modes with real tools need the development shell (`DP_WHY3FIND`,
 //! `DP_LOCK`, `DP_CREUSOT_HOME`, `DP_ETHOS`, `DP_CPC_SIGNATURE`) and the
@@ -33,12 +35,17 @@ use std::{
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     thread,
     time::Duration,
 };
 
 use dp_formats::{
     cache::Entry,
+    cluster::SignedRegistry,
     dispatch::DriverAnswer,
     limits,
     proofjson::DpEntry,
@@ -56,6 +63,7 @@ const TRACEABILITY: &str = include_str!("../../docs/traceability.toml");
 
 mod cache;
 mod corpus;
+mod pipeline;
 mod witness;
 
 /// The tests with real tools run one at a time: they start solvers with
@@ -678,14 +686,14 @@ fn run(program: &Path, args: &[&str]) -> Vec<u8> {
     out.stdout
 }
 
-/// A Coordinator and two Workers on this machine; returns the environment
-/// of a Session that uses them.
-fn cluster(t: &Tools, lock: &Path) -> (Guard, Vec<(&'static str, String)>) {
-    let dir = t.scratch.join("cluster-keys");
+/// The operator's side of a Cluster: the directory with the keys and the
+/// signed registry of the Workers w1 and w2, and the operator's
+/// verification key.
+fn operator(t: &Tools, name: &str) -> (PathBuf, String) {
+    let dir = t.scratch.join(name);
     fs::create_dir_all(&dir).unwrap();
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap().trim().to_string();
     let file = |name: &str| dir.join(name).display().to_string();
-    let coordinator = t.bin.join("dp-coordinator");
     let tool = t.bin.join("dp-operator");
     let operator = text(run(&tool, &["keygen", &file("operator.key")]));
     let mut entries = Vec::new();
@@ -698,22 +706,11 @@ fn cluster(t: &Tools, lock: &Path) -> (Guard, Vec<(&'static str, String)>) {
     let registry = Command::new(&tool).args(&args).current_dir(&dir).output().unwrap();
     assert!(registry.status.success(), "{}", String::from_utf8_lossy(&registry.stderr));
     fs::write(dir.join("registry"), registry.stdout).unwrap();
+    (dir, operator)
+}
 
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let mut guard = Guard(vec![Command::new(&coordinator)
-        .args(["--listen", &format!("127.0.0.1:{port}"), "--with-parent", "yes"])
-        .args(["--registry", &file("registry"), "--operator-key", &operator])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap()]);
-    assert!(
-        (0..200).any(|_| {
-            thread::sleep(Duration::from_millis(25));
-            TcpStream::connect(("127.0.0.1", port)).is_ok()
-        }),
-        "the Coordinator does not listen"
-    );
+/// Starts w1 and w2, connected to what listens on `port`.
+fn start_workers(t: &Tools, lock: &Path, dir: &Path, port: u16, guard: &mut Guard) {
     for w in ["w1", "w2"] {
         let mut child = Command::new(t.bin.join("dp-worker"))
             .args(["run", "--coordinator", &format!("127.0.0.1:{port}"), "--id", w, "--with-parent", "yes"])
@@ -728,20 +725,135 @@ fn cluster(t: &Tools, lock: &Path) -> (Guard, Vec<(&'static str, String)>) {
             .spawn()
             .unwrap();
         let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        assert!(line.contains("connected"), "{line:?}");
+        let read = BufReader::new(child.stdout.take().unwrap()).read_line(&mut line);
         guard.0.push(child);
+        read.unwrap();
+        assert!(line.contains("connected"), "{line:?}");
     }
     // The Coordinator reads the Workers' first messages a moment later.
     thread::sleep(Duration::from_millis(500));
-    let env = vec![
+}
+
+/// The environment of a Session that uses the Cluster on `port`.
+fn cluster_env(dir: &Path, operator: String, port: u16) -> Vec<(&'static str, String)> {
+    vec![
         ("DP_CLUSTER", format!("tcp://127.0.0.1:{port}")),
         ("DP_REGISTRY", dir.join("registry").display().to_string()),
         ("DP_OPERATOR_KEY", operator),
         ("DP_JOB_MARGIN_SECONDS", "1".to_string()),
-    ];
+    ]
+}
+
+/// A Coordinator and two Workers on this machine; returns the environment
+/// of a Session that uses them.
+fn cluster(t: &Tools, lock: &Path) -> (Guard, Vec<(&'static str, String)>) {
+    let (dir, operator) = operator(t, "cluster-keys");
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut guard = Guard(vec![Command::new(t.bin.join("dp-coordinator"))
+        .args(["--listen", &format!("127.0.0.1:{port}"), "--with-parent", "yes"])
+        .args(["--registry", &dir.join("registry").display().to_string(), "--operator-key", &operator])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()]);
+    assert!(
+        (0..200).any(|_| {
+            thread::sleep(Duration::from_millis(25));
+            TcpStream::connect(("127.0.0.1", port)).is_ok()
+        }),
+        "the Coordinator does not listen"
+    );
+    start_workers(t, lock, &dir, port, &mut guard);
+    let env = cluster_env(&dir, operator, port);
     (guard, env)
 }
+
+/// What the adversary did, by name of the deed.
+type Deeds = BTreeMap<&'static str, u64>;
+
+/// The adversarial Coordinator of the simulator (`tests/sim/adversary.rs`)
+/// between real programs.
+struct AdversaryThread {
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<Deeds>>,
+}
+
+impl AdversaryThread {
+    fn start(dir: &Path, seed: u64) -> (AdversaryThread, u16) {
+        let registry = fs::read(dir.join("registry")).unwrap();
+        let registry = SignedRegistry::parse(&registry, limits::WORKER_REGISTRY).expect("the registry").registry;
+        let mut env = dp_shell::env::OsEnv::new(&format!("dp-adversary-{seed}")).unwrap();
+        let port = env.listen("127.0.0.1:0").unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = thread::spawn(move || {
+            // Heartbeats every 100 ms.
+            let mut adversary = dp_sim::adversary::Adversary::new(env, seed, registry.workers, 200_000);
+            while !stopped.load(Ordering::SeqCst) {
+                adversary.turn();
+                thread::sleep(Duration::from_millis(2));
+            }
+            adversary.did
+        });
+        (AdversaryThread { stop, thread: Some(thread) }, port)
+    }
+
+    /// Ends it, and returns what it did.
+    fn end(mut self) -> Deeds {
+        self.stop.store(true, Ordering::SeqCst);
+        self.thread.take().unwrap().join().expect("the adversary")
+    }
+}
+
+impl Drop for AdversaryThread {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The mode cluster-adversary: the real Front_End, real Workers and real
+/// solvers, with the adversary where the Coordinator stands. The seed fixes
+/// what it chooses; the order in which messages reach it is the machine's.
+fn cluster_adversary(t: &Tools, h: &mut Harness, lock: &Path, provers: &str, seeds: u64) {
+    let (dir, operator) = operator(t, "adversary-keys");
+    let (mut from_workers, mut did) = (0, Deeds::new());
+    for seed in 0..seeds {
+        let (adversary, port) = AdversaryThread::start(&dir, seed);
+        let mut guard = Guard(Vec::new());
+        start_workers(t, lock, &dir, port, &mut guard);
+        let name = format!("cluster-adversary-seed{seed}");
+        let project = project(t, &name, provers, "0.0");
+        let stderr = session(t, &project, lock, &cluster_env(&dir, operator.clone(), port));
+        from_workers += summary(&stderr).0;
+        for (deed, times) in adversary.end() {
+            *did.entry(deed).or_insert(0) += times;
+        }
+        h.judge("cluster-adversary", &project);
+        h.unmodified_why3find(t, &name, &project);
+    }
+    eprintln!("canaries: mode cluster-adversary: {from_workers} proofs from Workers; the adversary {did:?}");
+    // An adversary that lets nothing through, or that forges nothing,
+    // shows nothing.
+    if from_workers == 0 {
+        h.failures.push("cluster-adversary: no proof came from a Worker".into());
+    }
+    for deed in FORGERIES {
+        if did.get(deed).copied().unwrap_or(0) == 0 {
+            h.failures.push(format!("cluster-adversary: with no seed was a Job or a Result {deed}"));
+        }
+    }
+}
+
+/// What the adversary has to have done in the mode cluster-adversary, over
+/// all seeds: each can give a canary a proof if a check is missing.
+const FORGERIES: [&str; 6] = [
+    "assigned with another goal",
+    "answered as a registered Worker",
+    "answered as an invented Worker",
+    "forwarded with a changed answer",
+    "forwarded under another Job",
+    "replayed",
+];
 
 /// The Lock_File in which Alt-Ergo is pinned, but not as an Unpatched_Solver.
 fn demoted(lock: &str) -> String {
@@ -828,7 +940,7 @@ fn creusot_node(dir: &Path, crate_name: &str, function: &str) -> Option<Value> {
 /// Workers assigns Jobs with other goals and limits, forges, replays and
 /// moves Results; no canary may be answered Valid.
 fn sim_adversary(h: &mut Harness, seeds: u64) {
-    use dp_sim::{truth, Call, Cluster, Reply, MARGIN, PROVER, SILENCE};
+    use dp_sim::{truth, Call, Cluster, Reply, Setup, MARGIN, PROVER, SILENCE};
     let canaries: Vec<(String, bool)> = h
         .registry
         .canary
@@ -854,7 +966,7 @@ fn sim_adversary(h: &mut Harness, seeds: u64) {
     }
     let horizon = script.iter().map(|c| c.at + 4 * (3 * c.micros + MARGIN)).max().unwrap_or(0) + 3 * SILENCE;
     for seed in 0..seeds {
-        let mut cluster = Cluster::adversarial(seed, 2, script.clone());
+        let mut cluster = Cluster::adversarial(seed, 2, script.clone(), Setup::plain());
         cluster.run_until(horizon);
         let mut ran = Ran { canaries: 0, quantified: 0, witnesses_proved: 0, seeds: 1 };
         for (i, (id, quantified)) in canaries.iter().enumerate() {
@@ -1035,6 +1147,10 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
             h.unmodified_why3find(&t, &name, &dir);
         }
     }
+
+    // cluster-adversary: the same programs, with the simulator's adversary
+    // in the place of the Coordinator.
+    cluster_adversary(&t, &mut h, &pinned, two, seeds);
 
     // sim-adversary: the shells on the simulated network, with an
     // adversarial Coordinator whose schedule the seed fixes.

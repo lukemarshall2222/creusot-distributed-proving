@@ -6,7 +6,7 @@
 [[row]]
 req = "R1.1"
 class = "Functional"
-scope = "deferred"
+scope = "in scope"
 properties = [
     "P1.1.1",
     "P1.1.2",

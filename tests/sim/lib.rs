@@ -393,7 +393,7 @@ pub struct Cluster {
     pub world: Rc<RefCell<World>>,
     pub coordinator: Option<CoordinatorShell<SimEnv>>,
     /// In place of the Coordinator: one that is not to be trusted.
-    pub adversary: Option<adversary::Adversary>,
+    pub adversary: Option<adversary::Adversary<SimEnv>>,
     pub workers: BTreeMap<Node, WorkerShell<SimEnv>>,
     pub front_end: Session<SimEnv, Scripted>,
     /// The second Session, if the `Setup` asked for one.
@@ -704,7 +704,8 @@ impl Cluster {
         cluster.coordinator = None;
         cluster.unmodelled("the Coordinator is an adversary");
         cluster.look();
-        cluster.adversary = Some(adversary::Adversary::new(SimEnv::new(&cluster.world, COORDINATOR), seed));
+        let registered = (0..workers.max(2)).map(|i| (format!("w{}", WORKERS + i), credential(WORKERS + i))).collect();
+        cluster.adversary = Some(adversary::Adversary::new(SimEnv::new(&cluster.world, COORDINATOR), seed, registered, BEAT));
         cluster
     }
 

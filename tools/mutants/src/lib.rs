@@ -581,6 +581,30 @@ mod tests {
     }
 
     // P-ID: P7.13.2 (a crate's score may not fall below its threshold)
+    // R7.13 criterion 6 for the row of stage 3 that names a function (plan
+    // task 17.10): `accept_result` of R1.3 is a target as a function of
+    // `verdict.rs`. Without that file, or with another function of it, it
+    // is none, and `ci/traceability`, which runs this check, fails.
+    #[test]
+    fn accept_result_cannot_leave_the_targets() {
+        const FILE: &str = "crates/dp-core/src/verdict.rs";
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let expected = format!("R1.3: its function `accept_result` ({FILE}) is no target");
+        let changed = |change: fn(&mut Targets)| {
+            let (mut targets, _) = read_targets(&root).unwrap();
+            change(&mut targets);
+            check_targets(&root, &targets).unwrap()
+        };
+        assert_eq!(changed(|_| {}), Vec::<String>::new());
+        let problems = changed(|t| t.target.retain(|t| t.file != FILE));
+        assert!(problems.contains(&expected), "{problems:?}");
+        let problems = changed(|t| t.target.iter_mut().find(|t| t.file == FILE).unwrap().function = Some("label".into()));
+        assert!(problems.contains(&expected), "{problems:?}");
+        // Named by itself it is a target.
+        let problems = changed(|t| t.target.iter_mut().find(|t| t.file == FILE).unwrap().function = Some("accept_result".into()));
+        assert!(!problems.contains(&expected), "{problems:?}");
+    }
+
     #[test]
     fn a_crate_is_judged_by_the_share_of_its_mutants_that_are_caught() {
         let mutant = |file: &str, summary: &str| Mutant {

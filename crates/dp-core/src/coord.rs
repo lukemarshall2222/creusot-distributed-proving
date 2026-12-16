@@ -510,7 +510,7 @@ pub fn local_limit(job: &Job, velocity: u64) -> u64 {
 /// criterion 4).
 #[ensures((^s).registry == s.registry && (^s).front_ends == s.front_ends && (^s).config == s.config)]
 #[ensures((^s).workers@.len() == s.workers@.len() && (^s).serial == s.serial)]
-fn assign(s: &mut State, effects: &mut Vec<Effect>) {
+pub fn assign(s: &mut State, effects: &mut Vec<Effect>) {
     let _old = snapshot! { *s };
     let mut i = 0;
     #[invariant(i@ <= s.queue@.len())]

@@ -222,8 +222,12 @@ version = "0.0.0"
 dependencies = [
  "creusot-std",
  "dp-cert",
+ "dp-core",
  "dp-formats",
+ "dp-frontend",
+ "dp-shell",
  "dp-sim",
+ "ed25519-dalek",
  "serde",
  "serde_json",
  "toml",

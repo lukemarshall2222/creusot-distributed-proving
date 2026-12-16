@@ -73,15 +73,23 @@ fn a_job_says_what_to_run_and_arrives_unchanged() {
 }
 
 /// An offer of Alt-Ergo with the pinned binary, at half the speed.
-fn dp_worker_offers(e: &Env, s: &Setup) -> Vec<dp_formats::cluster::Offer> {
-    let real = dp_shell::solver::find_executable("alt-ergo").expect("alt-ergo is on PATH");
+pub fn dp_worker_offers(e: &Env, s: &Setup) -> Vec<dp_formats::cluster::Offer> {
+    offers_of(e, s, "Alt-Ergo", "alt-ergo")
+}
+
+/// The same of the prover with this name in Why3's configuration and this
+/// program. The binary is the one that the environment's PATH has, which
+/// may be a stand-in.
+pub fn offers_of(e: &Env, s: &Setup, name: &str, program: &str) -> Vec<dp_formats::cluster::Offer> {
+    let real = std::env::split_paths(&e.path).map(|d| d.join(program)).find(|p| p.is_file());
+    let real = real.unwrap_or_else(|| panic!("{program} is on PATH"));
     let conf = fs::read_to_string(&e.why3_conf).unwrap();
-    assert!(conf.contains("name = \"Alt-Ergo\""), "{}", s.dir.display());
+    assert!(conf.contains(&format!("name = {name:?}\n")), "{}", s.dir.display());
     // The key of a prover is its name and the version of the configuration.
-    let section = conf.split("[prover]").find(|p| p.contains("name = \"Alt-Ergo\"\n")).unwrap();
+    let section = conf.split("[prover]").find(|p| p.contains(&format!("name = {name:?}\n"))).unwrap();
     let version = section.split("\n[").next().unwrap().lines().find_map(|l| l.strip_prefix("version = \"")).map_or("", |v| v.trim_end_matches('"'));
     vec![dp_formats::cluster::Offer {
-        prover: format!("alt-ergo@{version}"),
+        prover: format!("{program}@{version}"),
         binary: dp_formats::hash::sha256(&fs::read(real).unwrap()),
         velocity: 2_000_000,
     }]

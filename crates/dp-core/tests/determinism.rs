@@ -351,7 +351,7 @@ type Call = fn(&mut Rng) -> String;
 const CALLS: u64 = 300;
 
 /// Every function of the registry, by its path there.
-const FUNCTIONS: [(&str, Call); 53] = [
+const FUNCTIONS: [(&str, Call); 54] = [
     ("verdict::ends_job", |r| format!("{:?}", verdict::ends_job(remote(r)))),
     ("verdict::registry_in_use", |r| {
         let held: Vec<verdict::HeldRegistry> =
@@ -454,6 +454,12 @@ const FUNCTIONS: [(&str, Call); 53] = [
     ("escalation::escalate", |r| {
         let runs: Vec<FastRun> = (0..r.below(4)).map(|_| fast_run(r)).collect();
         format!("{:?}", escalation::escalate(r.below(5) == 0, &runs))
+    }),
+    ("coord::assign", |r| {
+        let mut state = coordinator(r);
+        let mut effects = Vec::new();
+        coord::assign(&mut state, &mut effects);
+        format!("{state:?}{effects:?}")
     }),
     ("coord::cancel", |r| {
         let mut state = coordinator(r);

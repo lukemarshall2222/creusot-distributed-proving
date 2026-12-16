@@ -6,8 +6,8 @@ Levels are the assurance levels of the row's Verification lines; trust items are
 
 | Requirement | Class | Scope | Properties | Functions | Levels | Jobs | Trust items | Artifacts that exist | Missing artifacts |
 |---|---|---|---|---|---|---|---|---|---|
-| R1.1 | Functional | deferred | 10 |  | A4 | `ci/integration-cluster`, `ci/diff`, `ci/test`, `ci/sim` | AS-2, AS-3, AS-4, AS-33, NG-7 | 7 of 8 | `tests/diff/dist_vs_local/` |
-| R1.2 | Performance | deferred | 7 |  | A1, A2, A4, A5 | `ci/creusot`, `ci/tlc`, `ci/test`, `ci/sim`, `ci/integration-cluster`, `sched/eval` | NG-3, AS-22 | 4 of 6 | `tests/integration/fast_pass/`, `eval/scripts/rq7_escalation/` |
+| R1.1 | Functional | in scope | 10 |  | A4 | `ci/integration-cluster`, `ci/diff`, `ci/test`, `ci/sim` | AS-2, AS-3, AS-4, AS-33, NG-7 | 8 of 8 |  |
+| R1.2 | Performance | deferred | 7 |  | A1, A2, A4, A5 | `ci/creusot`, `ci/tlc`, `ci/test`, `ci/sim`, `ci/integration-cluster`, `sched/eval` | NG-3, AS-22 | 5 of 6 | `eval/scripts/rq7_escalation/` |
 | R1.3 | Soundness-critical | in scope | 11 | `accept_result` | A1, A3, A4 | `ci/creusot`, `ci/sim`, `ci/canaries`, `ci/test`, `ci/fuzz-smoke`, `sched/fuzz-nightly`, `sched/sim-nightly`, `sched/mutants-weekly` | TB-1, TB-2, TB-13, AS-9, AS-3, AS-37, TB-23, NG-7 | 7 of 7 |  |
 | R1.4 | Robustness | deferred | 6 |  | A2, A4, A5 | `ci/test`, `ci/kani`, `ci/integration-cluster`, `ci/sim`, `sched/eval` | AS-4, AS-20, AS-21, AS-39 | 4 of 5 | `eval/scripts/rq6_instability/` |
 | R1.5 | Liveness | in scope | 15 |  | A2, A4 | `ci/tlc`, `sched/apalache-nightly`, `ci/trace-validation`, `ci/kani`, `ci/sim`, `sched/sim-nightly`, `ci/integration-cluster`, `ci/test` | F1, F4, F3, AS-14, AS-21, TB-7, TB-8 | 9 of 9 |  |

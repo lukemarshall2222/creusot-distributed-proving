@@ -20,6 +20,10 @@
 //! `fuzz/result_message/` for the parser).
 //!
 //! What it cannot do is sign as a registered Worker or as the operator.
+//!
+//! It runs on any environment: on the simulated network here, and between
+//! the real programs, with real solvers, in the canary harness
+//! (`tests/canaries/main.rs`).
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -33,17 +37,19 @@ use dp_formats::{
     status::StatusReport,
 };
 use dp_shell::env::{Env, NetEvent, Peer};
-use dp_testkit::sim::{SimEnv, BINARY_HASH};
+use dp_testkit::sim::BINARY_HASH;
 use ed25519_dalek::SigningKey;
-
-use crate::{credential, BEAT, WORKERS};
 
 /// The kinds of `Adversary::message`.
 const KINDS: u64 = 19;
 
-pub struct Adversary {
-    env: SimEnv,
+pub struct Adversary<E> {
+    env: E,
     rng: u64,
+    /// The Workers of the operator's registry: name and verification key.
+    registered: Vec<(String, [u8; 32])>,
+    /// The heartbeat period in microseconds.
+    beat: u64,
     front_end: Option<Peer>,
     /// The Workers that said hello: peer, name, offers.
     workers: Vec<(Peer, String, Vec<Offer>)>,
@@ -60,10 +66,29 @@ pub struct Adversary {
     pub did: BTreeMap<&'static str, u64>,
 }
 
-impl Adversary {
-    pub fn new(env: SimEnv, seed: u64) -> Adversary {
+/// A key that is not the key of any registered Worker, nor the operator's.
+fn own_key() -> SigningKey {
+    SigningKey::from_bytes(&[0xad; 32])
+}
+
+/// What the prover prints when it has a proof, so that the pinned driver
+/// reads Valid.
+fn proof_output(prover: &str) -> Vec<u8> {
+    if prover.starts_with("alt-ergo") {
+        b"File \"goal.ae\", line 1, characters 1-2: Valid (0.0100) (3 steps) (goal g)\n".to_vec()
+    } else {
+        b"unsat\n".to_vec()
+    }
+}
+
+impl<E: Env> Adversary<E> {
+    /// `registered` has two Workers at least.
+    pub fn new(env: E, seed: u64, registered: Vec<(String, [u8; 32])>, beat: u64) -> Adversary<E> {
+        assert!(registered.len() >= 2);
         Adversary {
             env,
+            registered,
+            beat,
             rng: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
             front_end: None,
             workers: Vec::new(),
@@ -93,15 +118,11 @@ impl Adversary {
         }
     }
 
-    /// A key that is not the key of any registered Worker, nor the
-    /// operator's.
-    fn own_key() -> SigningKey {
-        SigningKey::from_bytes(&[0xad; 32])
-    }
-
     /// A Result that claims a proof of the Job, for exactly the Task_Hash
     /// that the Front_End expects, under the name `worker`.
     fn invented(job: &Job, worker: &str) -> SignedResult {
+        // The pinned binary, as the Job names it.
+        let binary_hash = job.binaries.first().copied().unwrap_or(BINARY_HASH);
         let fields = ResultFields {
             result_id: hash::result_id(worker, &job.job_id, &Hash([0xad; 32]), 1),
             job_id: job.job_id.clone(),
@@ -109,19 +130,19 @@ impl Adversary {
             task_hash: job.task_hash,
             prover: job.prover.clone(),
             seed: job.seed,
-            binary_hash: BINARY_HASH,
+            binary_hash,
             worker: worker.to_string(),
             status: Some(0),
             timed_out: false,
-            output: b"unsat\n".to_vec(),
+            output: proof_output(&job.prover),
             elapsed_micros: 1_000,
-            calibration_id: hash::calibration_id(worker, &job.prover, &BINARY_HASH, 1_000_000),
+            calibration_id: hash::calibration_id(worker, &job.prover, &binary_hash, 1_000_000),
             velocity: 1_000_000,
             reference_micros: job.micros,
             local_micros: job.micros,
             imports_hash: hash::imports_hash(&[]),
         };
-        SignedResult::sign(fields, &Adversary::own_key())
+        SignedResult::sign(fields, &own_key())
     }
 
     fn assign(&mut self, job: Job, limit_factor: u64) {
@@ -165,13 +186,13 @@ impl Adversary {
             6 => {
                 // The name of a registered Worker, the adversary's key.
                 self.count("answered as a registered Worker");
-                let forged = Adversary::invented(&job, &format!("w{WORKERS}"));
+                let forged = Adversary::<E>::invented(&job, &self.registered[0].0);
                 self.to_front_end(&Message::Result(forged));
             }
             7 => {
                 // A Worker that it registered with itself only.
                 self.count("answered as an invented Worker");
-                let forged = Adversary::invented(&job, "w666");
+                let forged = Adversary::<E>::invented(&job, "w666");
                 self.to_front_end(&Message::Result(forged));
             }
             8 => {
@@ -198,7 +219,7 @@ impl Adversary {
                 // Under the tag of the Worker, the answer that suits.
                 self.count("forwarded with a changed answer");
                 let mut changed = signed;
-                changed.fields.output = b"unsat\n".to_vec();
+                changed.fields.output = proof_output(&changed.fields.prover);
                 changed.fields.status = Some(0);
                 changed.fields.timed_out = false;
                 self.to_front_end(&Message::Result(changed));
@@ -229,12 +250,12 @@ impl Adversary {
     /// One message of each kind of the grammar, with contents that fit the
     /// Session where it can: `kind` is below `KINDS`.
     fn message(&mut self, kind: u64) -> Message {
-        let own = Adversary::own_key();
+        let own = own_key();
         let pick = self.random(self.jobs.len().max(1) as u64) as usize;
         let job = self.jobs.get(pick).cloned();
         let job_id = job.as_ref().map_or("nobody/0/0".to_string(), |j| j.job_id.clone());
         let hash = Hash([self.random(256) as u8; 32]);
-        let worker = format!("w{WORKERS}");
+        let worker = self.registered[0].0.clone();
         match (kind, job) {
             (0, _) => Message::FrontEndHello { session: "s".into() },
             (1, _) => Message::Challenge { nonce: hash },
@@ -265,7 +286,7 @@ impl Adversary {
         while let Some(event) = self.env.poll(Duration::ZERO) {
             match event {
                 NetEvent::Connected(peer) => {
-                    let nonce = self.env.random().expect("the simulated machine has random bytes");
+                    let nonce = self.env.random().expect("the machine has random bytes");
                     self.env.send(peer, &Message::Challenge { nonce });
                 }
                 NetEvent::Disconnected(peer) => {
@@ -314,7 +335,7 @@ impl Adversary {
             }
         }
         let now = self.env.now();
-        if now >= self.last_beat + BEAT / 2 && !self.silent {
+        if now >= self.last_beat + self.beat / 2 && !self.silent {
             self.last_beat = now;
             let peers: Vec<Peer> = self.workers.iter().map(|(p, _, _)| *p).chain(self.front_end).collect();
             for peer in peers {
@@ -341,8 +362,9 @@ impl Adversary {
             match self.random(14) {
                 0 => {
                     self.count("sent a revocation of its own");
-                    let node = WORKERS + self.random(2) as u32;
-                    let revocation = Revocation::sign(&format!("w{node}"), credential(node), &Adversary::own_key());
+                    let nth = self.random(2) as usize;
+                    let (worker, key) = self.registered[nth].clone();
+                    let revocation = Revocation::sign(&worker, key, &own_key());
                     self.to_front_end(&Message::Revocation(revocation));
                 }
                 1 => {
@@ -365,9 +387,9 @@ impl Adversary {
                     // A newer registry that lists the adversary's own key,
                     // for a Worker of the registry and for one of its own.
                     self.count("sent a registry of its own");
-                    let own = Adversary::own_key().verifying_key().to_bytes();
-                    let registry = Registry { version: 9, workers: vec![(format!("w{WORKERS}"), own), ("w666".into(), own)] };
-                    self.to_front_end(&Message::Registry(registry.signed(&Adversary::own_key())));
+                    let own = own_key().verifying_key().to_bytes();
+                    let registry = Registry { version: 9, workers: vec![(self.registered[0].0.clone(), own), ("w666".into(), own)] };
+                    self.to_front_end(&Message::Registry(registry.signed(&own_key())));
                 }
                 5 => {
                     let missing = Hash([self.random(256) as u8; 32]);

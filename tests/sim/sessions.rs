@@ -172,6 +172,97 @@ proptest! {
     }
 }
 
+/// Who stands between the Session and the Workers.
+#[derive(Clone, Copy, Debug)]
+enum Service {
+    /// The Coordinator, on a network with faults and with machines that fail.
+    Faulty,
+    /// The same, until this time; from then on nothing arrives anywhere.
+    SilentFrom(u64),
+    /// An adversary (`adversary.rs`); the Workers fail as before.
+    Adversary,
+}
+
+/// When why3find makes each call that follows the Local_Fast_Pass: at its
+/// time in the script, but not before the calls in front of it nor before
+/// the first pass over its Goal has ended. The first such call on a Goal
+/// escalates it.
+fn made(cluster: &Cluster, script: &[Call], fast: &BTreeSet<usize>) -> BTreeMap<usize, u64> {
+    let mut now = 0;
+    let mut out = BTreeMap::new();
+    for (i, call) in script.iter().enumerate() {
+        now = now.max(call.at);
+        if !fast.contains(&i) {
+            let first = fast.iter().filter(|f| script[**f].goal == call.goal).filter_map(|f| cluster.answer(*f));
+            now = first.map(|(_, at)| at).fold(now, u64::max);
+            out.insert(i, now);
+        }
+    }
+    out
+}
+
+proptest! {
+    #![proptest_config(dp_testkit::config::cases("sim_bounded_verdict", 200))]
+
+    // Property 9 as a whole (P1.5.7, P1.6.1, P1.1.5, P1.6.6). The clock of
+    // the Front_End runs (F3); nothing else is assumed of the Coordinator,
+    // the network and the Workers. Every Goal has its answer within the
+    // limit per Goal of its escalation, the Session ends, and the final
+    // write has exactly one label for each Goal.
+    #[test]
+    fn property_9_bounded_verdict(
+        seed in any::<u64>(),
+        faults in network(),
+        (script, fast) in session(),
+        setup in setup(),
+        limit in 40_000u64..400_000,
+        service in prop_oneof![
+            2 => Just(Service::Faulty),
+            1 => (0u64..200_000).prop_map(Service::SilentFrom),
+            1 => Just(Service::Adversary),
+        ],
+        schedule in prop_oneof![schedule().boxed(), fair(4, 400_000, 7).boxed()],
+    ) {
+        let setup = with_prints(Setup { fast: fast.clone(), goal_limit: limit, ..setup }, &script);
+        let mut cluster = match service {
+            Service::Adversary => Cluster::adversarial(seed, 3, script.clone(), setup),
+            _ => Cluster::with(seed, faults, 3, 0, script.clone(), setup),
+        };
+        cluster.let_why3find_end();
+        // Node 0 of a schedule is the Coordinator; an adversary stays.
+        let kept = |at: u64, node: u32| match service {
+            Service::Faulty => true,
+            Service::SilentFrom(from) => at < from,
+            Service::Adversary => node != 0,
+        };
+        let schedule: Vec<_> = schedule.into_iter().filter(|(at, fault)| kept(*at, fault.node())).collect();
+        cluster.schedule(&schedule);
+        if let Service::SilentFrom(from) = service {
+            cluster.run_until(from);
+            cluster.world.borrow_mut().faults.loss = 1_000_000;
+        }
+        cluster.run_to_end(horizon(&script).max(500_000));
+        ended(&cluster, &script)?;
+
+        let mut escalated: BTreeMap<u64, u64> = BTreeMap::new();
+        for (i, at) in made(&cluster, &script, &fast) {
+            // why3find does not make a call on a Goal that the first pass
+            // proved.
+            let Some((_, answered)) = cluster.answer(i) else { continue };
+            // A call that comes when the limit of its Goal has passed is
+            // answered at once. (The shells look at the clock once in a
+            // while, and at least once in a heartbeat period.)
+            let since = *escalated.entry(script[i].goal).or_insert(at);
+            let bound = at.max(since + limit) + BEAT;
+            prop_assert!(answered <= bound, "call {} on a Goal escalated at {} is answered at {}, limit {}", i, since, answered, limit);
+        }
+        let goals: BTreeSet<u64> = script.iter().map(|c| c.goal).collect();
+        let written = cluster.front_end.bridge.written.as_ref().unwrap();
+        prop_assert_eq!(written.values().sum::<u64>(), goals.len() as u64, "{:?}", written);
+        prop_assert!(cluster.world.borrow().running(FRONT_END).is_empty(), "a solver of the Session is left");
+    }
+}
+
 /// The messages of a kind that a node read, with their connections.
 fn read(cluster: &Cluster, node: Node, pick: impl Fn(&Message) -> Option<String>) -> Vec<String> {
     let world = cluster.world.borrow();

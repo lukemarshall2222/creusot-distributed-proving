@@ -94,7 +94,7 @@ decides = "whether a stored entry may answer in this Session (R7.5)"
 [[function]]
 path = "config::validate_config"
 kind = "decision"
-decides = "whether a configuration starts a Session (R1.1 criterion 6)"
+decides = "whether a configuration starts a Session (R1.1 criterion 6, R1.2 criterion 7, R2.1 criteria 4 and 5)"
 
 [[function]]
 path = "calibration::scale"
@@ -114,7 +114,7 @@ decides = "whether a Result has the time limits of its Job (R1.4 criteria 6 and 
 [[function]]
 path = "coord::eligible"
 kind = "decision"
-decides = "whether a connected Worker may be given a Job (R1.7 criterion 2)"
+decides = "whether a connected Worker may be given a Job (R1.7 criterion 2, R1.1 criterion 4)"
 
 [[function]]
 path = "coord::apply_operator"
@@ -155,6 +155,11 @@ decides = "the pass and the time limit of a prover call (R1.2 criterion 6)"
 path = "coord::pick"
 kind = "decision"
 decides = "the Worker that gets a Job (R1.1 criterion 4)"
+
+[[function]]
+path = "coord::assign"
+kind = "decision"
+decides = "which queued Jobs go to which Workers, and which Front_Ends are told that nobody can run theirs (R1.1 criteria 4 and 7)"
 
 [[function]]
 path = "coord::local_limit"

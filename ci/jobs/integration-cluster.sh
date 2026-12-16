@@ -6,7 +6,7 @@
 # honest Sessions in target/sessions/cluster for ci/replay.
 set -eu
 . ci/jobs/common.sh
-for file in tests/integration/cluster/*.rs tests/integration/config/*.rs; do
+for file in tests/integration/cluster/*.rs tests/integration/config/*.rs tests/integration/fast_pass/*.rs; do
   name=$(basename "$file" .rs)
   [ "$name" = main ] || grep -q "^mod $name;" tests/integration/cluster/main.rs || {
     echo "ci/integration-cluster: $file is no module of the suite" >&2; exit 1; }

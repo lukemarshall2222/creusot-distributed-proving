@@ -18,7 +18,7 @@ use std::{
 /// A Goal with this number is never answered: the solver ignores every
 /// signal that can be ignored, and so do the two processes that it starts.
 pub const STUBBORN: &str = "27182818284";
-/// A Goal with this number is answered by Alt-Ergo after a while.
+/// A Goal with this number is answered after a while.
 pub const SLOW: &str = "31415926535";
 pub const SLOW_SECONDS: u64 = 3;
 
@@ -43,7 +43,10 @@ impl Drop for Stub {
 /// Puts the stand-in into the project, and a Lock_File that pins it where
 /// `e` pins Alt-Ergo. Returns the environment with that Lock_File. Z3 has a
 /// stand-in as well, which is Z3 but for the Goals that Alt-Ergo never
-/// answers: those it answers a second later, when Alt-Ergo runs.
+/// answers: those it answers a second later, when Alt-Ergo runs. A slow Goal
+/// takes it two seconds longer than Alt-Ergo: the Workers do not offer Z3, so
+/// its Job ends as a run at home, beside that of Alt-Ergo on a Worker, and
+/// the test has to know which of them ends first.
 pub fn stub(e: &Env, s: &Setup) -> (Env, Stub) {
     let bin = s.dir.join("stand-in");
     fs::create_dir_all(&bin).unwrap();
@@ -66,6 +69,7 @@ pub fn stub(e: &Env, s: &Setup) -> (Env, Stub) {
         format!(
             r#"#!/bin/bash
 for last; do :; done
+echo "$$ $*" >> '{log_name}.commands'
 if grep -q -e {STUBBORN} -- "$last" 2>/dev/null; then
   trap '' TERM INT HUP QUIT PIPE
   echo "stubborn $$" >> '{log_name}'
@@ -93,8 +97,13 @@ exec '{real}' "$@"
         format!(
             r#"#!/bin/sh
 for last; do :; done
+echo "$$ $*" >> '{log_name}.commands'
 echo "z3 $$" >> '{log_name}'
 if grep -q -e {STUBBORN} -- "$last" 2>/dev/null; then /bin/sleep 1; fi
+if grep -q -e {SLOW} -- "$last" 2>/dev/null; then
+  echo "z3-slow $$" >> '{log_name}'
+  /bin/sleep $(({SLOW_SECONDS} + 2))
+fi
 exec '{real}' "$@"
 "#
         )
@@ -118,6 +127,18 @@ impl Stub {
 
     pub fn runs(&self, kind: &str) -> usize {
         self.processes().iter().filter(|(k, _)| k == kind).count()
+    }
+
+    /// The time limits in seconds that the runs of a kind were started with,
+    /// in their order: what the command line says. Z3 takes whole seconds.
+    pub fn limits(&self, kind: &str) -> Vec<f64> {
+        let commands = fs::read_to_string(self.log.with_extension("log.commands")).unwrap_or_default();
+        let limit = |pid: u32| {
+            let line = commands.lines().find(|l| l.split(' ').next() == Some(&pid.to_string())).expect("the command line of a run");
+            let option = if kind.starts_with("z3") { "-T:" } else { "--timelimit " };
+            line.split(option).nth(1).and_then(|l| l.split(' ').next()).and_then(|l| l.parse().ok()).expect("a time limit")
+        };
+        self.processes().into_iter().filter(|(k, _)| k == kind).map(|(_, pid)| limit(pid)).collect()
     }
 
     /// Those of the processes that never end by themselves and are there.

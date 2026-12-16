@@ -143,10 +143,16 @@ impl Setup {
     /// Another project of the same users: its Goals, its provers and the
     /// reference time limit of a prover call.
     fn project(&self, theory: &str, provers: &[&str], seconds: f64) {
+        self.project_with_fast_pass(theory, provers, 0.0, seconds);
+    }
+
+    /// The same with a first sequential pass, in which a call has the limit
+    /// `fast`. why3find makes that pass only with two provers or more.
+    fn project_with_fast_pass(&self, theory: &str, provers: &[&str], fast: f64, seconds: f64) {
         fs::write(self.dir.join("arith.mlw"), theory).unwrap();
         let provers: Vec<String> = provers.iter().map(|p| format!("{p:?}")).collect();
         let config = format!(
-            r#"{{ "fast": 0.0, "time": {seconds:.1}, "depth": 1, "packages": [], "provers": [ {} ], "tactics": [], "drivers": [], "warnoff": [] }}"#,
+            r#"{{ "fast": {fast:.1}, "time": {seconds:.1}, "depth": 1, "packages": [], "provers": [ {} ], "tactics": [], "drivers": [], "warnoff": [] }}"#,
             provers.join(", ")
         );
         fs::write(self.dir.join("why3find.json"), config).unwrap();
@@ -450,11 +456,17 @@ fn workers_produce_certificates_that_the_front_end_checks() {
     fs::remove_dir_all(&s.dir).unwrap();
 }
 
+#[path = "../fast_pass/budget.rs"]
+mod budget;
 mod calibration;
 mod cancel;
+#[path = "../fast_pass/certify_all.rs"]
+mod certify_all;
 mod cluster_off;
 mod config;
 mod deadline;
+#[path = "../fast_pass/easy_goals.rs"]
+mod easy_goals;
 mod fallback;
 mod faults;
 mod operator;

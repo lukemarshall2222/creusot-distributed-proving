@@ -678,7 +678,7 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - _Requirements: 7.12, 7.8, 7.9, 39.1, 39.2, 39.3, 39.4, 39.5, 39.6, 39.7_
     - _Properties: 34, 8_
 
-- [ ] 17. Build simulation, trace validation and the integration cluster
+- [x] 17. Build simulation, trace validation and the integration cluster
   - [x] 17.1 Implement the deterministic simulation harness and its scenarios
     - **Property 9: Every Escalated_Goal gets a Verdict in bounded time** (simulation part)
     - `tests/sim/` instantiates the production shells with `SimEnv`; scenarios: normal Sessions, `faults/`, two-Session; invariant checkers for the P-IDs that R1.1 to R1.7 assign to `tests/sim/`; `<TBD-13>` seeds in `ci/sim`, more in `sched/sim-nightly`; fills `arb_fault_schedule`
@@ -721,29 +721,39 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - Row R1.6 switched; `cancel`, `on_failed`, `on_heartbeat_timeout`, `orphan_cancel`, `drop_session`, `fall_back` and `end_lost_race` are public and registered, with their determinism cases
     - **Validates: Requirements 4.5, 5.5, 5.17, 6.14, 6.15, 6.19, 7.12**
 
-  - [ ] 17.6 Write the Local_Fast_Pass integration tests
+  - [x] 17.6 Write the Local_Fast_Pass integration tests
     - **Property 6: Easy goals stay local** (integration part)
     - `tests/integration/fast_pass/`: proved goals never reach the Cluster, budget clamp observed on started processes
+    - As built (2026-12-16): `tests/integration/fast_pass/` is part of the suite `cluster`, with a stand-in for the provers that writes down every run. `easy_goals.rs`: a Goal that the first pass proves never reaches a Worker, and one that it does not prove does; `budget.rs`: the time limits on the command lines of the started solvers are those of the budget, also where the project asks for more, and a malformed budget ends the Session; `certify_all.rs`: the first pass under certify-all
+    - Limits: why3find has a first pass only with two provers or more and a `fast` time above zero, so with one prover every Goal escalates at once (as noted in 15.1); the budget bounds the reference time limit, and the local limit is that budget scaled by the machine's Calibration
     - **Validates: Requirements 2.1, 2.2, 2.6**
 
-  - [ ] 17.7 Write the cluster-off and distributed-versus-local tests
+  - [x] 17.7 Write the cluster-off and distributed-versus-local tests
     - **Property 33: Turning a feature on or off never flips a proof against a counter-model** (cluster option part)
     - `tests/integration/cluster/cluster_off.rs` (no connection, every solver local) and `tests/diff/dist_vs_local/` on the CI corpus
     - Switch row R1.1 to in scope with the switch step (Notes): these two are its last artifacts; registry entries for `eligible` and `assign` serving R1.1 (R7.11 criterion 12)
+    - As built (2026-12-16): `cluster_off.rs`: without the option every solver runs on this machine and nothing connects to a Coordinator that is up. `tests/diff/dist_vs_local/` proves every file of the CI corpus twice, with and without a Cluster of two Workers, and compares the proof files and the Result_Caches: no Goal may be proved in one run and answered Invalid in the other. On 2026-12-16 the 16 files gave no flip, and the same whole Goals were proved in both runs (534 each); the number of prover proofs differs where why3find splits a Goal in one run and not in the other
+    - Limit: the pinned drivers read z3's `sat` as Unknown, so no run of the corpus gave an answer Invalid. That the comparison finds a flip is shown by a seeded one (`a_flip_is_found_wherever_it_is_recorded`)
+    - Row R1.1 switched; `assign` is public and registered, with its determinism case
     - **Validates: Requirements 1.2, 1.8**
 
-  - [ ] 17.8 Add the distributed canary mode and pipeline canaries
+  - [x] 17.8 Add the distributed canary mode and pipeline canaries
     - **Property 32: Canaries never reach a proof label** (distributed mode)
     - Distributed mode under adversarial Coordinator schedules; pipeline canaries delivered as Results of a test Worker
+    - As built (2026-12-16): the mode `cluster-adversary` of `tests/canaries/` puts the adversary of `tests/sim/adversary.rs` in the place of the Coordinator, between the real Front_End, two real Workers and real solvers, for every seed; the harness fails if no proof came from a Worker or if one of six kinds of forgery never happened. With the signature check switched off by hand it fails with proof labels on canaries. The mode `cluster` (an honest Coordinator) existed since 9.2
+    - `tests/canaries/pipeline.rs`: for each of the 12 Why3 canaries a Goal that is false, of which the first task of `split_vc` is true. A test Worker runs the pinned solver on that task and signs the Result; it is discarded as `NotOneTask`, also if the hash of the task is taken for that of the Goal, and the same Result with a count of one is a proof. A Session prints every Goal without a Transformation_Pipeline today, so the test calls the Front_End's acceptance itself, not a whole Session
+    - Found and corrected: since 17.2 (commit 0041be8) the canary tests did not compile, because `Cluster::adversarial` had gained an argument and `ci/canaries` was not run then
     - **Validates: Requirements 33.4, 33.5, 33.6, 33.7**
 
-  - [ ] 17.9 Write the umbrella property test for Property 9
+  - [x] 17.9 Write the umbrella property test for Property 9
     - **Property 9: Every Escalated_Goal gets a Verdict in bounded time**
     - `property_9_bounded_verdict` in `tests/sim/` over generated fault schedules
+    - As built (2026-12-16): `property_9_bounded_verdict` in `tests/sim/sessions.rs` (200 cases): under any fault schedule, with a Coordinator that falls silent or with the adversary, and for per-goal limits of 40 to 400 ms, every call is answered by its limit and one heartbeat period, the final write has exactly one label for each Goal, and no solver is left. With a bound of three quarters of the limit it fails
     - **Validates: Requirements 1.1, 5.9, 6.4**
 
-  - [ ] 17.10 Extend the scope-switch self-test to the stage-3 rows
+  - [x] 17.10 Extend the scope-switch self-test to the stage-3 rows
     - Seeded mutations in the self-test of task 2.3 for each row that stage 3 switched (R2.1 in 17.1, R1.6 in 17.5, R1.3 and R1.7 in 17.2, R1.5 in 17.4, R1.1 in 17.7): back to deferred fails `ci/traceability` (R7.11 criterion 12); a deleted artifact fails it (criterion 2); a deleted registry entry of one of the row's decision functions fails `ci/purity` (R7.3 criterion 4); `accept_result` removed from `targets.toml` fails `ci/traceability` (R7.13 criterion 6)
+    - As built (2026-12-16): `tools/traceability-check/tests/self_test.rs` sets each of the six rows back to deferred and deletes each of its artifacts; `tools/purity-check/src/lib.rs` deletes each registry entry of a decision function that serves them; `tools/mutants/src/lib.rs` takes the target that holds `accept_result` out of `targets.toml`. Each mutation is found
     - _Requirements: 40.2, 40.12, 32.4, 42.6_
     - _Properties: 37_
 

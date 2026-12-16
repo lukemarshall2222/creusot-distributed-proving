@@ -472,6 +472,46 @@ mod tests {
         assert_eq!(functions_in_scope(table).unwrap(), named(&[("R1", "a"), ("R1", "b")]));
     }
 
+    // R7.3 criterion 4 for the rows that stage 3 switched to in scope (plan
+    // task 17.10). The entries of a row's decision functions say so in
+    // `decides`. Each of them deleted from a copy of the registry is found,
+    // by the name of the function.
+    #[test]
+    fn a_deleted_entry_of_a_decision_function_of_stage_3_is_found() {
+        let root = root();
+        let mut public = Vec::new();
+        for file in fs::read_dir(root.join("crates/dp-core/src")).unwrap().flatten() {
+            let module = file.path().file_stem().unwrap().to_string_lossy().into_owned();
+            public.extend(public_functions(&module, &fs::read_to_string(file.path()).unwrap()));
+        }
+        assert_eq!(check_registry(&registry(&root).unwrap(), &public), Vec::<String>::new());
+        let serves = |e: &Entry, req: &str| {
+            let words = e.decides.iter().flat_map(|d| d.split(|c: char| !c.is_ascii_alphanumeric() && c != '.'));
+            e.kind == "decision" && words.into_iter().any(|word| word == req)
+        };
+        let mut deleted = 0;
+        for req in ["R2.1", "R1.3", "R1.7", "R1.5", "R1.6", "R1.1"] {
+            let paths: Vec<String> =
+                registry(&root).unwrap().function.into_iter().filter(|e| serves(e, req)).map(|e| e.path).collect();
+            assert!(!paths.is_empty(), "{req}: no entry says that it decides for it");
+            for path in paths {
+                let mut copy = registry(&root).unwrap();
+                copy.function.retain(|e| e.path != path);
+                let problems = check_registry(&copy, &public);
+                assert_eq!(problems.len(), 1, "{req}, {path}: {problems:?}");
+                assert!(problems[0].contains(&format!("`{path}` of dp-core has no entry")), "{req}: {problems:?}");
+                deleted += 1;
+            }
+        }
+        assert!(deleted >= 12, "{deleted} entries");
+        // The function that the row R1.3 names is missed a second time.
+        let mut copy = registry(&root).unwrap();
+        copy.function.retain(|e| e.path != "verdict::accept_result");
+        let named = functions_in_scope(&fs::read_to_string(root.join("docs/traceability.toml")).unwrap()).unwrap();
+        let problems = check_scope(&copy, &public, &named);
+        assert!(problems.iter().any(|p| p.contains("R1.3 is in scope and names `accept_result`")), "{problems:?}");
+    }
+
     // The repository: every function of a row in scope is registered.
     #[test]
     fn the_functions_of_the_rows_in_scope_are_registered() {

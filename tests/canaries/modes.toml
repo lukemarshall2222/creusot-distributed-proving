@@ -55,6 +55,14 @@ min_quantified = 10
 min_witnesses_proved = 10
 
 [[mode]]
+name = "cluster-adversary"
+seeded = true
+kind = "why3"
+what = "the cluster mode with an adversary in the place of the Coordinator, which assigns Jobs with other goals and forges, changes, moves and replays Results"
+min_quantified = 10
+min_witnesses_proved = 1
+
+[[mode]]
 name = "portfolio"
 requirement = "R2.2"
 seeded = true

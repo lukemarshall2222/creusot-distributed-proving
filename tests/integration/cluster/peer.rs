@@ -66,6 +66,12 @@ impl TestPeer {
         panic!("no {what} within 10 s, but {:?}", self.got)
     }
 
+    /// The next message that is meant, if one is there or arrives soon.
+    pub fn next(&mut self, meant: impl Fn(&Message) -> bool) -> Option<Message> {
+        self.read(Duration::from_millis(20));
+        self.got.iter().position(meant).map(|k| self.got.remove(k))
+    }
+
     /// No message that is meant arrives within a second.
     pub fn never(&mut self, what: &str, meant: impl Fn(&Message) -> bool) {
         for _ in 0..50 {

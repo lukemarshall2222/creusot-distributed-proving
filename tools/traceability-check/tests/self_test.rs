@@ -516,10 +516,22 @@ fn trust_items_and_triples_that_differ_from_the_requirements_fail() {
 // of its artifacts fails and names the row and the artifact.
 #[test]
 fn a_row_that_stage_1_switched_cannot_be_set_back_or_lose_an_artifact() {
+    cannot_be_set_back_or_lose_an_artifact(&["R7.11", "R7.13", "R7.9", "R7.3", "R7.12", "R2.3"], 6);
+}
+
+// The same for the rows that stage 3 switched (plan task 17.10): R2.1
+// (17.1), R1.3 and R1.7 (17.2), R1.5 (17.4), R1.6 (17.5), R1.1 (17.7).
+#[test]
+fn a_row_that_stage_3_switched_cannot_be_set_back_or_lose_an_artifact() {
+    cannot_be_set_back_or_lose_an_artifact(&["R2.1", "R1.3", "R1.7", "R1.5", "R1.6", "R1.1"], 30);
+}
+
+#[track_caller]
+fn cannot_be_set_back_or_lose_an_artifact(reqs: &[&str], at_least: usize) {
     let inputs = repository();
     let rows = table(&inputs).row;
     let mut deleted = 0;
-    for req in ["R7.11", "R7.13", "R7.9", "R7.3", "R7.12", "R2.3"] {
+    for &req in reqs {
         let row = rows.iter().find(|r| r.req == req).unwrap_or_else(|| panic!("{req} has a row"));
         assert_eq!(row.scope, "in scope", "{req}");
         assert!(!row.artifacts.is_empty(), "{req}: a row in scope names its artifacts");
@@ -545,7 +557,7 @@ fn a_row_that_stage_1_switched_cannot_be_set_back_or_lose_an_artifact() {
         });
         assert!(!problems.iter().any(|p| p.starts_with(&format!("{req}: "))), "{req}: {problems:#?}");
     }
-    assert!(deleted >= 6, "{deleted} artifacts");
+    assert!(deleted >= at_least, "{deleted} artifacts");
 }
 
 // Criteria 2 and 12 for R6.1 (plan task 12.8). Every artifact of R6.1
