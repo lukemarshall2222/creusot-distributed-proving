@@ -148,6 +148,7 @@ fn the_snapshots_of_the_formats_read_back() {
         kind: JobKind::Prove,
         job_id: "session-1/4".into(),
         prover: "alt-ergo@2.6.4".into(),
+        binaries: vec![Hash([0xa2; 32])],
         driver: b"alt_ergo".to_vec(),
         extension: ".ae".into(),
         micros: 5_000_000,

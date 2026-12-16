@@ -260,6 +260,17 @@ impl LockFile {
                 .map(move |p| (t, parse_hash(&p.hash).expect("checked by parse")))
         })
     }
+
+    /// The solver binary hashes of a prover and its pinned version, one for
+    /// each platform that the Lock_File lists (R1.1 criterion 11).
+    pub fn listed(&self, prover: &str, version: &str) -> Vec<Hash> {
+        self.tool
+            .iter()
+            .filter(|t| matches!(t.kind, Kind::UnpatchedSolver | Kind::SharingSolver))
+            .filter(|t| t.prover.as_deref() == Some(prover) && t.version == version)
+            .flat_map(|t| t.platform.iter().map(|p| parse_hash(&p.hash).expect("checked by parse")))
+            .collect()
+    }
 }
 
 /// The platform name of this build, as the Lock_File spells it.

@@ -31,6 +31,7 @@ pub enum TlaAction {
     Submit,
     Assign,
     Forward,
+    ForwardCancelled,
     Heartbeat,
     PeerLost,
     Operator,
@@ -40,7 +41,7 @@ pub enum TlaAction {
 
 impl TlaAction {
     /// Every action, in the order of `verification/tla/actions.toml`.
-    pub const ALL: [TlaAction; 22] = [
+    pub const ALL: [TlaAction; 23] = [
         TlaAction::SessionStart,
         TlaAction::GoalAnnounced,
         TlaAction::ProverCall,
@@ -59,6 +60,7 @@ impl TlaAction {
         TlaAction::Submit,
         TlaAction::Assign,
         TlaAction::Forward,
+        TlaAction::ForwardCancelled,
         TlaAction::Heartbeat,
         TlaAction::PeerLost,
         TlaAction::Operator,
@@ -86,6 +88,7 @@ impl TlaAction {
             TlaAction::Submit => "Submit",
             TlaAction::Assign => "Assign",
             TlaAction::Forward => "Forward",
+            TlaAction::ForwardCancelled => "ForwardCancelled",
             TlaAction::Heartbeat => "Heartbeat",
             TlaAction::PeerLost => "PeerLost",
             TlaAction::Operator => "Operator",
@@ -97,8 +100,9 @@ impl TlaAction {
     /// empty text for a step that is none: a step of the Front_End or of a
     /// Worker, which the specification does not model, and a step of the
     /// Coordinator that leaves the specification's state as it is. An
-    /// operator command is `Drain` when it drains; removing and revoking
-    /// show in the trace as the loss of the Worker.
+    /// operator command is the action of its operation, `Drain`, `Register`
+    /// or `Revoke`, after the loss of a removed or revoked Worker; the table
+    /// names the first.
     pub fn spec(self) -> &'static str {
         match self {
             TlaAction::FrontEndJoined => "FrontEndJoined",
@@ -121,6 +125,7 @@ impl TlaAction {
             | TlaAction::Tick
             | TlaAction::FinalWrite
             | TlaAction::Certificate
+            | TlaAction::ForwardCancelled
             | TlaAction::Heartbeat
             | TlaAction::Discard => "",
         }

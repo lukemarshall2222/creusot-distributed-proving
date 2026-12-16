@@ -1,0 +1,13 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_deref_Vec_FastRun_Global": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_escalate": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_holds": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_open_fast_runs": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_route": { "prover": "alt-ergo", "time": 0.021 },
+      "vc_with_goal": { "prover": "alt-ergo", "time": 0.011 }
+    }
+  }
+}

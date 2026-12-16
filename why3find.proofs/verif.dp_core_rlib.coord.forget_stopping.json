@@ -1,0 +1,11 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_forget_stopping": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_index_Vec_Stopping_Global": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_len_Stopping": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_push_Effect": { "prover": "alt-ergo", "time": 0.015 }
+    }
+  }
+}

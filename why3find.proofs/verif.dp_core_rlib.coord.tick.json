@@ -1,0 +1,16 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_drop_session": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_index_Vec_FrontEnd_Global": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_index_Vec_Worker_Global": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_len_FrontEnd": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_len_Worker": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_on_heartbeat_timeout": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_push_Effect": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_silent": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_tick": { "prover": "z3", "time": 0.03 }
+    }
+  }
+}

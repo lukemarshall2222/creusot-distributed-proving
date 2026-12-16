@@ -3,14 +3,15 @@
   "proofs": {
     "Coma": {
       "vc_elim_Some": { "prover": "alt-ergo", "time": 0.01 },
-      "vc_elim_Some'0": { "prover": "alt-ergo", "time": 0.011 },
-      "vc_find_worker": { "prover": "alt-ergo", "time": 0.01 },
-      "vc_finish": { "prover": "alt-ergo", "time": 0.017 },
-      "vc_index_Vec_Worker_Global'0": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_finish": { "prover": "cvc5", "time": 0.039 },
+      "vc_forget_stopping": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_index_Vec_Worker_Global": { "prover": "alt-ergo", "time": 0.015 },
       "vc_index_mut_Vec_Worker_Global": {
         "prover": "alt-ergo",
         "time": 0.011
-      }
+      },
+      "vc_new_Stopping": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_take_Job": { "prover": "alt-ergo", "time": 0.013 }
     }
   }
 }

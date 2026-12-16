@@ -105,6 +105,10 @@ pub struct Job {
     pub job_id: String,
     /// The prover, as the prover configuration names it (`name@version`).
     pub prover: String,
+    /// The hashes of the prover's solver binary that the submitter's
+    /// Lock_File lists, one for each platform: the Coordinator gives the Job
+    /// only to a Worker that has one of them (R1.1 criteria 4 and 11).
+    pub binaries: Vec<Hash>,
     /// Identifies the Driver that printed the goal.
     pub driver: Vec<u8>,
     /// Extension of the prover's input file, with its dot.
@@ -143,6 +147,7 @@ impl Job {
             }),
             a(&self.job_id),
             a(&self.prover),
+            Sexp::list(self.binaries.iter().map(|h| Sexp::atom(h.0))),
             Sexp::atom(&self.driver),
             a(&self.extension),
             n(self.micros),
@@ -153,7 +158,7 @@ impl Job {
 
     fn decode(fields: &[Sexp]) -> Result<Job, DecodeError> {
         match fields {
-            [kind, job_id, prover, driver, extension, micros, seed, goal] => Ok(Job {
+            [kind, job_id, prover, binaries, driver, extension, micros, seed, goal] => Ok(Job {
                 kind: match kind.as_str() {
                     Some("prove") => JobKind::Prove,
                     Some("certify") => JobKind::Certify,
@@ -161,6 +166,7 @@ impl Job {
                 },
                 job_id: text(job_id)?,
                 prover: text(prover)?,
+                binaries: items(binaries)?.iter().map(hash).collect::<Result<_, _>>()?,
                 driver: bytes(driver)?,
                 extension: text(extension)?,
                 micros: number(micros)?,
@@ -299,7 +305,10 @@ impl SignedResult {
 /// What the operator tells the Coordinator about a Worker (R1.7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
-    /// The Worker gets no new Job; the one it runs ends normally.
+    /// The Worker identity is registered again: it is not drained any more.
+    Register,
+    /// The Worker gets no new Job until it is registered again; the one it
+    /// runs ends normally.
     Drain,
     /// The Worker is disconnected; its Job goes to another Worker.
     Remove,
@@ -311,6 +320,7 @@ pub enum Operation {
 impl Operation {
     pub fn name(self) -> &'static str {
         match self {
+            Operation::Register => "register",
             Operation::Drain => "drain",
             Operation::Remove => "remove",
             Operation::Revoke => "revoke",
@@ -318,7 +328,7 @@ impl Operation {
     }
 
     pub fn parse(name: &str) -> Option<Operation> {
-        [Operation::Drain, Operation::Remove, Operation::Revoke].into_iter().find(|o| o.name() == name)
+        [Operation::Register, Operation::Drain, Operation::Remove, Operation::Revoke].into_iter().find(|o| o.name() == name)
     }
 }
 
@@ -370,6 +380,17 @@ impl SignedCommand {
     }
 }
 
+/// One prover that a Worker offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Offer {
+    /// The prover, as the prover configuration names it.
+    pub prover: String,
+    /// The hash of the solver binary that the Worker has for it.
+    pub binary: Hash,
+    /// The Worker's Calibration for it, in millionths.
+    pub velocity: u64,
+}
+
 /// One Worker in a status report.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkerStatus {
@@ -385,9 +406,9 @@ pub struct WorkerStatus {
 pub enum Message {
     /// First message of a Front_End.
     FrontEndHello { session: String },
-    /// First message of a Worker: its identity and its offer, the provers
-    /// with their Calibrations in millionths (R1.1 criterion 3).
-    WorkerHello { worker: String, offers: Vec<(String, u64)> },
+    /// First message of a Worker: its identity and its offer (R1.1
+    /// criterion 3).
+    WorkerHello { worker: String, offers: Vec<Offer> },
     /// Front_End to Coordinator.
     Submit(Job),
     /// Coordinator to Worker: the Job, the local time limit and the
@@ -397,12 +418,18 @@ pub enum Message {
     Heartbeat,
     /// Worker to Coordinator: alive, and running no Job.
     Idle,
+    /// Worker to Coordinator: alive, and running this Job (R1.6 criterion
+    /// 14).
+    Running { job_id: String },
     /// Front_End to Coordinator, and Coordinator to Worker.
     Cancel { job_id: String },
     /// Worker to Coordinator, and Coordinator to Front_End, unchanged.
     Result(SignedResult),
     /// The Job ended without a Result.
     Failed { job_id: String, reason: String },
+    /// Coordinator to Front_End: no eligible Worker can run the Job, which
+    /// stays in the queue (R1.1 criterion 7).
+    NoEligibleWorker { job_id: String },
     /// Anyone to Coordinator: what is the state of the Cluster?
     StatusRequest,
     /// The answer: the connected Workers, the number of queued Jobs and of
@@ -428,7 +455,7 @@ impl Message {
             Message::FrontEndHello { session } => ("frontend-hello", vec![a(session)]),
             Message::WorkerHello { worker, offers } => (
                 "worker-hello",
-                vec![a(worker), Sexp::list(offers.iter().map(|(p, v)| Sexp::list([a(p), n(*v)])))],
+                vec![a(worker), Sexp::list(offers.iter().map(|o| Sexp::list([a(&o.prover), Sexp::atom(o.binary.0), n(o.velocity)])))],
             ),
             Message::Submit(job) => ("submit", job.encode()),
             Message::Assign { job, local_micros, velocity } => {
@@ -436,6 +463,8 @@ impl Message {
             }
             Message::Heartbeat => ("heartbeat", vec![]),
             Message::Idle => ("idle", vec![]),
+            Message::Running { job_id } => ("running", vec![a(job_id)]),
+            Message::NoEligibleWorker { job_id } => ("no-eligible-worker", vec![a(job_id)]),
             Message::Cancel { job_id } => ("cancel", vec![a(job_id)]),
             Message::Result(r) => ("result", r.encode()),
             Message::Failed { job_id, reason } => ("failed", vec![a(job_id), a(reason)]),
@@ -494,7 +523,9 @@ impl Message {
                 offers: items(offers)?
                     .iter()
                     .map(|o| match items(o)? {
-                        [prover, velocity] => Ok((text(prover)?, number(velocity)?)),
+                        [prover, binary, velocity] => {
+                            Ok(Offer { prover: text(prover)?, binary: hash(binary)?, velocity: number(velocity)? })
+                        }
                         _ => err_at(o, "offer"),
                     })
                     .collect::<Result<_, _>>()?,
@@ -507,6 +538,8 @@ impl Message {
             }),
             ("heartbeat", []) => Ok(Message::Heartbeat),
             ("idle", []) => Ok(Message::Idle),
+            ("running", [job_id]) => Ok(Message::Running { job_id: text(job_id)? }),
+            ("no-eligible-worker", [job_id]) => Ok(Message::NoEligibleWorker { job_id: text(job_id)? }),
             ("cancel", [job_id]) => Ok(Message::Cancel { job_id: text(job_id)? }),
             ("result", fields) => Ok(Message::Result(SignedResult::decode(fields)?)),
             ("failed", [job_id, reason]) => {

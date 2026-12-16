@@ -2,17 +2,22 @@
 //! Jobs of both kinds, signed Results, operator commands and the status
 //! report.
 
-use dp_formats::cluster::*;
+use dp_formats::{cluster::*, hash::Hash};
 use proptest::prelude::*;
 
 use super::result::{blob, fields, key, text as s};
 
+fn hashes() -> impl Strategy<Value = Vec<Hash>> {
+    proptest::collection::vec(any::<[u8; 32]>().prop_map(Hash), 0..3)
+}
+
 pub fn job() -> impl Strategy<Value = Job> {
-    (any::<bool>(), s(), s(), blob(), s(), any::<u64>(), any::<Option<u64>>(), blob()).prop_map(
-        |(certify, job_id, prover, driver, extension, micros, seed, goal)| Job {
+    (any::<bool>(), s(), s(), hashes(), blob(), s(), any::<u64>(), any::<Option<u64>>(), blob()).prop_map(
+        |(certify, job_id, prover, binaries, driver, extension, micros, seed, goal)| Job {
             kind: if certify { JobKind::Certify } else { JobKind::Prove },
             job_id,
             prover,
+            binaries,
             driver,
             extension,
             micros,
@@ -23,18 +28,23 @@ pub fn job() -> impl Strategy<Value = Job> {
 }
 
 pub fn command() -> impl Strategy<Value = SignedCommand> {
-    (any::<u64>(), 0usize..3, s(), key()).prop_map(|(serial, op, worker, key)| {
-        SignedCommand::sign(serial, [Operation::Drain, Operation::Remove, Operation::Revoke][op], &worker, &key)
+    (any::<u64>(), 0usize..4, s(), key()).prop_map(|(serial, op, worker, key)| {
+        SignedCommand::sign(serial, [Operation::Register, Operation::Drain, Operation::Remove, Operation::Revoke][op], &worker, &key)
     })
 }
 
 pub fn message() -> impl Strategy<Value = Message> {
     prop_oneof![
         s().prop_map(|session| Message::FrontEndHello { session }),
-        (s(), proptest::collection::vec((s(), any::<u64>()), 0..4))
-            .prop_map(|(worker, offers)| Message::WorkerHello { worker, offers }),
+        (s(), proptest::collection::vec((s(), any::<[u8; 32]>(), any::<u64>()), 0..4)).prop_map(|(worker, offers)| {
+            let offers =
+                offers.into_iter().map(|(prover, binary, velocity)| Offer { prover, binary: Hash(binary), velocity }).collect();
+            Message::WorkerHello { worker, offers }
+        }),
         Just(Message::Heartbeat),
         Just(Message::Idle),
+        s().prop_map(|job_id| Message::Running { job_id }),
+        s().prop_map(|job_id| Message::NoEligibleWorker { job_id }),
         Just(Message::StatusRequest),
         any::<u64>().prop_map(|incarnation| Message::Welcome { incarnation }),
         (proptest::collection::vec((s(), proptest::option::of(s()), any::<bool>(), proptest::collection::vec(s(), 0..3)), 0..3), any::<u64>(), any::<u64>())

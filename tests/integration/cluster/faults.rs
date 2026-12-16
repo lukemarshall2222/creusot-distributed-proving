@@ -92,7 +92,7 @@ fn tampering_coordinator() -> u16 {
     }
     let mut env = OsEnv::new("dp-tampering-coordinator").unwrap();
     let port = env.listen("127.0.0.1:0").unwrap().port();
-    let config = dp_core::coord::Config { silence_limit: 10_000_000, beat_period: 2_000_000, retries: 2, serial: 0 };
+    let config = dp_core::coord::Config { silence_limit: 10_000_000, beat_period: 2_000_000, retries: 2, serial: 0, incarnation: 0, registry: Vec::new() };
     let mut shell = Shell::new(Tampering(env), config, TraceWriter::off("coordinator"), None);
     thread::spawn(move || loop {
         shell.turn(Duration::from_millis(20)).unwrap();

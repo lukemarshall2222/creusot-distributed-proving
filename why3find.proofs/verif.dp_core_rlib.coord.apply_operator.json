@@ -1,0 +1,16 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_apply_operator": { "prover": "z3", "time": 0.04 },
+      "vc_commanded": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_elim_Some": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_find_identity": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_index_Vec_Worker_Global'0": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_lose_worker": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_new_Entry": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_push_Effect": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_replace_Vec_Entry_Global": { "prover": "alt-ergo", "time": 0.012 }
+    }
+  }
+}

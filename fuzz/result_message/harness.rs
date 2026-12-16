@@ -9,7 +9,7 @@
 //! - A Result that the fuzzer made does not verify under a Worker's key.
 
 use dp_formats::{
-    cluster::{Job, JobKind, Message, Operation, ResultFields, SignedCommand, SignedResult, WorkerStatus},
+    cluster::{Job, JobKind, Message, Offer, Operation, ResultFields, SignedCommand, SignedResult, WorkerStatus},
     hash::Hash,
     sexp,
 };
@@ -58,6 +58,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
         kind: JobKind::Prove,
         job_id: "s1/7/0".into(),
         prover: "z3@4.13".into(),
+        binaries: vec![Hash([2; 32]), Hash([4; 32])],
         driver: b"driver".to_vec(),
         extension: ".smt2".into(),
         micros: 5_000_000,
@@ -68,11 +69,13 @@ pub fn seeds() -> Vec<Vec<u8>> {
     let messages = vec![
         Message::Result(result()),
         Message::FrontEndHello { session: "s1".into() },
-        Message::WorkerHello { worker: "w1".into(), offers: vec![("z3@4.13".into(), 1_000_000)] },
+        Message::WorkerHello { worker: "w1".into(), offers: vec![Offer { prover: "z3@4.13".into(), binary: Hash([2; 32]), velocity: 1_000_000 }] },
         Message::Submit(job.clone()),
         Message::Assign { job: Job { kind: JobKind::Certify, seed: Some(1), ..job }, local_micros: 9, velocity: 2 },
         Message::Heartbeat,
         Message::Idle,
+        Message::Running { job_id: "s1/7/0".into() },
+        Message::NoEligibleWorker { job_id: "s1/7/0".into() },
         Message::Cancel { job_id: "s1/7/0".into() },
         Message::Failed { job_id: "s1/7/0".into(), reason: "not run".into() },
         Message::StatusRequest,

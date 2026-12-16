@@ -364,7 +364,7 @@ fn scripted(
 
 /// A Coordinator that keeps its state in `state`, if one is given.
 fn coordinator_shell(world: &Rc<RefCell<World>>, state: Option<std::path::PathBuf>) -> CoordinatorShell<SimEnv> {
-    let config = coord::Config { silence_limit: SILENCE, beat_period: BEAT, retries: 2, serial: 0 };
+    let config = coord::Config { silence_limit: SILENCE, beat_period: BEAT, retries: 2, serial: 0, incarnation: 0, registry: Vec::new() };
     CoordinatorShell::with_state(
         SimEnv::new(world, COORDINATOR),
         config,
@@ -571,7 +571,7 @@ impl Cluster {
     /// Starts the Coordinator again, from an empty state, with a complete
     /// trace of its steps in the file `path` of its simulated machine.
     pub fn trace_coordinator(&mut self, path: &str) {
-        let config = coord::Config { silence_limit: SILENCE, beat_period: BEAT, retries: 2, serial: 0 };
+        let config = coord::Config { silence_limit: SILENCE, beat_period: BEAT, retries: 2, serial: 0, incarnation: 0, registry: Vec::new() };
         let mut env = SimEnv::new(&self.world, COORDINATOR);
         let trace = TraceWriter::to_file(&mut env, "coordinator", path.into(), dp_shell::trace::Retention::Complete)
             .expect("the trace file can be written");

@@ -1,0 +1,28 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_elim_Some": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_find_front_end": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_find_worker": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_index_Vec_FrontEnd_Global'0": {
+        "prover": "alt-ergo",
+        "time": 0.014
+      },
+      "vc_index_Vec_Worker_Global'0": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_index_mut_Vec_FrontEnd_Global": {
+        "prover": "alt-ergo",
+        "time": 0.012
+      },
+      "vc_index_mut_Vec_Worker_Global": {
+        "prover": "alt-ergo",
+        "time": 0.013
+      },
+      "vc_nothing_seen": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_received": { "prover": "cvc5", "time": 0.159 },
+      "vc_replace_Seen": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_see": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_was_seen": { "prover": "alt-ergo", "time": 0.013 }
+    }
+  }
+}

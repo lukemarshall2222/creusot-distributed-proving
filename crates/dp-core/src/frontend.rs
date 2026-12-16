@@ -13,6 +13,8 @@
 use creusot_std::prelude::{Clone, DeepModel, PartialEq, *};
 
 use crate::{
+    calibration::limits_match,
+    escalation::{cache_excludes, escalate, FastRun, Route},
     labels::{most_informative, Outcome},
     machine::{LogEntry, Machine, Step},
     trace::TlaAction,
@@ -49,6 +51,40 @@ pub enum Pass {
     Fast,
     /// Any later step: it goes to the Cluster when there is one.
     Later,
+}
+
+/// The steps of why3find's strategy that run provers, in its order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, DeepModel)]
+pub enum StrategyStep {
+    /// The first sequential pass, with a short time budget.
+    Fast,
+    /// All provers at once, with the reference time.
+    Parallel,
+    /// The same with a longer time.
+    ParallelLong,
+    /// One prover on a Goal whose stored proof names it.
+    Replay,
+}
+
+/// The pass that a step of the strategy belongs to, and the reference time
+/// limit of its calls: the first sequential pass is the Local_Fast_Pass, and
+/// no call of it has a limit above the configured budget (R1.2 criterion 6,
+/// P1.2.5). Every other limit stays as why3find gave it.
+#[ensures((result.0 == Pass::Fast) == (step == StrategyStep::Fast))]
+#[ensures(result.1@ <= micros@)]
+#[ensures(match budget {
+    Some(b) => result.0 == Pass::Fast ==> result.1@ <= b@,
+    None => true,
+})]
+#[ensures(result.1 == micros || result.0 == Pass::Fast && budget == Some(result.1))]
+pub fn of_strategy(step: StrategyStep, budget: Option<u64>, micros: u64) -> (Pass, u64) {
+    match step {
+        StrategyStep::Fast => match budget {
+            Some(b) if b < micros => (Pass::Fast, b),
+            _ => (Pass::Fast, micros),
+        },
+        _ => (Pass::Later, micros),
+    }
 }
 
 /// Where a prover call is.
@@ -99,7 +135,8 @@ pub struct Config {
     /// shell knows what member each number stands for. At least one.
     pub seeds: u64,
     /// The first sequential pass also goes to the Cluster, as a race, when
-    /// there is one. Without this it stays local (R1.2).
+    /// there is one: the project has no Local_Fast_Pass. Without this it
+    /// stays local (R1.2).
     pub fast_remote: bool,
     /// How long, beyond twice its time limit, the Front_End waits for a race.
     pub job_margin: Time,
@@ -131,6 +168,25 @@ pub struct Config {
     pub empty_imports_hash: Hash,
 }
 
+/// The Goals whose route is settled (R1.2): each list is strictly
+/// increasing, and no Goal enters a second one.
+#[derive(Clone, Debug, PartialEq, Eq, DeepModel)]
+pub struct Routes {
+    /// `Route::Cached`.
+    pub cached: Vec<GoalId>,
+    /// `Route::Kept`.
+    pub kept: Vec<GoalId>,
+    /// `Route::Escalated`.
+    pub escalated: Vec<GoalId>,
+}
+
+impl Invariant for Routes {
+    #[logic(open)]
+    fn invariant(self) -> bool {
+        pearlite! { increasing(self.cached@) && increasing(self.kept@) && increasing(self.escalated@) }
+    }
+}
+
 /// State of the Front_End machine. `goals` is strictly increasing, so it has
 /// one order whatever the order of the announcements.
 #[derive(Clone, Debug, PartialEq, Eq, DeepModel)]
@@ -142,6 +198,7 @@ pub struct State {
     /// The Session used the Cluster and lost it (R1.6 criterion 4).
     pub fell_back: bool,
     pub goals: Vec<GoalId>,
+    pub routes: Routes,
     pub calls: Vec<Call>,
     /// Number of calls whose place is `Local`.
     pub local_running: u64,
@@ -204,6 +261,9 @@ pub enum Input {
     },
     /// The Cluster reported that it did not run a Job.
     JobNotRun { now: Time, rid: CallId, seed: u64 },
+    /// The Cluster reported that no Worker is eligible for a Job. The
+    /// Coordinator keeps it in its queue.
+    NoEligibleWorker { now: Time, rid: CallId, seed: u64 },
     /// why3find withdrew a prover call.
     CancelCall { now: Time, rid: CallId },
     /// The connection to the Coordinator is gone.
@@ -242,8 +302,10 @@ pub enum Effect {
     /// Cancel a Job on the Cluster.
     CancelJob { rid: CallId, seed: u64 },
     /// Get a certificate for the Goal of the call and have the pinned
-    /// checker check it, then send `Certificate`.
-    Certify { rid: CallId },
+    /// checker check it, then send `Certificate`. `local`: the Goal is not
+    /// escalated, so the proof producer runs on this machine too (R1.2
+    /// criterion 8).
+    Certify { rid: CallId, local: bool },
     /// Send a heartbeat to the Coordinator.
     Beat,
     /// Close the connection to the Coordinator.
@@ -312,6 +374,95 @@ fn insert_goal(goals: Vec<GoalId>, k: usize, goal: GoalId) -> Vec<GoalId> {
     proof_assert! { forall<i> 0 <= i && i < k@ ==> goals[i] == _old[i] };
     proof_assert! { forall<i> k@ <= i && i < _old@.len() ==> goals[i + 1] == _old[i] };
     goals
+}
+
+/// `goals` with `goal` in it.
+#[requires(increasing(goals@))]
+#[ensures(increasing(result@))]
+#[ensures(member(result@, goal))]
+#[ensures(forall<g> member(goals@, g) ==> member(result@, g))]
+fn with_goal(goals: Vec<GoalId>, goal: GoalId) -> Vec<GoalId> {
+    match position(&goals, goal) {
+        Ok(_) => goals,
+        Err(k) => insert_goal(goals, k, goal),
+    }
+}
+
+#[requires(increasing(goals@))]
+#[ensures(result == member(goals@, goal))]
+fn holds(goals: &Vec<GoalId>, goal: GoalId) -> bool {
+    match position(goals, goal) {
+        Ok(_) => true,
+        Err(_) => false,
+    }
+}
+
+/// The runs of the Local_Fast_Pass of a Goal that have not ended. What the
+/// ended ones gave is in `Routes`: one with a proof label made the Goal
+/// `Kept`, and the others left nothing that escalation asks for.
+#[ensures(true)]
+fn open_fast_runs(calls: &Vec<Call>, goal: GoalId) -> Vec<FastRun> {
+    let mut runs = Vec::new();
+    let mut k = 0;
+    #[invariant(k@ <= calls@.len())]
+    while k < calls.len() {
+        if calls[k].goal == goal && calls[k].pass == Pass::Fast {
+            if calls[k].place == Place::Certifying {
+                runs.push(FastRun::Certifying);
+            } else {
+                runs.push(FastRun::Running);
+            }
+        }
+        k += 1;
+    }
+    runs
+}
+
+/// The route of a Goal that a call after the Local_Fast_Pass asks to prove,
+/// settled now if the pass has ended (R1.2 criteria 3 and 9). A settled
+/// route never changes.
+#[ensures(result.1 == Route::Escalated ==> member(result.0.escalated@, goal))]
+#[ensures(result.1 == Route::Escalated ==> member(routes.escalated@, goal)
+    || !member(routes.cached@, goal) && !member(routes.kept@, goal))]
+#[ensures(result.0.cached == routes.cached && result.0.kept == routes.kept)]
+fn route(routes: Routes, calls: &Vec<Call>, goal: GoalId) -> (Routes, Route) {
+    if holds(&routes.escalated, goal) {
+        return (routes, Route::Escalated);
+    }
+    if holds(&routes.kept, goal) {
+        return (routes, Route::Kept);
+    }
+    let cached = holds(&routes.cached, goal);
+    let runs = open_fast_runs(calls, goal);
+    match escalate(cached, &runs) {
+        Route::Escalated => {
+            let Routes { cached, kept, escalated } = routes;
+            (Routes { cached, kept, escalated: with_goal(escalated, goal) }, Route::Escalated)
+        }
+        other => (routes, other),
+    }
+}
+
+/// A run of the Goal got a proof label. The run of a Local_Fast_Pass keeps
+/// the Goal on this machine (R1.2 criterion 2).
+#[ensures(result.cached == routes.cached && result.escalated == routes.escalated)]
+fn proved(routes: Routes, goal: GoalId, pass: Pass) -> Routes {
+    if pass == Pass::Later || holds(&routes.cached, goal) || holds(&routes.escalated, goal) {
+        return routes;
+    }
+    let Routes { cached, kept, escalated } = routes;
+    Routes { cached, kept: with_goal(kept, goal), escalated }
+}
+
+/// The Result_Cache holds an entry for the Goal with this label: one with a
+/// proof label settles its route (R1.2 criterion 4).
+#[ensures(result.kept == routes.kept && result.escalated == routes.escalated)]
+fn cached(routes: Routes, goal: GoalId, entry: Label) -> Routes {
+    if !cache_excludes(&[entry]) || holds(&routes.kept, goal) || holds(&routes.escalated, goal) {
+        return routes;
+    }
+    let Routes { cached, kept, escalated } = routes;
+    Routes { cached: with_goal(cached, goal), kept, escalated }
 }
 
 /// Index of the open call `rid`.
@@ -547,8 +698,9 @@ fn answer_or_certify(s: &mut State, call: Call, outcome: Outcome, effects: &mut 
         call.place = Place::Certifying;
         call.racer = false;
         call.jobs.clear();
+        let local = !holds(&s.routes.escalated, call.goal);
         s.calls.push(call);
-        effects.push(Effect::Certify { rid });
+        effects.push(Effect::Certify { rid, local });
     } else {
         effects.push(Effect::Answer { rid: call.rid, reply: reply_of(outcome) });
     }
@@ -599,6 +751,7 @@ fn conclude(
             // criterion 8), and the Goal has its Verdict (R1.5 criterion 1).
             let call = s.calls.remove(k);
             s.verdicts = record_verdict(s.verdicts, call.goal, Label::ProvedStandalone);
+            s.routes = proved(s.routes, call.goal, call.pass);
             if raced {
                 cancel_jobs(&call, &mut effects);
                 stop_racer(&mut s, call.racer, call.rid, &mut effects);
@@ -646,6 +799,32 @@ fn conclude(
         Decision::Discarded(reason) => log.push(LogEntry::Rejected { call: rid, reason }),
     }
     Step { state: s, effects, action, log }
+}
+
+/// A Job of a race ended without a Result. `queued`: the Coordinator still
+/// holds it, and is told to drop it.
+#[ensures(result.state.goals == s.goals && result.state.verdicts == s.verdicts)]
+fn job_not_run(mut s: State, rid: CallId, seed: u64, queued: bool) -> Step<State, Effect> {
+    let mut effects = Vec::new();
+    let k = match find_call(&s.calls, rid) {
+        Some(k) => k,
+        None => return discard(s),
+    };
+    if s.calls[k].place != Place::Remote {
+        return discard(s);
+    }
+    let j = match find_job(&s.calls[k].jobs, seed) {
+        Some(j) => j,
+        None => return discard(s),
+    };
+    s.calls[k].jobs.remove(j);
+    if queued {
+        effects.push(Effect::CancelJob { rid, seed });
+    }
+    if s.calls[k].jobs.is_empty() && !s.calls[k].racer {
+        end_lost_race(&mut s, k, &mut effects);
+    }
+    done(s, effects, TlaAction::JobNotRun)
 }
 
 /// One step of the Front_End machine.
@@ -698,6 +877,10 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
             if !known || !fresh {
                 return discard(s);
             }
+            // With `fast_remote` the project has no Local_Fast_Pass; and
+            // that of an Escalated_Goal has ended, so nothing of the Goal
+            // belongs to it any more.
+            let pass = if s.config.fast_remote || holds(&s.routes.escalated, goal) { Pass::Later } else { pass };
             s.calls.push(Call {
                 rid,
                 goal,
@@ -727,17 +910,27 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
                 effects.push(Effect::Answer { rid, reply: Reply::Failed });
                 return done(s, effects, TlaAction::PrintFacts);
             }
-            let remote = match s.calls[k].pass {
-                Pass::Later => s.cluster,
-                Pass::Fast => s.cluster && s.config.fast_remote,
+            let goal = s.calls[k].goal;
+            if s.calls[k].pass == Pass::Fast && holds(&s.routes.cached, goal) {
+                // The Result_Cache proved the Goal: no Local_Fast_Pass
+                // (R1.2 criterion 4).
+                s.calls.remove(k);
+                effects.push(Effect::Answer { rid, reply: Reply::NoResult });
+                return done(s, effects, TlaAction::PrintFacts);
+            }
+            // Only an Escalated_Goal leaves this machine (R1.2).
+            let escalated = match s.calls[k].pass {
+                Pass::Fast => false,
+                Pass::Later => {
+                    let (routes, route) = route(s.routes, &s.calls, goal);
+                    s.routes = routes;
+                    route == Route::Escalated
+                }
             };
+            let remote = s.cluster && escalated;
             // A call that the lost Cluster would have answered, under the
             // fallback `unresolved` (R1.6 criterion 6): it is not run.
-            let escalated = match s.calls[k].pass {
-                Pass::Later => s.fell_back,
-                Pass::Fast => s.fell_back && s.config.fast_remote,
-            };
-            if s.config.fallback_unresolved && escalated {
+            if s.config.fallback_unresolved && s.fell_back && escalated {
                 s.calls.remove(k);
                 effects.push(Effect::Answer { rid, reply: reply_of(Outcome::Unresolved) });
                 return done(s, effects, TlaAction::PrintFacts);
@@ -788,6 +981,7 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
                 Decision::Proved => {
                     let call = s.calls.remove(k);
                     s.verdicts = record_verdict(s.verdicts, call.goal, Label::ProvedStandalone);
+                    s.routes = cached(s.routes, call.goal, Label::ProvedStandalone);
                     effects.push(Effect::Answer { rid, reply: Reply::Valid });
                     let mut log = Vec::new();
                     log.push(LogEntry::Proved { call: rid });
@@ -797,6 +991,11 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
                     // A stored proof that lacks a proof label needs its
                     // certificate, like a fresh one (R7.5 criterion 6).
                     let call = s.calls.remove(k);
+                    s.routes = cached(s.routes, call.goal, Label::NonProof(outcome));
+                    if call.pass == Pass::Later {
+                        let (routes, _) = route(s.routes, &s.calls, call.goal);
+                        s.routes = routes;
+                    }
                     answer_or_certify(&mut s, call, outcome, &mut effects);
                     let mut log = Vec::new();
                     log.push(LogEntry::Lost { call: rid, outcome });
@@ -849,29 +1048,17 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
                 submitted: prover == s.calls[k].prover,
                 // The local time limit that the call's reference limit and
                 // the Worker's Calibration give (R1.4 criterion 6).
-                limits_consistent: local_micros == crate::calibration::scale(s.calls[k].micros, velocity),
+                // A Result names no reference limit of its own, so the
+                // submitted one is the only one there is.
+                limits_consistent: limits_match(s.calls[k].micros, s.calls[k].micros, velocity, local_micros),
                 imports_consistent,
             };
             conclude(s, k, evidence, Some(facts), false, TlaAction::RemoteResult)
         }
-        Input::JobNotRun { rid, seed, .. } => {
-            let k = match find_call(&s.calls, rid) {
-                Some(k) => k,
-                None => return discard(s),
-            };
-            if s.calls[k].place != Place::Remote {
-                return discard(s);
-            }
-            let j = match find_job(&s.calls[k].jobs, seed) {
-                Some(j) => j,
-                None => return discard(s),
-            };
-            s.calls[k].jobs.remove(j);
-            if s.calls[k].jobs.is_empty() && !s.calls[k].racer {
-                end_lost_race(&mut s, k, &mut effects);
-            }
-            done(s, effects, TlaAction::JobNotRun)
-        }
+        Input::JobNotRun { rid, seed, .. } => job_not_run(s, rid, seed, false),
+        // The race goes on without the Job, so the Coordinator need not
+        // keep it.
+        Input::NoEligibleWorker { rid, seed, .. } => job_not_run(s, rid, seed, true),
         Input::CancelCall { rid, .. } => {
             let k = match find_call(&s.calls, rid) {
                 Some(k) => k,
@@ -914,6 +1101,7 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
                 Label::Certified => {
                     // The second route to a proof label (R7.1 criterion 3).
                     s.verdicts = record_verdict(s.verdicts, call.goal, Label::Certified);
+                    s.routes = proved(s.routes, call.goal, call.pass);
                     effects.push(Effect::Answer { rid, reply: Reply::Valid });
                     log.push(LogEntry::Certified { call: rid });
                 }
@@ -994,6 +1182,7 @@ impl Machine for FrontEnd {
             cluster: false,
             fell_back: false,
             goals: Vec::new(),
+            routes: Routes { cached: Vec::new(), kept: Vec::new(), escalated: Vec::new() },
             calls: Vec::new(),
             local_running: 0,
             verdicts: Verdicts { entries: Vec::new() },

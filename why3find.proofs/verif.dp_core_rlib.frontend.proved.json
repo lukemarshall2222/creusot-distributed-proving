@@ -1,0 +1,11 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_eq_Pass": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_holds": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_proved": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_with_goal": { "prover": "alt-ergo", "time": 0.011 }
+    }
+  }
+}

@@ -5,10 +5,13 @@
 use std::{collections::BTreeMap, io, path::PathBuf, time::Duration};
 
 use dp_core::{
-    coord::{self, Config, Effect, Failure, Input, JobId, Offer, State},
+    coord::{self, Config, Effect, Entry, Failure, Input, JobId, Offer, State, WorkerId},
     machine::Machine,
 };
-use dp_formats::cluster::{Job, Message, Operation, SignedCommand, WorkerStatus};
+use dp_formats::{
+    cluster::{Job, Message, Operation, SignedCommand, WorkerStatus},
+    hash::Hash,
+};
 use ed25519_dalek::VerifyingKey;
 use dp_formats::sexp::{self, Sexp};
 use dp_shell::{
@@ -30,14 +33,16 @@ pub struct Shell<E: Env> {
     trace: TraceWriter,
     /// The operator's verification key; without it no command is taken.
     operator: Option<VerifyingKey>,
-    /// The names of the connected Workers.
-    names: BTreeMap<Peer, String>,
+    /// The numbers of the Worker identities, by name. They outlive the
+    /// connections of the Workers.
+    workers: BTreeMap<String, WorkerId>,
+    /// How many messages each connection has sent: the identifier of its
+    /// next one. A connection delivers each message once and in order, and
+    /// the messages carry no identifier of their own yet (task 16.2).
+    received: BTreeMap<Peer, u64>,
     /// The revocations that were taken, as signed, for Front_Ends that
     /// connect later, and the names that they revoke.
     revocations: Vec<SignedCommand>,
-    /// Which start of the Coordinator this is; it grows with every start
-    /// when there is a state file.
-    incarnation: u64,
     /// Where the revocations, the last serial number and the incarnation
     /// are kept across restarts.
     state_file: Option<PathBuf>,
@@ -50,6 +55,8 @@ struct Durable {
     incarnation: u64,
     serial: u64,
     revocations: Vec<SignedCommand>,
+    /// The Workers that the operator drained.
+    drained: Vec<String>,
 }
 
 impl Durable {
@@ -59,12 +66,18 @@ impl Durable {
             Sexp::atom(self.incarnation.to_string()),
             Sexp::atom(self.serial.to_string()),
             Sexp::list(self.revocations.iter().map(|r| Sexp::List(r.encode()))),
+            Sexp::list(self.drained.iter().map(Sexp::atom)),
         ]))
     }
 
     fn decode(bytes: &[u8]) -> Option<Durable> {
         let parsed = sexp::parse(bytes, dp_formats::limits::LOCAL_STATE).ok()?;
-        let [tag, incarnation, serial, revocations] = parsed.as_list()? else { return None };
+        // A state that was written before drains were kept has none.
+        let (fields, drained) = match parsed.as_list()? {
+            [fields @ .., drained] if fields.len() == 4 => (fields, drained.as_list()?),
+            fields => (fields, [].as_slice()),
+        };
+        let [tag, incarnation, serial, revocations] = fields else { return None };
         if tag.as_str() != Some("coordinator-state") {
             return None;
         }
@@ -76,19 +89,20 @@ impl Durable {
                 .iter()
                 .map(|r| SignedCommand::decode(r.as_list()?).ok())
                 .collect::<Option<_>>()?,
+            drained: drained.iter().map(|w| w.as_str().map(str::to_string)).collect::<Option<_>>()?,
         })
     }
 }
 
 impl<E: Env> Shell<E> {
-    /// A Coordinator without a state file: it forgets its revocations when
-    /// it stops.
+    /// A Coordinator without a state file: it forgets its revocations and
+    /// drains when it stops.
     pub fn new(env: E, config: Config, trace: TraceWriter, operator: Option<VerifyingKey>) -> Shell<E> {
         Shell::with_state(env, config, trace, operator, None).expect("no state file is read")
     }
 
-    /// A Coordinator that keeps its revocations, its last serial number
-    /// and its incarnation in `state_file`. A file that cannot be read as
+    /// A Coordinator that keeps its revocations and drains, its last serial
+    /// number and its incarnation in `state_file`. A file that cannot be read as
     /// such a state stops the start: starting empty would forget
     /// revocations.
     pub fn with_state(
@@ -98,7 +112,12 @@ impl<E: Env> Shell<E> {
         operator: Option<VerifyingKey>,
         state_file: Option<PathBuf>,
     ) -> io::Result<Shell<E>> {
-        let mut durable = Durable { incarnation: 0, serial: config.serial, revocations: Vec::new() };
+        let mut durable = Durable {
+            incarnation: config.incarnation,
+            serial: config.serial,
+            revocations: Vec::new(),
+            drained: Vec::new(),
+        };
         if let Some(path) = &state_file {
             match env.read_file(path) {
                 Ok(bytes) => {
@@ -117,6 +136,17 @@ impl<E: Env> Shell<E> {
             env.write_file(path, &durable.encode())?;
         }
         config.serial = config.serial.max(durable.serial);
+        config.incarnation = durable.incarnation;
+        let mut workers = BTreeMap::new();
+        for name in durable.revocations.iter().map(|r| &r.worker).chain(&durable.drained) {
+            let next = workers.len() as WorkerId;
+            workers.entry(name.clone()).or_insert(next);
+        }
+        config.registry.extend(workers.iter().map(|(name, worker)| Entry {
+            worker: *worker,
+            drained: durable.drained.contains(name),
+            revoked: durable.revocations.iter().any(|r| r.worker == *name),
+        }));
         Ok(Shell {
             state: Some(coord::Coordinator::init(&config)),
             env,
@@ -129,52 +159,75 @@ impl<E: Env> Shell<E> {
             tick_period: (config.beat_period.min(config.silence_limit) / 4).max(1),
             trace,
             operator,
-            names: BTreeMap::new(),
+            workers,
+            received: BTreeMap::new(),
             revocations: durable.revocations,
-            incarnation: durable.incarnation,
             state_file,
         })
     }
 
     pub fn incarnation(&self) -> u64 {
-        self.incarnation
+        self.state().config.incarnation
     }
 
     fn persist(&mut self) -> io::Result<()> {
         let Some(path) = &self.state_file else { return Ok(()) };
         let durable = Durable {
-            incarnation: self.incarnation,
+            incarnation: self.incarnation(),
             serial: self.state().serial,
             revocations: self.revocations.clone(),
+            drained: self.state().registry.iter().filter(|e| e.drained).map(|e| self.name(e.worker)).collect(),
         };
         let path = path.clone();
         self.env.write_file(&path, &durable.encode())
     }
 
-    fn revoked(&self, worker: &str) -> bool {
-        self.revocations.iter().any(|r| r.worker == worker)
+    /// The number of the Worker identity `name`.
+    fn identity(&mut self, name: &str) -> WorkerId {
+        let next = self.workers.len() as WorkerId;
+        *self.workers.entry(name.to_string()).or_insert(next)
+    }
+
+    fn name(&self, worker: WorkerId) -> String {
+        self.workers.iter().find(|(_, id)| **id == worker).map(|(name, _)| name.clone()).unwrap_or_default()
+    }
+
+    /// Why a Job failed: the reason of each assignment (R1.6 criterion 3).
+    fn reasons(&self, failed: &[coord::Attempt]) -> String {
+        let reason = |f| match f {
+            Failure::HeartbeatTimeout => "heartbeat timeout",
+            Failure::Reconnected => "Worker reconnect",
+            Failure::Disconnected => "connection closed",
+            Failure::Revoked => "credential revocation",
+            Failure::Removed => "removed by the operator",
+            Failure::NotRun => "not run",
+        };
+        let each: Vec<String> = failed.iter().map(|a| format!("{}: {}", self.name(a.worker), reason(a.reason))).collect();
+        each.join(", ")
     }
 
     /// The status report (R1.7 criterion 9), from the machine's state.
     fn status(&self) -> Message {
-        let state = self.state();
-        let name_of = |id: u64| {
+        let report = coord::status(self.state());
+        let prover = |id: u64| {
             self.provers.iter().find(|(_, v)| **v == id).map_or_else(|| id.to_string(), |(k, _)| k.clone())
         };
         Message::Status {
-            incarnation: self.incarnation,
-            workers: state
+            incarnation: report.incarnation,
+            // The message has a place for the connected Workers only.
+            workers: report
                 .workers
                 .iter()
+                .filter(|w| w.connected)
                 .map(|w| WorkerStatus {
-                    worker: self.names.get(&w.peer).cloned().unwrap_or_default(),
-                    job: w.busy.and_then(|j| self.jobs.get(&j.id)).map(|(_, job)| job.job_id.clone()),
-                    draining: w.draining,
-                    provers: w.offers.iter().map(|o| name_of(o.prover)).collect(),
+                    worker: self.name(w.worker),
+                    job: w.job.and_then(|j| self.jobs.get(&j)).map(|(_, job)| job.job_id.clone()),
+                    draining: w.drained,
+                    provers: w.offers.iter().map(|o| prover(o.prover)).collect(),
                 })
                 .collect(),
-            queued: state.queue.len() as u64,
-            front_ends: state.front_ends.len() as u64,
+            queued: report.jobs.iter().filter(|j| j.worker.is_none()).count() as u64,
+            front_ends: report.front_ends as u64,
         }
     }
 
@@ -187,11 +240,12 @@ impl<E: Env> Shell<E> {
         *self.provers.entry(name.to_string()).or_insert(next)
     }
 
-    /// The Job that the Worker `peer` runs, if it has the name `job_id`.
-    fn running(&self, peer: Peer, job_id: &str) -> Option<JobId> {
+    /// The Job with the name `job_id` among those that the Worker `peer` runs
+    /// or was told to stop.
+    fn given(&self, peer: Peer, job_id: &str) -> Option<JobId> {
         let worker = self.state().workers.iter().find(|w| w.peer == peer)?;
-        let job = worker.busy?;
-        (self.jobs.get(&job.id)?.1.job_id == job_id).then_some(job.id)
+        let given = worker.busy.iter().map(|job| job.id).chain(worker.stopping.iter().map(|s| s.job));
+        given.into_iter().find(|id| self.jobs.get(id).is_some_and(|(_, job)| job.job_id == job_id))
     }
 
     fn step(&mut self, input: Input, message: Option<&Message>) -> io::Result<()> {
@@ -206,6 +260,16 @@ impl<E: Env> Shell<E> {
         self.state = Some(out.state);
         for effect in out.effects {
             match effect {
+                // Whoever joined learns which start of the Coordinator this is.
+                // A Front_End also learns of the revocations so far.
+                Effect::Welcome { peer, incarnation } => {
+                    self.env.send(peer, &Message::Welcome { incarnation });
+                    if self.state().front_ends.iter().any(|f| f.peer == peer) {
+                        for revocation in &self.revocations {
+                            self.env.send(peer, &Message::Revocation(revocation.clone()));
+                        }
+                    }
+                }
                 Effect::Assign { worker, job, local_micros, velocity } => {
                     if let Some((_, job)) = self.jobs.get(&job) {
                         let msg = Message::Assign { job: job.clone(), local_micros, velocity };
@@ -217,26 +281,37 @@ impl<E: Env> Shell<E> {
                         self.env.send(worker, &Message::Cancel { job_id: job.job_id.clone() });
                     }
                 }
+                Effect::CancelReported { worker } => {
+                    if let Some(Message::Running { job_id }) = message {
+                        self.env.send(worker, &Message::Cancel { job_id: job_id.clone() });
+                    }
+                }
                 // The Result that just arrived, unchanged.
                 Effect::Forward { front_end, .. } => {
                     if let Some(message) = message {
                         self.env.send(front_end, message);
                     }
                 }
-                Effect::Fail { front_end, job, reason } => {
+                Effect::Fail { front_end, job, failed } => {
                     if let Some((_, job)) = self.jobs.get(&job) {
-                        let reason = match reason {
-                            Failure::NoEligibleWorker => "no eligible Worker",
-                            Failure::WorkerFailed => "the Worker did not run it",
-                            Failure::WorkersLost => "the Workers that ran it were lost",
-                        };
-                        let msg = Message::Failed { job_id: job.job_id.clone(), reason: reason.into() };
+                        let msg = Message::Failed { job_id: job.job_id.clone(), reason: self.reasons(&failed) };
+                        self.env.send(front_end, &msg);
+                    }
+                }
+                Effect::NoEligible { front_end, job } => {
+                    if let Some((_, job)) = self.jobs.get(&job) {
+                        self.env.send(front_end, &Message::NoEligibleWorker { job_id: job.job_id.clone() });
+                    }
+                }
+                Effect::Cancelled { front_end, job } => {
+                    if let Some((_, job)) = self.jobs.get(&job) {
+                        let msg = Message::Failed { job_id: job.job_id.clone(), reason: "cancelled".into() };
                         self.env.send(front_end, &msg);
                     }
                 }
                 Effect::Beat { peer } => self.env.send(peer, &Message::Heartbeat),
                 Effect::Drop { peer } => {
-                    self.names.remove(&peer);
+                    self.received.remove(&peer);
                     self.env.close(peer);
                 }
                 Effect::Forget { front_end, job } => {
@@ -277,23 +352,32 @@ impl<E: Env> Shell<E> {
         match event {
             NetEvent::Connected(_) => Ok(()),
             NetEvent::Disconnected(peer) => {
-                self.names.remove(&peer);
+                self.received.remove(&peer);
                 self.step(Input::Disconnected { now, peer }, None)
             }
             NetEvent::Message(peer, message) => {
+                let count = self.received.entry(peer).or_insert(0);
+                let msg = *count;
+                *count += 1;
                 let input = match &message {
-                    Message::FrontEndHello { .. } => Input::FrontEndHello { now, peer },
+                    Message::FrontEndHello { .. } => Input::FrontEndHello { now, peer, msg },
                     Message::WorkerHello { worker, offers } => Input::WorkerHello {
                         now,
                         peer,
-                        revoked: {
-                            self.names.insert(peer, worker.clone());
-                            self.revoked(worker)
-                        },
+                        msg,
+                        worker: self.identity(worker),
                         offers: offers
                             .iter()
-                            .map(|(prover, velocity)| Offer { prover: self.prover(prover), velocity: *velocity })
+                            .map(|o| Offer {
+                                prover: self.prover(&o.prover),
+                                binary: core_hash(o.binary),
+                                velocity: Some(o.velocity),
+                            })
                             .collect(),
+                        // The Coordinator holds no registry yet (task 16.2):
+                        // the Front_End refuses the Results of a Worker that
+                        // is not registered.
+                        registered: true,
                     },
                     Message::Submit(job) => {
                         let key = (peer, job.job_id.clone());
@@ -306,21 +390,30 @@ impl<E: Env> Shell<E> {
                                 self.next_job
                             }
                         };
-                        Input::Submit { now, peer, job: id, prover: self.prover(&job.prover), micros: job.micros }
+                        Input::Submit {
+                            now,
+                            peer,
+                            msg,
+                            job: id,
+                            prover: self.prover(&job.prover),
+                            listed: job.binaries.iter().map(|h| core_hash(*h)).collect(),
+                            micros: job.micros,
+                        }
                     }
                     Message::Cancel { job_id } => match self.ids.get(&(peer, job_id.clone())) {
-                        Some(id) => Input::Cancel { now, peer, job: *id },
-                        None => Input::Heartbeat { now, peer },
+                        Some(id) => Input::Cancel { now, peer, msg, job: *id },
+                        None => Input::Heartbeat { now, peer, msg },
                     },
-                    Message::Result(signed) => match self.running(peer, &signed.fields.job_id) {
-                        Some(job) => Input::Result { now, peer, job },
-                        None => Input::Heartbeat { now, peer },
+                    Message::Result(signed) => match self.given(peer, &signed.fields.job_id) {
+                        Some(job) => Input::Result { now, peer, msg, job },
+                        None => Input::Heartbeat { now, peer, msg },
                     },
-                    Message::Failed { job_id, .. } => match self.running(peer, job_id) {
-                        Some(job) => Input::Failed { now, peer, job },
-                        None => Input::Heartbeat { now, peer },
+                    Message::Failed { job_id, .. } => match self.given(peer, job_id) {
+                        Some(job) => Input::Failed { now, peer, msg, job },
+                        None => Input::Heartbeat { now, peer, msg },
                     },
-                    Message::Idle => Input::WorkerIdle { now, peer },
+                    Message::Idle => Input::WorkerIdle { now, peer, msg },
+                    Message::Running { job_id } => Input::Running { now, peer, msg, job: self.given(peer, job_id) },
                     Message::StatusRequest => Input::Status { now, peer },
                     Message::Operator(command) => Input::Operator {
                         now,
@@ -328,21 +421,18 @@ impl<E: Env> Shell<E> {
                         authentic: self.operator.as_ref().is_some_and(|key| command.verifies(key)),
                         serial: command.serial,
                         operation: match command.operation {
+                            Operation::Register => coord::Operation::Register,
                             Operation::Drain => coord::Operation::Drain,
                             Operation::Remove => coord::Operation::Remove,
                             Operation::Revoke => coord::Operation::Revoke,
                         },
-                        // The connection of the Worker with that name, among
-                        // the Workers that the machine holds.
-                        worker: self
-                            .state()
-                            .workers
-                            .iter()
-                            .map(|w| w.peer)
-                            .find(|peer| self.names.get(peer) == Some(&command.worker)),
+                        worker: self.identity(&command.worker),
+                        // Without a registry there is nothing to tell an
+                        // identity by that is not registered (task 16.2).
+                        registered: true,
                     },
                     // Anything else only shows that the peer is alive.
-                    _ => Input::Heartbeat { now, peer },
+                    _ => Input::Heartbeat { now, peer, msg },
                 };
                 // A Front_End that left before its submission was read
                 // leaves a Job that the machine does not hold.
@@ -350,23 +440,12 @@ impl<E: Env> Shell<E> {
                     Input::Submit { job, .. } => Some(*job),
                     _ => None,
                 };
-                let joined = matches!(input, Input::FrontEndHello { .. });
-                let hello = matches!(input, Input::FrontEndHello { .. } | Input::WorkerHello { .. });
                 self.step(input, Some(&message))?;
-                // Whoever joined learns which start of the Coordinator this is.
-                let state = self.state();
-                if hello && (state.front_ends.iter().any(|f| f.peer == peer) || state.workers.iter().any(|w| w.peer == peer)) {
-                    self.env.send(peer, &Message::Welcome { incarnation: self.incarnation });
-                }
-                // A Front_End that joins learns of the revocations so far.
-                if joined && self.state().front_ends.iter().any(|f| f.peer == peer) {
-                    for revocation in self.revocations.clone() {
-                        self.env.send(peer, &Message::Revocation(revocation));
-                    }
-                }
                 if let Some(job) = submitted {
                     let held = self.state().queue.iter().any(|j| j.id == job)
-                        || self.state().workers.iter().any(|w| w.busy.is_some_and(|j| j.id == job));
+                        || self.state().workers.iter().any(|w| {
+                            w.busy.as_ref().is_some_and(|j| j.id == job) || w.stopping.iter().any(|s| s.job == job)
+                        });
                     if !held {
                         if let Some((front_end, job)) = self.jobs.remove(&job) {
                             self.ids.remove(&(front_end, job.job_id));
@@ -399,4 +478,9 @@ impl<E: Env> Shell<E> {
     pub fn finish(&mut self) -> io::Result<()> {
         self.trace.finish(&mut self.env)
     }
+}
+
+fn core_hash(h: Hash) -> dp_core::verdict::Hash {
+    let w = |k: usize| u64::from_be_bytes(h.0[k * 8..k * 8 + 8].try_into().expect("eight bytes"));
+    dp_core::verdict::Hash { w0: w(0), w1: w(1), w2: w(2), w3: w(3) }
 }

@@ -48,3 +48,24 @@ pub fn scale(micros: u64, velocity: u64) -> u64 {
         high + low
     }
 }
+
+/// Whether a Worker can be given a Job for a prover that it offers with
+/// this Calibration (R1.4 criterion 3): there is one, and it is positive. It
+/// is finite because it is a number of millionths.
+#[ensures(result == match calibration { Some(v) => v@ > 0, None => false })]
+pub fn calibration_ok(calibration: Option<u64>) -> bool {
+    match calibration {
+        Some(velocity) => velocity > 0,
+        None => false,
+    }
+}
+
+/// Whether a Result has the time limits of its Job (R1.4 criteria 6 and 7):
+/// its Calibration is one that a Job is assigned with, its reference limit is
+/// the submitted one, and its local limit is the scaling of that limit. A
+/// Result without them gives no answer that the Result_Cache may keep.
+#[ensures(result == (velocity@ > 0 && reference == submitted
+    && local@ == scaled(submitted@, velocity@)))]
+pub fn limits_match(submitted: u64, reference: u64, velocity: u64, local: u64) -> bool {
+    calibration_ok(Some(velocity)) && reference == submitted && local == scale(submitted, velocity)
+}

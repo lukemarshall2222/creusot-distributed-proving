@@ -86,7 +86,9 @@ pub fn input() -> impl Strategy<Value = Input> {
             .prop_map(|(now, rid, seed, prover, evidence, signature_valid, registered, revoked, velocity, local_micros, imports_consistent)| Input::RemoteResult {
                 now, rid, seed, prover, evidence, signature_valid, registered, revoked, velocity, local_micros, imports_consistent,
             }),
-        2 => (now.clone(), rid.clone(), seed).prop_map(|(now, rid, seed)| Input::JobNotRun { now, rid, seed }),
+        2 => (now.clone(), rid.clone(), seed, any::<bool>()).prop_map(|(now, rid, seed, queued)| {
+            if queued { Input::NoEligibleWorker { now, rid, seed } } else { Input::JobNotRun { now, rid, seed } }
+        }),
         2 => (now.clone(), rid).prop_map(|(now, rid)| Input::CancelCall { now, rid }),
         1 => now.clone().prop_map(|now| Input::ClusterLost { now }),
         2 => now.clone().prop_map(|now| Input::Tick { now }),
@@ -224,4 +226,101 @@ pub fn full_session() -> impl Strategy<Value = Vec<Input>> {
             all
         },
     )
+}
+
+/// One run of a call that stays on this machine: its print, the end of its
+/// solver, and the outcome of a checker run for the case that it needs a
+/// certificate; or a hit of the Result_Cache in place of the run.
+fn local_run(now: u64, rid: u64) -> BoxedStrategy<Vec<Input>> {
+    (
+        prop::bool::weighted(0.15),
+        evidence(),
+        prop::option::weighted(0.4, remote_facts()),
+        prop::option::weighted(0.9, check_facts()),
+    )
+        .prop_map(move |(hit, evidence, remote, checked)| {
+            let mut out = if hit {
+                vec![Input::CacheHit { now, rid, evidence, remote }]
+            } else {
+                vec![Input::PrintFacts { now, rid, task_count: 1 }, Input::LocalRun { now, rid, evidence }]
+            };
+            out.extend(checked.map(|facts| Input::Certificate { now, rid, facts }));
+            out
+        })
+        .boxed() // on the heap: four of these for each Goal of a Session
+}
+
+/// What why3find's strategy does with one Goal: the calls of the first
+/// sequential pass one after the other, then those of the parallel pass at
+/// once, each with a limit of its own. Whether an earlier call proved the
+/// Goal is not looked at, so a machine that escalates a proved Goal shows.
+/// `first` is the first of the four call numbers that the Goal uses.
+fn strategy(goal: u64, first: u64) -> BoxedStrategy<Vec<Input>> {
+    let now = 1u64;
+    let call = move |rid: u64, prover: u64, pass: Pass| Input::ProverCall {
+        now,
+        rid: first + rid,
+        goal,
+        prover,
+        pass,
+        micros: if pass == Pass::Fast { 5 } else { 10 },
+    };
+    (
+        proptest::collection::vec(any::<bool>(), 2),
+        local_run(now, first),
+        local_run(now, first + 1),
+        local_run(now, first + 2),
+        local_run(now, first + 3),
+        (evidence(), prop::bool::weighted(0.8)),
+    )
+        .prop_map(move |(fast, a, b, c, d, (evidence, finish))| {
+            let mut out = Vec::new();
+            for (used, (rid, run)) in fast.into_iter().zip([(0, a), (1, b)]) {
+                if used {
+                    out.push(call(rid, rid + 1, Pass::Fast));
+                    out.extend(run);
+                }
+            }
+            out.push(call(2, 1, Pass::Later));
+            out.push(call(3, 2, Pass::Later));
+            out.extend(c);
+            out.extend(d);
+            if finish {
+                out.push(Input::RemoteResult {
+                    now, rid: first + 2, seed: 0, prover: 1, evidence,
+                    signature_valid: true, registered: true, revoked: false,
+                    velocity: 1_000_000, local_micros: 10, imports_consistent: true,
+                });
+            }
+            out
+        })
+        .boxed()
+}
+
+/// A Session in which why3find's strategy proves three Goals, their steps
+/// mixed, with `full_input`s in any order in between: `full_input` uses the
+/// call numbers 0 to 3, which the first Goal uses too.
+pub fn strategy_session() -> impl Strategy<Value = Vec<Input>> {
+    (
+        prop::bool::weighted(0.8),
+        (strategy(0, 0), strategy(1, 4), strategy(2, 8)),
+        proptest::collection::vec((0usize..4, full_input()), 0..70),
+        prop::bool::weighted(0.5),
+    )
+        .prop_map(|(cluster, (a, b, c), order, noisy)| {
+            let mut all = vec![Input::SessionStart { now: 0, cluster }];
+            all.extend((0..3).map(|goal| Input::GoalAnnounced { now: 0, goal }));
+            let mut goals = [a.into_iter(), b.into_iter(), c.into_iter()];
+            for (which, noise) in order {
+                match goals.get_mut(which) {
+                    Some(goal) => all.extend(goal.next()),
+                    None if noisy => all.push(noise),
+                    None => {}
+                }
+            }
+            for goal in goals {
+                all.extend(goal);
+            }
+            all
+        })
 }

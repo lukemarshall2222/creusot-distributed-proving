@@ -78,6 +78,10 @@ name = "Forward"
 spec = "Forward"
 
 [[action]]
+name = "ForwardCancelled"
+spec = ""
+
+[[action]]
 name = "Heartbeat"
 spec = ""
 

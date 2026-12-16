@@ -581,9 +581,12 @@ fn a_decoder_names_the_byte_of_the_value_that_is_wrong() {
     // A tag that no message has, and too many items: the message.
     assert_eq!(at(message(b"(5:bogus)")), Some(0));
     assert_eq!(at(message(b"(4:idle1:x)")), Some(0));
-    // The second offer of a Worker has one item; its velocity is no number.
-    assert_eq!(at(message(b"(12:worker-hello1:w((1:p1:1)(1:q)))")), Some(28));
-    assert_eq!(at(message(b"(12:worker-hello1:w((1:p2:01)))")), Some(24));
+    // The second offer of a Worker has one item; the binary of an offer is
+    // no hash; its velocity is no number.
+    let offer = |rest: &[u8]| [b"(12:worker-hello1:w((1:p32:", &[7; 32][..], rest].concat();
+    assert_eq!(at(message(&offer(b"1:1)(1:q)))"))), Some(63));
+    assert_eq!(at(message(b"(12:worker-hello1:w((1:p1:x1:1)))")), Some(24));
+    assert_eq!(at(message(&offer(b"2:01)))"))), Some(59));
     let from = |b: &[u8]| through_sexp(b, LIMIT, |s| FromWhy3find::decode(s).map(|_| ()).map_err(|e| e.to_string()));
     assert_eq!(at(from(b"(5:hello2:01)")), Some(8));
     assert_eq!(at(from(b"(5:hello10:4294967296)")), Some(8));

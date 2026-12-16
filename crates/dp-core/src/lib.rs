@@ -11,6 +11,8 @@ pub mod cache_key;
 pub mod calibration;
 pub mod config;
 pub mod coord;
+pub mod dedup;
+pub mod escalation;
 pub mod fragment;
 pub mod frontend;
 pub mod labels;
@@ -27,3 +29,6 @@ mod kani_cache_key;
 #[cfg(kani)]
 #[path = "../../../verification/kani/calibration.rs"]
 mod kani_calibration;
+#[cfg(kani)]
+#[path = "../../../verification/kani/coordinator.rs"]
+mod kani_coordinator;

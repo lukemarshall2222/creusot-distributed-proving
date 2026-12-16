@@ -1,0 +1,9 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_eq_Routes": { "prover": "alt-ergo", "time": 0.019 },
+      "vc_eq_Vec_u64_Global": { "prover": "alt-ergo", "time": 0.011 }
+    }
+  }
+}

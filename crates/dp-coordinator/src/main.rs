@@ -17,7 +17,7 @@ const USAGE: &str = "usage:
       takes operator commands that are signed with that key
   dp-coordinator status HOST:PORT
       prints the connected Workers and the queue
-  dp-coordinator operate KEY_FILE HOST:PORT SERIAL drain|remove|revoke WORKER
+  dp-coordinator operate KEY_FILE HOST:PORT SERIAL register|drain|remove|revoke WORKER
       sends a signed operator command; SERIAL must grow with every command
   dp-coordinator operator-keygen KEY_FILE
       writes a new operator signing key and prints the verification key
@@ -85,7 +85,7 @@ fn operator(args: &[String]) -> Result<(), String> {
             let secret = read_key(path)?;
             let secret = from_hex::<32>(&secret).ok_or("the key file is not 64 hex digits")?;
             let serial = serial.parse().map_err(|_| "SERIAL is not a number")?;
-            let operation = Operation::parse(operation).ok_or("OPERATION is drain, remove or revoke")?;
+            let operation = Operation::parse(operation).ok_or("OPERATION is register, drain, remove or revoke")?;
             let command = SignedCommand::sign(serial, operation, worker, &SigningKey::from_bytes(&secret));
             match request(address, &Message::Operator(command))? {
                 Message::OperatorResult { taken: true, .. } => {
@@ -152,6 +152,8 @@ fn main() -> ExitCode {
         beat_period: seconds("--beat-seconds", 2.0),
         retries: options.get("--retries").and_then(|v| v.parse().ok()).unwrap_or(2),
         serial: 0,
+        incarnation: 0,
+        registry: Vec::new(),
     };
     // R1.6 criterion 18: two heartbeats fit into the silence limit, so
     // that one late heartbeat is not a lost peer.

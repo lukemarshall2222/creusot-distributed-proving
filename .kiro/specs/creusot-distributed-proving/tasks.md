@@ -543,35 +543,45 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - **Validates: Requirements 1.1, 1.5, 5.9, 6.4, 6.5, 6.6, 6.9, 6.20**
 
 - [ ] 15. Implement the dp-core decision functions for distribution
-  - [ ] 15.1 Implement `escalation.rs` with Creusot contracts (C4)
+  - [x] 15.1 Implement `escalation.rs` with Creusot contracts (C4)
     - `escalate`, `cache_excludes`; strategy-step mapping in `frontend.rs` (first sequential pass is the Local_Fast_Pass with its limit clamped to the budget); contracts for P1.2.1 to P1.2.4 and P1.2.7
+    - As built (2026-12-15): `escalation.rs` decides from the fast runs of a Goal and its Result_Cache hits where the Goal goes (`Cached`, `Kept`, `Open`, `Escalated`), with contracts for P1.2.1 to P1.2.4 and P1.2.7; `frontend.rs` sends a Job to the Cluster only for an Escalated_Goal, and `of_strategy` maps a strategy step to its pass, with the limit of the first sequential pass clamped to the budget. With `fast_remote` there is no Local_Fast_Pass. Fixed on the way: the certificate of a proof of the Local_Fast_Pass could be produced on the Cluster (R1.2 criterion 8); it is now a local run
+    - Limits: why3find looks the Result_Cache up for each prover call, so P1.2.3 and P1.2.4 (a) hold from the hit on, and not for runs that started before it; a strategy without a first pass (one prover, or a replay) counts as a pass that has ended, so its Goals escalate at once; the budget bounds the reference time limit of the pass
     - _Requirements: 2.1, 2.2, 2.3, 2.4, 2.5, 2.6_
     - _Properties: 6_
 
-  - [ ] 15.2 Write the escalation property tests
+  - [x] 15.2 Write the escalation property tests
     - **Property 6: Easy goals stay local** (P-ID tests)
     - `crates/dp-core/tests/prop_escalation.rs` with the P1.2 tests; extends `arb_session_events`
+    - As built (2026-12-15): `prop_escalation.rs` runs generated Sessions of `session_events::strategy_session` (the calls that a strategy makes, with runs that end in any order, cache hits and a Cluster that comes and goes) and checks the P1.2 properties on every step, from the inputs and effects alone; one test shows that the generated Sessions take every route. Eight of nine seeded faults in the escalation code were caught at once; the ninth needed one more assertion (a fast call on an Escalated_Goal counts as a later one) and is caught with it
     - **Validates: Requirements 2.1, 2.2, 2.3, 2.4, 2.6**
 
-  - [ ] 15.3 Write the umbrella property test for Property 6
+  - [x] 15.3 Write the umbrella property test for Property 6
     - **Property 6: Easy goals stay local**
     - `property_6_easy_goals_stay_local` in `prop_escalation.rs`
+    - As built (2026-12-15): `property_6_easy_goals_stay_local` states the whole property over the same generated Sessions
     - **Validates: Requirements 2.1, 2.2, 2.3, 2.4, 2.6**
 
-  - [ ] 15.4 Implement `calibration.rs` with a Kani harness (C5)
+  - [x] 15.4 Implement `calibration.rs` with a Kani harness (C5)
     - Create `crates/dp-core/src/calibration.rs`: `scale` without overflow and monotone, `calibration_ok`, `limits_match`; `verification/kani/calibration.rs` (P1.4.3)
+    - As built (2026-12-15): `calibration_ok` and `limits_match` beside `scale`, with Creusot contracts; the Coordinator assigns and the Front_End accepts with the same functions. Kani has two more harnesses: `scale` is monotone (P1.4.3; limits up to 2^6 microseconds, velocities up to 2^20 millionths), and `limits_match` takes only the limits of the Job. The reference limit is not yet a signed field of a Result (R1.4 criterion 2, task 16.3)
     - _Requirements: 4.1, 4.3, 4.4, 4.6, 4.7_
     - _Properties: 8, 29_
 
-  - [ ] 15.5 Write the Calibration property tests
+  - [x] 15.5 Write the Calibration property tests
     - **Property 8: Coordinator protocol safety** (Calibration part)
     - `crates/dp-core/tests/prop_calibration.rs`; fills `arb_coordinator_ops`
+    - As built (2026-12-15): `coordinator_ops::run` generates runs of the Coordinator with Workers whose offers lack a Calibration, have the Calibration zero or have another binary, and with copies of messages. `prop_calibration.rs` checks on every step that an assignment has the scaled limit and the Calibration of the Worker's last offer (P1.4.1), that only a Worker with a positive Calibration and a listed binary gets the Job (P1.4.2), and that the queued Jobs that nobody can run are exactly those that the Front_End was told of, once each time (P1.4.6); and that the Front_End refuses a Result with other limits (P1.4.4)
     - **Validates: Requirements 4.1, 4.3, 4.4**
 
-  - [-] 15.6 Implement the Coordinator machine `coord.rs` with a Kani harness (C5)
+  - [x] 15.6 Implement the Coordinator machine `coord.rs` with a Kani harness (C5)
     - Create `crates/dp-core/src/coord.rs`: `eligible`, `assign`, `on_heartbeat_timeout`, `on_failed`, `cancel`, `orphan_cancel`, `drop_session`, `apply_operator`, `status`, incarnation identifier, message deduplication; `verification/kani/coordinator.rs` for P1.5.1 and P1.5.6 on single transitions
     - `assign` treats every per-platform solver binary hash that the Lock_File entry of a Solver_Configuration lists as listed (`lock(c)` is the set of those hashes, OQ-N21, D-13), so each Result carries the hash of the binary the Worker ran
-    - As built: `crates/dp-core/src/coord.rs`, proved by Creusot: queueing, `pick` (the first idle Worker that offers the prover, with its Calibration), assignment with the local limit `scale(reference limit, Calibration)`, cancellation, lost Front_Ends, heartbeats, silent peers, reassignment of a lost Worker's Job up to a retry limit, and re-assignment when a Worker says it is idle. `crates/dp-coordinator/src/shell.rs` is its shell over `Env`. Open: operator commands and status, the incarnation identifier, registry and revocation traffic, the Kani harness; and only safety of single functions is proved (liveness is tested in `tests/sim/`)
+    - As built: `crates/dp-core/src/coord.rs`, proved by Creusot: queueing, `pick` (the first idle Worker that offers the prover, with its Calibration), assignment with the local limit `scale(reference limit, Calibration)`, cancellation, lost Front_Ends, heartbeats, silent peers, reassignment of a lost Worker's Job up to a retry limit, and re-assignment when a Worker says it is idle. `crates/dp-coordinator/src/shell.rs` is its shell over `Env`. Open then: operator commands and status, the incarnation identifier, registry and revocation traffic, the Kani harness; and only safety of single functions is proved (liveness is tested in `tests/sim/`)
+    - As built (2026-12-15): the machine is rewritten around Worker identities that outlive their connections, and proved by Creusot. `dedup.rs` discards a message that was processed, also one whose first copy was refused. A Job names the binaries that the Lock_File lists for its prover, one for each platform, and goes to a Worker that has one of them. The messages `running` and `no-eligible-worker` and the command `register` are new in the protocol, and an offer carries the hash of the binary. `status` is a function of the machine
+    - The differences found in task 14.1 that belong here are gone: a drain lasts until the operator registers the Worker again, over reconnects and restarts; a Job without an eligible Worker stays queued and the Front_End is told once; a Job that a Worker did not run is given again, to another Worker if one is idle, until the retry limit, and then fails with the reason of each attempt. `Cluster.tla` has the same changes, with `OneConnection`, `RevokedGone`, `DrainLasts` and `QueueKept` as new properties, checked by TLC at small test bounds; traces of the simulated Coordinator are behaviours of it
+    - `verification/kani/coordinator.rs`: P1.5.1 and P1.5.6 on one call of `record_verdict`, from every Session with up to two Verdicts. The length is fixed in each harness; with a variable length the solver did not end
+    - Left to later tasks: identifiers of messages on the wire, the shell numbers them by arrival until then (16.2, 16.3, 16.6); a registry that the Coordinator holds, until which the shell takes every Worker as registered, so an impostor that uses a Worker's name can displace its connection (16.1, 16.2); replacement Jobs of the Front_End after a new incarnation (16.4); the not-running report and deduplication in the Worker (15.10); Workers that are not connected in the printed status (16.6)
     - _Requirements: 1.3, 1.4, 1.7, 1.11, 5.4, 5.7, 5.15, 6.1, 6.2, 6.3, 6.10, 6.11, 6.16, 6.17, 7.1, 7.2, 7.3, 7.4, 7.5, 7.7, 7.8, 7.9, 7.10, 7.11_
     - _Properties: 4, 8_
 

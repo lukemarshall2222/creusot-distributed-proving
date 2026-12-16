@@ -17,7 +17,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 use dp_core::calibration;
 use dp_formats::{
-    cluster::{Job, Message, Operation, ResultFields, SignedCommand, SignedResult},
+    cluster::{Job, Message, Offer, Operation, ResultFields, SignedCommand, SignedResult},
     hash,
 };
 use dp_shell::env::{Env, NetEvent, Peer};
@@ -31,7 +31,7 @@ pub struct Adversary {
     rng: u64,
     front_end: Option<Peer>,
     /// The Workers that said hello: peer, name, offers.
-    workers: Vec<(Peer, String, Vec<(String, u64)>)>,
+    workers: Vec<(Peer, String, Vec<Offer>)>,
     /// Every Job that the Front_End submitted.
     jobs: Vec<Job>,
     /// Every Result that a Worker sent.
@@ -105,7 +105,7 @@ impl Adversary {
         }
         let pick = self.random(self.workers.len() as u64) as usize;
         let (peer, _, offers) = &self.workers[pick];
-        let velocity = offers.iter().find(|(p, _)| *p == job.prover).map_or(1_000_000, |(_, v)| *v);
+        let velocity = offers.iter().find(|o| o.prover == job.prover).map_or(1_000_000, |o| o.velocity);
         let local_micros = calibration::scale(job.micros, velocity) * limit_factor;
         let peer = *peer;
         self.env.send(peer, &Message::Assign { job, local_micros, velocity });

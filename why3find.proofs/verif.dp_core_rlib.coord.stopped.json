@@ -1,0 +1,16 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_elim_Some": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_find_stopping": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_index_Vec_Worker_Global": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_index_mut_Vec_Worker_Global": {
+        "prover": "alt-ergo",
+        "time": 0.011
+      },
+      "vc_remove_Stopping": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_stopped": { "prover": "z3", "time": 0.019 }
+    }
+  }
+}

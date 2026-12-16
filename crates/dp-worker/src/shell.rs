@@ -10,7 +10,7 @@ use dp_core::{
     worker::{self, Effect, Input, JobId, State},
 };
 use dp_formats::{
-    cluster::{Job, JobKind, Message, ResultFields, SignedResult},
+    cluster::{Job, JobKind, Message, Offer, ResultFields, SignedResult},
     hash::{self, Hash},
 };
 use dp_shell::{
@@ -82,6 +82,24 @@ impl<E: Env> Shell<E> {
         if let Some(peer) = self.peer {
             self.env.send(peer, msg);
         }
+    }
+
+    /// What this Worker offers (R1.1 criterion 3): each prover of its table
+    /// whose binary is there, with the hash of that binary and the prover's
+    /// Calibration on this host.
+    fn offers(&mut self) -> Vec<Offer> {
+        let mut offers = Vec::new();
+        for (prover, command) in &self.config.commands {
+            let Some(program) = solver::words(command).into_iter().next() else { continue };
+            match self.env.solver_binary(&program) {
+                Ok((_, binary)) => {
+                    let velocity = self.config.velocities.get(prover).copied().unwrap_or(1_000_000);
+                    offers.push(Offer { prover: prover.clone(), binary, velocity });
+                }
+                Err(e) => eprintln!("dp-worker: {}: {prover} is not offered: {program}: {e}", self.config.id),
+            }
+        }
+        offers
     }
 
     /// Starts the solver of the assigned Job, or says why not.
@@ -173,7 +191,14 @@ impl<E: Env> Shell<E> {
                         self.send(&msg);
                     }
                 }
-                Effect::Beat { idle } => self.send(if idle { &Message::Idle } else { &Message::Heartbeat }),
+                Effect::Beat { idle } => {
+                    let msg = match &self.current {
+                        _ if idle => Message::Idle,
+                        Some(current) => Message::Running { job_id: current.job.job_id.clone() },
+                        None => Message::Heartbeat,
+                    };
+                    self.send(&msg);
+                }
                 Effect::Reconnect => self.disconnect(),
             }
         }
@@ -237,12 +262,7 @@ impl<E: Env> Shell<E> {
                 Ok(peer) => {
                     self.peer = Some(peer);
                     self.connections += 1;
-                    let offers = self
-                        .config
-                        .commands
-                        .keys()
-                        .map(|p| (p.clone(), self.config.velocities.get(p).copied().unwrap_or(1_000_000)))
-                        .collect();
+                    let offers = self.offers();
                     self.send(&Message::WorkerHello { worker: self.config.id.clone(), offers });
                     self.step(Input::Connected { now }, None);
                 }

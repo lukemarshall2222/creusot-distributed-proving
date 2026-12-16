@@ -18,7 +18,8 @@ use std::{collections::BTreeMap, process::Command};
 
 use dp_core::{
     cache_key::{self, Atom, LookupFields, ValidationFacts},
-    calibration, config, coord,
+    calibration, config, coord, dedup,
+    escalation::{self, FastRun},
     fragment::{self, Command as ProofCommand, CommandKind},
     frontend,
     labels::{self, Outcome, ProverAnswer},
@@ -90,7 +91,7 @@ const OUTCOMES: [Outcome; 8] = [
     Outcome::Unresolved,
 ];
 
-const ACTIONS: [TlaAction; 22] = [
+const ACTIONS: [TlaAction; 23] = [
     TlaAction::SessionStart,
     TlaAction::GoalAnnounced,
     TlaAction::ProverCall,
@@ -109,6 +110,7 @@ const ACTIONS: [TlaAction; 22] = [
     TlaAction::Submit,
     TlaAction::Assign,
     TlaAction::Forward,
+    TlaAction::ForwardCancelled,
     TlaAction::Heartbeat,
     TlaAction::PeerLost,
     TlaAction::Operator,
@@ -220,16 +222,65 @@ fn workers(r: &mut Rng) -> Vec<coord::Worker> {
     (0..r.below(5))
         .map(|peer| coord::Worker {
             peer,
-            offers: (0..r.below(3)).map(|_| coord::Offer { prover: r.below(3), velocity: r.number().max(1) }).collect(),
+            id: peer,
+            offers: (0..r.below(3))
+                .map(|_| coord::Offer {
+                    prover: r.below(3),
+                    binary: gen::session_events::h(r.below(3)),
+                    velocity: if r.below(5) == 0 { None } else { Some(r.number()) },
+                })
+                .collect(),
             busy: if r.below(3) == 0 { Some(job(r)) } else { None },
+            stopping: Vec::new(),
             heard: r.number(),
-            draining: r.below(4) == 0,
+            seen: seen(r),
         })
         .collect()
 }
 
+fn entries(r: &mut Rng) -> Vec<coord::Entry> {
+    (0..r.below(6)).map(|worker| coord::Entry { worker, drained: r.below(4) == 0, revoked: r.below(5) == 0 }).collect()
+}
+
 fn job(r: &mut Rng) -> coord::Job {
-    coord::Job { id: r.number(), front_end: r.below(3), prover: r.below(3), micros: r.number(), lost: r.below(3) }
+    coord::Job {
+        id: r.number(),
+        front_end: r.below(3),
+        prover: r.below(3),
+        listed: (0..r.below(3)).map(gen::session_events::h).collect(),
+        micros: r.number(),
+        failed: (0..r.below(3)).map(|worker| coord::Attempt { worker, reason: coord::Failure::NotRun }).collect(),
+        reported: r.flag(),
+    }
+}
+
+fn coordinator(r: &mut Rng) -> coord::State {
+    coord::State {
+        registry: entries(r),
+        workers: workers(r),
+        queue: (0..r.below(4)).map(|_| job(r)).collect(),
+        serial: r.below(5),
+        ..coord::Coordinator::init(&coordinator_config())
+    }
+}
+
+fn coordinator_config() -> coord::Config {
+    coord::Config { silence_limit: 100, beat_period: 20, retries: 2, serial: 0, incarnation: 1, registry: Vec::new() }
+}
+
+fn seen(r: &mut Rng) -> dedup::Seen {
+    let floor = r.below(4);
+    let mut next = floor;
+    let above = (0..r.below(5)).map(|_| { next += 1 + r.below(2); next }).collect();
+    dedup::Seen { floor, above }
+}
+
+fn fast_run(r: &mut Rng) -> FastRun {
+    match r.below(6) {
+        0 => FastRun::Running,
+        1 => FastRun::Certifying,
+        _ => FastRun::Ended(label(r)),
+    }
 }
 
 /// Values of a generator of the test kit, from a fixed seed: the same in
@@ -264,7 +315,7 @@ type Call = fn(&mut Rng) -> String;
 const CALLS: u64 = 300;
 
 /// Every function of the registry, by its path there.
-const FUNCTIONS: [(&str, Call); 31] = [
+const FUNCTIONS: [(&str, Call); 41] = [
     ("verdict::accept_result", |r| format!("{:?}", verdict::accept_result(result(r), &context(r)))),
     ("verdict::accept_remote", |r| format!("{:?}", verdict::accept_remote(result(r), &context(r), remote(r)))),
     ("verdict::label", |r| format!("{:?}", verdict::label(result(r), &context(r)))),
@@ -324,16 +375,52 @@ const FUNCTIONS: [(&str, Call); 31] = [
         let (micros, velocity) = (r.number().wrapping_mul(r.next() | 1), r.number().wrapping_mul(r.next() | 1));
         format!("{:?}", calibration::scale(micros, velocity))
     }),
-    ("coord::pick", |r| format!("{:?}", coord::pick(&workers(r), r.below(3)))),
-    ("coord::local_limit", |r| format!("{:?}", coord::local_limit(job(r), r.number()))),
+    ("calibration::calibration_ok", |r| {
+        let velocity = if r.flag() { Some(r.below(3)) } else { None };
+        format!("{:?}", calibration::calibration_ok(velocity))
+    }),
+    ("calibration::limits_match", |r| {
+        let (micros, velocity) = (r.number(), r.below(3) * 500_000);
+        let reference = if r.below(4) == 0 { r.number() } else { micros };
+        let local = if r.below(4) == 0 { r.number() } else { calibration::scale(micros, velocity) };
+        format!("{:?}", calibration::limits_match(micros, reference, velocity, local))
+    }),
+    ("coord::pick", |r| format!("{:?}", coord::pick(&workers(r), &entries(r), &job(r)))),
+    ("coord::eligible", |r| {
+        let registry = entries(r);
+        let workers = workers(r);
+        format!("{:?}", workers.iter().map(|w| coord::eligible(&registry, w)).collect::<Vec<_>>())
+    }),
+    ("coord::apply_operator", |r| {
+        let mut state = coordinator(r);
+        let operations =
+            [coord::Operation::Register, coord::Operation::Drain, coord::Operation::Remove, coord::Operation::Revoke];
+        let mut effects = Vec::new();
+        let (authentic, serial, which) = (r.flag(), r.below(8), r.below(4) as usize);
+        let taken = coord::apply_operator(
+            &mut state, authentic, serial, operations[which], r.below(6), r.flag(), &mut effects,
+        );
+        format!("{taken}{state:?}{effects:?}")
+    }),
+    ("coord::status", |r| format!("{:?}", coord::status(&coordinator(r)))),
+    ("dedup::was_seen", |r| format!("{:?}", dedup::was_seen(&seen(r), r.below(12)))),
+    ("dedup::see", |r| format!("{:?}", dedup::see(seen(r), r.below(12)))),
+    ("escalation::cache_excludes", |r| {
+        let labels: Vec<Label> = (0..r.below(4)).map(|_| label(r)).collect();
+        format!("{:?}", escalation::cache_excludes(&labels))
+    }),
+    ("escalation::escalate", |r| {
+        let runs: Vec<FastRun> = (0..r.below(4)).map(|_| fast_run(r)).collect();
+        format!("{:?}", escalation::escalate(r.below(5) == 0, &runs))
+    }),
+    ("coord::local_limit", |r| format!("{:?}", coord::local_limit(&job(r), r.number()))),
     ("coord::step", |r| {
         // A run of the machine over inputs of the test kit's generator;
         // the state after each step and what the step returned.
         thread_local! {
             static INPUTS: Vec<coord::Input> = generated(gen::coordinator_ops::input(), 512);
         }
-        let config = coord::Config { silence_limit: 100, beat_period: 20, retries: 2, serial: 0 };
-        let mut state = coord::Coordinator::init(&config);
+        let mut state = coord::Coordinator::init(&coordinator_config());
         let mut out = String::new();
         let start = r.below(480) as usize;
         INPUTS.with(|inputs| {
@@ -371,6 +458,12 @@ const FUNCTIONS: [(&str, Call); 31] = [
         });
         out
     }),
+    ("frontend::of_strategy", |r| {
+        use frontend::StrategyStep::*;
+        let step = [Fast, Parallel, ParallelLong, Replay][r.below(4) as usize];
+        let budget = if r.flag() { Some(r.number()) } else { None };
+        format!("{:?}", frontend::of_strategy(step, budget, r.number()))
+    }),
     ("frontend::position", |r| {
         let mut goal = 0;
         let goals: Vec<u64> = (0..r.below(6))
@@ -407,8 +500,8 @@ const FUNCTIONS: [(&str, Call); 31] = [
         }
         out
     }),
-    ("trace::name", |r| ACTIONS[r.below(22) as usize].name().to_string()),
-    ("trace::spec", |r| ACTIONS[r.below(22) as usize].spec().to_string()),
+    ("trace::name", |r| ACTIONS[r.below(23) as usize].name().to_string()),
+    ("trace::spec", |r| ACTIONS[r.below(23) as usize].spec().to_string()),
     ("fragment::fragment_ok", |r| {
         let commands: Vec<ProofCommand> = (0..r.below(8)).map(|_| proof_command(r)).collect();
         format!("{:?}", fragment::fragment_ok(&commands))

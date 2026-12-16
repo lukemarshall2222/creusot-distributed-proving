@@ -2,10 +2,11 @@
   "profile": [],
   "proofs": {
     "Coma": {
-      "vc_assign": { "prover": "alt-ergo", "time": 0.043 },
+      "vc_assign": { "prover": "cvc4", "time": 0.163 },
       "vc_elim_Idle": { "prover": "alt-ergo", "time": 0.012 },
       "vc_index_Vec_Job_Global": { "prover": "alt-ergo", "time": 0.013 },
       "vc_index_Vec_Worker_Global'0": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_index_mut_Vec_Job_Global": { "prover": "alt-ergo", "time": 0.012 },
       "vc_index_mut_Vec_Worker_Global": {
         "prover": "alt-ergo",
         "time": 0.012

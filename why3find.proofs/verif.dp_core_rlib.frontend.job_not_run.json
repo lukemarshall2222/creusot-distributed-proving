@@ -1,0 +1,21 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_discard": { "prover": "alt-ergo", "time": 0.019 },
+      "vc_done'": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_elim_Some": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_end_lost_race": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_find_call": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_find_job": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_index_Vec_Call_Global'0": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_index_mut_Vec_Call_Global": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_is_empty_u64": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_job_not_run": { "prover": "z3", "time": 0.055 },
+      "vc_ne_Place": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_new_Effect": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_push_Effect": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_remove_u64": { "prover": "alt-ergo", "time": 0.016 }
+    }
+  }
+}

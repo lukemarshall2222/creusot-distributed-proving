@@ -1,6 +1,10 @@
 {
   "profile": [],
   "proofs": {
-    "Coma": { "vc_eq_Job": { "prover": "alt-ergo", "time": 0.02 } }
+    "Coma": {
+      "vc_eq_Job": { "prover": "alt-ergo", "time": 0.02 },
+      "vc_eq_Vec_Attempt_Global": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_eq_Vec_Hash_Global": { "prover": "alt-ergo", "time": 0.011 }
+    }
   }
 }

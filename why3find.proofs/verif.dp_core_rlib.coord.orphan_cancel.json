@@ -1,0 +1,12 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_elim_Some": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_elim_Some'0": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_index_Vec_Worker_Global": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_orphan_cancel": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_push_Effect": { "prover": "alt-ergo", "time": 0.019 }
+    }
+  }
+}

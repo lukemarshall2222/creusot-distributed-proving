@@ -3,6 +3,9 @@
   "proofs": {
     "Coma": {
       "vc_clone_Config": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_Entry": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_Vec_Entry_Global": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_clone_bool": { "prover": "alt-ergo", "time": 0.011 },
       "vc_clone_u64": { "prover": "alt-ergo", "time": 0.011 }
     }
   }

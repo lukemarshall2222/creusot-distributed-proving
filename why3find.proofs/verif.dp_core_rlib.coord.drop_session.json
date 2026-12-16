@@ -1,0 +1,24 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_drop_session": { "prover": "z3", "time": 0.088 },
+      "vc_elim_Some": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_elim_Some'0": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_index_Vec_Job_Global": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_index_Vec_Stopping_Global": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_index_Vec_Worker_Global": { "prover": "alt-ergo", "time": 0.02 },
+      "vc_index_mut_Vec_Worker_Global": {
+        "prover": "alt-ergo",
+        "time": 0.023
+      },
+      "vc_len_Job": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_len_Stopping": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_len_Worker": { "prover": "alt-ergo", "time": 0.021 },
+      "vc_push_Effect": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_remove_FrontEnd": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_remove_Job": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_remove_Stopping": { "prover": "alt-ergo", "time": 0.016 }
+    }
+  }
+}

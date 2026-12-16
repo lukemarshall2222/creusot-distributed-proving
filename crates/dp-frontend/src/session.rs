@@ -35,7 +35,7 @@ use std::{
 use dp_core::{
     cache_key::{self, LookupFields, Validation, ValidationFacts},
     calibration,
-    frontend::{self, CallId, Effect, Evidence, Input, Pass, Reply, State},
+    frontend::{self, CallId, Effect, Evidence, Input, Reply, State},
     labels::{Outcome, ProverAnswer},
     machine::{LogEntry, Machine},
     verdict::{self, Label, RemoteFacts, ResultFields, UnpatchedSolver},
@@ -972,6 +972,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
             kind: JobKind::Prove,
             job_id: format!("{}/{call}/{seed}", self.session_id),
             prover: prover_name.clone(),
+            binaries: self.lock.listed(solver_name(&prover_name), &prover.version),
             driver: prover.info.digest.clone().into_bytes(),
             extension: prover.info.extension.clone(),
             micros,
@@ -1042,7 +1043,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 }
                 Ok(())
             }
-            Effect::Certify { rid } => self.cert_begin(rid),
+            Effect::Certify { rid, local } => self.cert_begin(rid, local),
             Effect::Beat => {
                 if let Some((peer, _)) = &self.cluster {
                     self.env.send(*peer, &Message::Heartbeat);
@@ -1103,7 +1104,9 @@ impl<E: Env, W: Why3find> Session<E, W> {
     }
 
     /// Starts the certification of the Goal of a call.
-    fn cert_begin(&mut self, call: CallId) -> Result<(), SessionError> {
+    /// `local`: the proof producer runs on this machine, also when there is
+    /// a Cluster (R1.2 criterion 8).
+    fn cert_begin(&mut self, call: CallId, local: bool) -> Result<(), SessionError> {
         let facts = verdict::CheckFacts {
             produced: false,
             checker_pinned: false,
@@ -1189,7 +1192,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 self.cert_check(cert, stored.proof)
             }
             None => {
-                self.cert_produce(&mut cert, self.cluster.is_some())?;
+                self.cert_produce(&mut cert, !local && self.cluster.is_some())?;
                 self.certs.push(cert);
                 Ok(())
             }
@@ -1203,6 +1206,10 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 kind: JobKind::Certify,
                 job_id: format!("{}/cert/{}", self.session_id, cert.call),
                 prover: cert.prover.clone(),
+                binaries: {
+                    let version = self.prover(&cert.prover)?.version.clone();
+                    self.lock.listed(solver_name(&cert.prover), &version)
+                },
                 driver: cert.driver.clone(),
                 extension: cert.extension.clone(),
                 micros: cert.micros,
@@ -1973,12 +1980,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 // The budget of the first pass is the limit of its calls
                 // from here on: for the run, for the Cache_Key and for the
                 // answer (R1.2 criterion 6).
-                let micros = match (step, self.fast_budget) {
-                    (StrategyStep::Fast, Some(budget)) => micros.min(budget),
-                    _ => micros,
-                };
+                let (pass, micros) = frontend::of_strategy(strategy_step(step), self.fast_budget, micros);
                 self.calls.insert(call, Call { rid, gid, prover, step, micros });
-                let pass = if step == StrategyStep::Fast { Pass::Fast } else { Pass::Later };
                 self.inputs.push_back((
                     Input::ProverCall { now, rid: call, goal, prover: prover_id, pass, micros },
                     None,
@@ -2035,6 +2038,16 @@ impl<E: Env, W: Why3find> Session<E, W> {
                             if let Some((call, seed)) = self.jobs.remove(&job_id) {
                                 eprintln!("dp-frontend: {job_id} was not run on the Cluster ({reason})");
                                 self.inputs.push_back((Input::JobNotRun { now, rid: call, seed }, None));
+                            }
+                        }
+                        // The Coordinator keeps the Job for a Worker that may
+                        // come; this Session does not wait for one.
+                        Message::NoEligibleWorker { job_id } => {
+                            eprintln!("dp-frontend: no Worker is eligible for {job_id}");
+                            if self.cert_job_ended(&job_id, None)? {
+                                self.env.send(peer, &Message::Cancel { job_id });
+                            } else if let Some(&(call, seed)) = self.jobs.get(&job_id) {
+                                self.inputs.push_back((Input::NoEligibleWorker { now, rid: call, seed }, None));
                             }
                         }
                         Message::Welcome { incarnation } => self.incarnation = Some(incarnation),
@@ -2261,6 +2274,21 @@ impl<E: Env, W: Why3find> Session<E, W> {
             empty_imports_hash: core_hash(hash::imports_hash(&[])),
         }));
         Ok(session)
+    }
+}
+
+/// The solver's name in a prover name of why3find (`name@version`).
+fn solver_name(prover: &str) -> &str {
+    prover.split_once('@').map_or(prover, |(name, _)| name)
+}
+
+/// The step of why3find's strategy, as dp-core names it.
+fn strategy_step(step: StrategyStep) -> frontend::StrategyStep {
+    match step {
+        StrategyStep::Fast => frontend::StrategyStep::Fast,
+        StrategyStep::Parallel => frontend::StrategyStep::Parallel,
+        StrategyStep::ParallelLong => frontend::StrategyStep::ParallelLong,
+        StrategyStep::Replay => frontend::StrategyStep::Replay,
     }
 }
 

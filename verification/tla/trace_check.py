@@ -6,11 +6,14 @@ Coordinator's shell is a behaviour of verification/tla/Cluster.tla.
 
 The trace file has one canonical S-expression per step of the dp-core
 Coordinator machine: component, sequence number, action, time, the input and
-the effects. Each step becomes its action of the specification, followed by
-one `Assign` or `FailNoWorker` action per such effect; steps that change
-nothing in the model (heartbeats, ticks, discards) are left out. TLC then
-searches for a behaviour of Cluster.tla that takes exactly these actions; the
-invariants of Cluster.cfg are checked on the way.
+the effects. Each step becomes its action of the specification and one action
+for each effect that the specification has: the loss of a peer whose
+connection is closed, the failure of a Job, an assignment, and the report that
+no Worker is eligible for a Job. Steps that change nothing in the model
+(heartbeats, ticks, discards) are left out. TLC then searches for a behaviour
+of Cluster.tla that takes exactly these actions; the invariants of Cluster.cfg
+are checked on the way. The trace must be that of a Coordinator that started
+without a state file, so that no Worker is drained at its start.
 
 Exit status 0: the trace is a behaviour of the specification. 1: it is not
 (the step where it leaves the specification is printed). With --corrupt one
@@ -81,6 +84,8 @@ def action_table():
 # specification. It must be the set that the table maps to one.
 HANDLED = {"FrontEndJoined", "WorkerJoined", "Submit", "CancelCall", "Forward", "JobNotRun", "PeerLost", "Operator", "Assign"}
 
+HASH = r"Hash \{ w0: (\d+), w1: (\d+), w2: (\d+), w3: (\d+) \}"
+
 
 def events(records):
     table = action_table()
@@ -90,90 +95,111 @@ def events(records):
     return events_of(records, table)
 
 
+def binary(prover, words):
+    """A solver binary of the specification: one of one prover."""
+    return "b%s-%s" % (prover, "-".join(words))
+
+
+def event(action, peer=None, job=None, worker=None, binaries=()):
+    return {"action": action, "peer": peer, "job": job, "worker": worker, "binaries": sorted(set(binaries))}
+
+
+def main_event(seq, action, inp, table):
+    """The action that the step itself is, or None."""
+    peer, job = field(inp, "peer"), field(inp, "job")
+    if action in ("FrontEndJoined", "PeerLost"):
+        return event(action, peer)
+    if action == "WorkerJoined":
+        # Only a prover with a positive Calibration can be used.
+        offered = [
+            binary(m[0], m[1:5])
+            for m in re.findall(r"Offer \{ prover: (\d+), binary: %s, velocity: Some\((\d+)\) \}" % HASH, inp)
+            if int(m[5]) > 0]
+        return event(action, peer, worker=field(inp, "worker"), binaries=offered)
+    if action == "Submit":
+        prover = field(inp, "prover")
+        return event(action, peer, job, binaries=[binary(prover, m) for m in re.findall(HASH, inp)])
+    if action in ("CancelCall", "Forward", "JobNotRun"):
+        return event(action, peer, job)
+    if action == "Operator":
+        operation = re.search(r"\boperation: (\w+)", inp).group(1)
+        # Remove shows as the loss of the Worker alone.
+        return None if operation == "Remove" else event(operation, worker=field(inp, "worker"))
+    if action not in table:
+        raise SystemExit("step %s: the action %s is not in actions.toml" % (seq, action))
+    if table[action] and action != "Assign":
+        raise SystemExit("step %s: no rule for the action %s" % (seq, action))
+    return None
+
+
 def events_of(records, table):
     """The actions of the specification that the trace takes, with the
     sequence number of the step that each comes from."""
     out = []
     for _, _, seq, action, _, inp, effects in records:
-        peer, job = field(inp, "peer"), field(inp, "job")
-        main = None
-        if action == "FrontEndJoined":
-            main = ("FrontEndJoined", peer, None, None, None)
-        elif action == "WorkerJoined":
-            offered = [int(p) for p in re.findall(r"Offer \{ prover: (\d+)", inp)]
-            main = ("WorkerJoined", peer, None, None, offered)
-        elif action == "Submit":
-            main = ("Submit", peer, job, field(inp, "prover"), None)
-        elif action in ("CancelCall", "Forward", "JobNotRun"):
-            main = (action, peer, job, None, None)
-        elif action == "PeerLost":
-            main = ("PeerLost", peer, None, None, None)
-        elif action == "Operator":
-            # Remove and revoke show as the loss of the Worker, below.
-            worker = re.search(r"operation: Drain, worker: Some\((\d+)\)", inp)
-            if worker:
-                main = ("Drain", int(worker.group(1)), None, None, None)
-        elif action not in table:
-            raise SystemExit("step %s: the action %s is not in actions.toml" % (seq, action))
-        elif table[action] and action != "Assign":
-            raise SystemExit("step %s: no rule for the action %s" % (seq, action))
-        if main:
-            out.append((seq, main))
-        # A silent peer is dropped and lost in the same step.
-        for dropped in re.findall(r"Drop \{ peer: (\d+) \}", effects):
-            out.append((seq, ("PeerLost", int(dropped), None, None, None)))
-        for kind, body in re.findall(r"(Assign|Fail) \{([^}]*)\}", effects):
-            if kind == "Assign":
-                out.append((seq, ("Assign", field(body, "worker"), field(body, "job"), None, None)))
-            elif "NoEligibleWorker" in body:
-                out.append((seq, ("FailNoWorker", None, field(body, "job"), None, None)))
+        losses, others = [], []
+        for kind, body in re.findall(r"\b(Drop|Fail|Assign|NoEligible) \{([^}]*)", effects):
+            if kind == "Drop":
+                losses.append(event("PeerLost", field(body, "peer")))
+            elif kind == "Fail":
+                losses.append(event("JobFailed", job=field(body, "job")))
+            elif kind == "Assign":
+                others.append(event("Assign", field(body, "worker"), field(body, "job")))
+            else:
+                others.append(event("NoEligible", job=field(body, "job")))
+        main = main_event(seq, action, inp, table)
+        main = [main] if main else []
+        # A Worker that connects again, and one that is revoked, lose their
+        # old connection first.
+        steps = losses + main if action in ("WorkerJoined", "Operator") else main + losses
+        out += [(seq, e) for e in steps + others]
     return out
 
 
 def module(evs, retries):
-    peers = sorted({e[1] for _, e in evs if e[1] is not None})
-    jobs = sorted({e[2] for _, e in evs if e[2] is not None})
-    provers = sorted({e[3] for _, e in evs if e[3] is not None} | {p for _, e in evs for p in (e[4] or [])})
-    q = lambda prefix, n: '"%s%d"' % (prefix, n)
-    rows = []
-    for _, (action, peer, job, prover, offered) in evs:
-        rows.append('[a |-> "%s", p |-> %s, j |-> %s, x |-> %s, os |-> {%s}]' % (
-            action,
-            q("p", peer) if peer is not None else '"-"',
-            q("j", job) if job is not None else '"-"',
-            q("a", prover) if prover is not None else '"-"',
-            ", ".join(q("a", p) for p in (offered or []))))
+    q = lambda prefix, n: '"-"' if n is None else '"%s%s"' % (prefix, n)
+    names = lambda key: sorted({e[key] for _, e in evs if e[key] is not None})
     sets = lambda prefix, xs: "{%s}" % ", ".join(q(prefix, x) for x in xs)
+    rows = [
+        '[a |-> "%s", p |-> %s, j |-> %s, d |-> %s, bs |-> %s]' % (
+            e["action"], q("p", e["peer"]), q("j", e["job"]), q("d", e["worker"]), sets("", e["binaries"]))
+        for _, e in evs]
     return """---- MODULE TraceCluster ----
 EXTENDS Cluster, Sequences
 VARIABLE i
 TracePeers == %s
+TraceIds == %s
 TraceJobs == %s
-TraceProvers == %s
+TraceBinaries == %s
 TraceNone == "none"
 Trace == <<
   %s
 >>
 Step(e) ==
   CASE e.a = "FrontEndJoined" -> FrontEndJoined(e.p)
-    [] e.a = "WorkerJoined" -> WorkerJoined(e.p, e.os)
-    [] e.a = "Submit" -> Submit(e.p, e.j, e.x)
+    [] e.a = "WorkerJoined" -> WorkerJoined(e.p, e.d, e.bs)
+    [] e.a = "Submit" -> Submit(e.p, e.j, e.bs)
     [] e.a = "Assign" -> Assign(e.p, e.j)
-    [] e.a = "FailNoWorker" -> FailNoWorker(e.j)
+    [] e.a = "NoEligible" -> NoEligible(e.j)
     [] e.a = "CancelCall" -> CancelCall(e.p, e.j)
     [] e.a = "Forward" -> Forward(e.p, e.j)
     [] e.a = "JobNotRun" -> JobNotRun(e.p, e.j)
-    [] e.a = "Drain" -> Drain(e.p)
+    [] e.a = "JobFailed" -> e.j \\notin Held /\\ failures[e.j] = Retries /\\ UNCHANGED vars
+    [] e.a = "Drain" -> Drain(e.d)
+    [] e.a = "Register" -> Register(e.d)
+    [] e.a = "Revoke" -> Revoke(e.d)
     [] e.a = "PeerLost" -> PeerLost(e.p) \\/ (e.p \\notin workers \\cup frontEnds /\\ UNCHANGED vars)
 TraceNext == i <= Len(Trace) /\\ Step(Trace[i]) /\\ i' = i + 1
 TraceSpec == Init /\\ i = 1 /\\ [][TraceNext]_<<vars, i>>
 NotDone == i <= Len(Trace)
 ====
-""" % (sets("p", peers), sets("j", jobs), sets("a", provers), ",\n  ".join(rows)), """SPECIFICATION TraceSpec
+""" % (sets("p", names("peer")), sets("d", names("worker")), sets("j", names("job")),
+       sets("", sorted({b for _, e in evs for b in e["binaries"]})), ",\n  ".join(rows)), """SPECIFICATION TraceSpec
 CONSTANTS
   Peers <- TracePeers
+  Ids <- TraceIds
   Jobs <- TraceJobs
-  Provers <- TraceProvers
+  Binaries <- TraceBinaries
   Retries = %d
   None <- TraceNone
 INVARIANTS
@@ -181,6 +207,8 @@ INVARIANTS
   TypeOK
   OnePlace
   OnlyWorkersRun
+  OneConnection
+  RevokedGone
   NoOrphans
 """ % retries
 
@@ -198,16 +226,16 @@ def main():
     if not evs:
         raise SystemExit("%s: no step of the Coordinator changes the model" % args.trace)
     if args.corrupt:
-        assigns = [k for k, (_, e) in enumerate(evs) if e[0] == "Assign"]
-        workers = sorted({e[1] for _, e in evs if e[0] == "WorkerJoined"})
+        assigns = [k for k, (_, e) in enumerate(evs) if e["action"] == "Assign"]
+        workers = sorted({e["peer"] for _, e in evs if e["action"] == "WorkerJoined"})
         if not assigns or len(workers) < 2:
             raise SystemExit("%s: nothing to corrupt" % args.trace)
         k = assigns[len(assigns) // 2]
-        seq, (_, worker, job, _, _) = evs[k]
-        other = next(w for w in workers if w != worker)
+        seq, assigned = evs[k]
+        other = next(w for w in workers if w != assigned["peer"])
         # The same Job is assigned once more, to a Worker that the machine
         # did not choose.
-        evs.insert(k + 1, (seq, ("Assign", other, job, None, None)))
+        evs.insert(k + 1, (seq, event("Assign", other, assigned["job"])))
 
     here = os.path.dirname(os.path.abspath(__file__))
     work = tempfile.mkdtemp(prefix="trace-check-")
@@ -236,7 +264,7 @@ def main():
             k = int(depth.group(1)) if depth else 1
             seq, e = evs[min(k, len(evs)) - 1]
             print("%s: not a behaviour of Cluster.tla: after %d actions, step %s (%s) is not enabled"
-                  % (args.trace, k - 1, seq, " ".join(str(x) for x in e if x is not None)))
+                  % (args.trace, k - 1, seq, " ".join("%s=%s" % (k, v) for k, v in e.items() if v)))
             return 1
         print(out[-3000:])
         print("%s: TLC failed" % args.trace)

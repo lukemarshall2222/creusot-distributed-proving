@@ -2,10 +2,20 @@
   "profile": [],
   "proofs": {
     "Coma": {
+      "vc_clone_Attempt": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_clone_Failure": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_Hash": { "prover": "alt-ergo", "time": 0.011 },
       "vc_clone_Job": { "prover": "alt-ergo", "time": 0.011 },
       "vc_clone_Offer": { "prover": "alt-ergo", "time": 0.011 },
       "vc_clone_Option_Job": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_clone_Option_u64": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_clone_Seen": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_clone_Stopping": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_clone_Vec_Attempt_Global": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_Vec_Hash_Global": { "prover": "alt-ergo", "time": 0.012 },
       "vc_clone_Vec_Offer_Global": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_Vec_Stopping_Global": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_clone_Vec_u64_Global": { "prover": "alt-ergo", "time": 0.012 },
       "vc_clone_Worker": { "prover": "alt-ergo", "time": 0.019 },
       "vc_clone_bool": { "prover": "alt-ergo", "time": 0.013 },
       "vc_clone_u64": { "prover": "alt-ergo", "time": 0.011 }

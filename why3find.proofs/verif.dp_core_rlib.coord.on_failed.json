@@ -1,0 +1,12 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_insert_Job": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_len_Attempt": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_on_failed": { "prover": "z3", "time": 0.016 },
+      "vc_push_Attempt": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_push_Effect": { "prover": "alt-ergo", "time": 0.014 }
+    }
+  }
+}

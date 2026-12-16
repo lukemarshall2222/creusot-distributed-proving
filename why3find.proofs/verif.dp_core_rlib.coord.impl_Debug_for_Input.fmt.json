@@ -9,7 +9,6 @@
         "prover": "alt-ergo",
         "time": 0.011
       },
-      "vc_debug_struct_field5_finish": { "prover": "alt-ergo", "time": 0.01 },
       "vc_debug_struct_fields_finish": {
         "prover": "alt-ergo",
         "time": 0.011
@@ -21,6 +20,7 @@
       "vc_elim_Heartbeat": { "prover": "alt-ergo", "time": 0.01 },
       "vc_elim_Operator": { "prover": "alt-ergo", "time": 0.011 },
       "vc_elim_Result": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_elim_Running": { "prover": "alt-ergo", "time": 0.012 },
       "vc_elim_Status": { "prover": "alt-ergo", "time": 0.011 },
       "vc_elim_Submit": { "prover": "alt-ergo", "time": 0.01 },
       "vc_elim_Tick": { "prover": "alt-ergo", "time": 0.01 },

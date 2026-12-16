@@ -518,7 +518,7 @@ fn certifying() -> State {
         state = out.state;
         last = out.effects;
     }
-    assert_eq!(last, vec![Effect::Certify { rid: 9 }]);
+    assert_eq!(last, vec![Effect::Certify { rid: 9, local: false }]);
     state
 }
 
@@ -697,7 +697,8 @@ fn the_fallback_unresolved_answers_and_runs_nothing() {
         &[
             Input::ProverCall { now: 3, rid: 10, goal: 6, prover: 1, pass: Pass::Later, micros: 4 },
             Input::PrintFacts { now: 3, rid: 10, task_count: 1 },
-            Input::ProverCall { now: 3, rid: 11, goal: 6, prover: 1, pass: Pass::Fast, micros: 4 },
+            Input::GoalAnnounced { now: 3, goal: 7 },
+            Input::ProverCall { now: 3, rid: 11, goal: 7, prover: 1, pass: Pass::Fast, micros: 4 },
             Input::PrintFacts { now: 3, rid: 11, task_count: 1 },
         ],
     );

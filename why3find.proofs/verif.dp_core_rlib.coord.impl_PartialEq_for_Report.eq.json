@@ -1,0 +1,13 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_eq_Report": { "prover": "alt-ergo", "time": 0.02 },
+      "vc_eq_Vec_JobReport_Global": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_eq_Vec_WorkerReport_Global": {
+        "prover": "alt-ergo",
+        "time": 0.011
+      }
+    }
+  }
+}

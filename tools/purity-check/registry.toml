@@ -102,6 +102,56 @@ kind = "decision"
 decides = "the local time limit of a run from its reference limit and a Calibration (R1.4)"
 
 [[function]]
+path = "calibration::calibration_ok"
+kind = "decision"
+decides = "whether a Job can be assigned with a Calibration (R1.4 criterion 3)"
+
+[[function]]
+path = "calibration::limits_match"
+kind = "decision"
+decides = "whether a Result has the time limits of its Job (R1.4 criteria 6 and 7)"
+
+[[function]]
+path = "coord::eligible"
+kind = "decision"
+decides = "whether a connected Worker may be given a Job (R1.7 criterion 2)"
+
+[[function]]
+path = "coord::apply_operator"
+kind = "decision"
+decides = "whether an operator command is taken, and what it changes (R1.7)"
+
+[[function]]
+path = "coord::status"
+kind = "decision"
+decides = "what the operator is told of the Cluster (R1.7 criteria 8 and 9)"
+
+[[function]]
+path = "dedup::was_seen"
+kind = "decision"
+decides = "whether a message was processed before (R1.6 criterion 11)"
+
+[[function]]
+path = "dedup::see"
+kind = "decision"
+decides = "which messages were processed (R1.6 criterion 11)"
+
+[[function]]
+path = "escalation::cache_excludes"
+kind = "decision"
+decides = "whether the Result_Cache keeps a Goal off the Cluster (R1.2 criterion 4)"
+
+[[function]]
+path = "escalation::escalate"
+kind = "decision"
+decides = "whether a Goal is escalated (R1.2)"
+
+[[function]]
+path = "frontend::of_strategy"
+kind = "decision"
+decides = "the pass and the time limit of a prover call (R1.2 criterion 6)"
+
+[[function]]
 path = "coord::pick"
 kind = "decision"
 decides = "the Worker that gets a Job (R1.1 criterion 4)"

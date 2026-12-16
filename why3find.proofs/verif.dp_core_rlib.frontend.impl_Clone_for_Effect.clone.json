@@ -4,6 +4,7 @@
     "Coma": {
       "vc_clone_Effect": { "prover": "alt-ergo", "time": 0.035 },
       "vc_clone_Reply": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_bool": { "prover": "alt-ergo", "time": 0.011 },
       "vc_clone_u64": { "prover": "alt-ergo", "time": 0.015 },
       "vc_elim_Answer": { "prover": "alt-ergo", "time": 0.011 },
       "vc_elim_CancelJob": { "prover": "alt-ergo", "time": 0.014 },

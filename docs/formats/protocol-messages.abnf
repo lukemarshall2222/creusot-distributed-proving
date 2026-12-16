@@ -4,20 +4,22 @@
 ; crates/dp-formats/src/cluster.rs (`Message`). A message that is not the
 ; canonical print of the value that it reads as is discarded.
 
-message         = frontend-hello / worker-hello / submit / assign / heartbeat / idle / cancel
-                / result-message / failed / status-request / welcome / status
+message         = frontend-hello / worker-hello / submit / assign / heartbeat / idle / running / cancel
+                / result-message / failed / no-eligible-worker / status-request / welcome / status
                 / operator / operator-result / revocation
 
 frontend-hello  = "(" %s"14:frontend-hello" text ")"            ; the Session
 worker-hello    = "(" %s"12:worker-hello" text "(" *offer ")" ")"
-offer           = "(" text number ")"                           ; a prover and the Worker's Calibration for it
+offer           = "(" text hash number ")"                      ; a prover, the hash of the Worker's binary for it and its Calibration
 submit          = "(" %s"6:submit" job ")"
 assign          = "(" %s"6:assign" "(" job ")" number number ")" ; the local time limit and the Calibration it was scaled with
 heartbeat       = "(" %s"9:heartbeat" ")"
 idle            = "(" %s"4:idle" ")"
+running         = "(" %s"7:running" text ")"                    ; the Job that the Worker runs
 cancel          = "(" %s"6:cancel" text ")"                     ; the Job
 result-message  = "(" %s"6:result" result-fields signature ")"  ; result-message.abnf
 failed          = "(" %s"6:failed" text text ")"                ; the Job and the reason
+no-eligible-worker = "(" %s"18:no-eligible-worker" text ")"      ; the Job, which stays in the queue
 status-request  = "(" %s"14:status-request" ")"
 welcome         = "(" %s"7:welcome" number ")"                  ; the incarnation of the Coordinator
 operator        = "(" %s"8:operator" command signature ")"
@@ -28,6 +30,7 @@ revocation      = "(" %s"10:revocation" command signature ")"   ; as the operato
 job             = (%s"5:prove" / %s"7:certify")
                   text                 ; the Job: the Session and a number
                   text                 ; the prover
+                  "(" *hash ")"        ; the binaries of it that the Lock_File lists
                   bytes                ; what identifies the Driver
                   text                 ; the extension of the prover's input file
                   number               ; the reference time limit in microseconds
@@ -36,7 +39,7 @@ job             = (%s"5:prove" / %s"7:certify")
 
 ; An operator command (R1.7): serial number, operation, Worker. The
 ; signature is Ed25519 over the print of `("dp/sig/operator/v1" command)`.
-command         = "(" number (%s"5:drain" / %s"6:remove" / %s"6:revoke") text ")"
+command         = "(" number (%s"8:register" / %s"5:drain" / %s"6:remove" / %s"6:revoke") text ")"
 
 status          = "(" %s"6:status"
                       number               ; the incarnation of the Coordinator

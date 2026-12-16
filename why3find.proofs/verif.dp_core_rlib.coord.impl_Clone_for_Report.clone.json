@@ -1,0 +1,25 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_clone_Hash": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_clone_JobReport": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_clone_Offer": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_clone_Option_u64": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_clone_Report": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_clone_Vec_JobReport_Global": {
+        "prover": "alt-ergo",
+        "time": 0.012
+      },
+      "vc_clone_Vec_Offer_Global": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_clone_Vec_WorkerReport_Global": {
+        "prover": "alt-ergo",
+        "time": 0.012
+      },
+      "vc_clone_WorkerReport": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_clone_bool": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_clone_u64": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_clone_usize": { "prover": "alt-ergo", "time": 0.012 }
+    }
+  }
+}

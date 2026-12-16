@@ -27,6 +27,7 @@
       "vc_elim_GoalAnnounced": { "prover": "alt-ergo", "time": 0.014 },
       "vc_elim_JobNotRun": { "prover": "alt-ergo", "time": 0.011 },
       "vc_elim_LocalRun": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_elim_NoEligibleWorker": { "prover": "alt-ergo", "time": 0.011 },
       "vc_elim_PrintFacts": { "prover": "alt-ergo", "time": 0.01 },
       "vc_elim_ProverCall": { "prover": "alt-ergo", "time": 0.013 },
       "vc_elim_RemoteResult": { "prover": "alt-ergo", "time": 0.011 },

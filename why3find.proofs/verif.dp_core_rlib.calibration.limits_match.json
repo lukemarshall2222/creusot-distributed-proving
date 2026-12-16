@@ -1,0 +1,10 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_calibration_ok": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_limits_match": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_scale": { "prover": "alt-ergo", "time": 0.012 }
+    }
+  }
+}
