@@ -12,6 +12,14 @@ record          = "(" %s"5:trace"
                       number               ; the component's clock in microseconds
                       text                 ; the input of the step
                       text                 ; its effects; empty where none are recorded
+                      "(" [ message ] ")"  ; the message that the step received
+                      "(" *message ")"     ; the messages sent from this step on, before the next one
+                  ")"
+message         = "("                      ; one message has one connection and number in both components
+                      text                 ; the connection, as both of its ends name it
+                      number               ; the number of the message among its sender's on it
+                      text                 ; its tag (protocol-messages.abnf)
+                      text                 ; the Job, the Worker or the number that it is about; or empty
                   ")"
 LF              = %x0A
 

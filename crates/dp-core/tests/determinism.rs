@@ -311,6 +311,39 @@ fn frontend_config() -> frontend::Config {
     }
 }
 
+/// A Session on the Cluster with some calls in it, under either fallback
+/// option.
+fn session(r: &mut Rng) -> frontend::State {
+    let config = frontend::Config { fallback_unresolved: r.flag(), ..frontend_config() };
+    let places = [frontend::Place::Remote, frontend::Place::Remote, frontend::Place::Local, frontend::Place::Queued];
+    let calls: Vec<frontend::Call> = (0..r.below(5))
+        .map(|rid| {
+            let place = places[r.below(4) as usize];
+            let remote = place == frontend::Place::Remote;
+            frontend::Call {
+                rid,
+                goal: r.below(4),
+                prover: r.below(3),
+                pass: frontend::Pass::Later,
+                micros: r.number(),
+                place,
+                jobs: if remote { (0..r.below(3)).collect() } else { Vec::new() },
+                lost: (0..r.below(3)).map(|_| outcome(r)).collect(),
+                deadline: r.number(),
+                racer: remote && r.below(4) == 0,
+            }
+        })
+        .collect();
+    let local_running = calls.iter().filter(|c| c.place == frontend::Place::Local || c.racer).count() as u64;
+    frontend::State {
+        phase: frontend::Phase::Running,
+        cluster: true,
+        calls,
+        local_running,
+        ..frontend::FrontEnd::init(&config)
+    }
+}
+
 /// The outputs of one function on its inputs, printed.
 type Call = fn(&mut Rng) -> String;
 
@@ -318,7 +351,7 @@ type Call = fn(&mut Rng) -> String;
 const CALLS: u64 = 300;
 
 /// Every function of the registry, by its path there.
-const FUNCTIONS: [(&str, Call); 46] = [
+const FUNCTIONS: [(&str, Call); 53] = [
     ("verdict::ends_job", |r| format!("{:?}", verdict::ends_job(remote(r)))),
     ("verdict::registry_in_use", |r| {
         let held: Vec<verdict::HeldRegistry> =
@@ -422,6 +455,57 @@ const FUNCTIONS: [(&str, Call); 46] = [
         let runs: Vec<FastRun> = (0..r.below(4)).map(|_| fast_run(r)).collect();
         format!("{:?}", escalation::escalate(r.below(5) == 0, &runs))
     }),
+    ("coord::cancel", |r| {
+        let mut state = coordinator(r);
+        let mut effects = Vec::new();
+        // Of a Job that is there, more often than not.
+        let there: Vec<(u64, u64)> = state.queue.iter().chain(state.workers.iter().filter_map(|w| w.busy.as_ref())).map(|j| (j.front_end, j.id)).collect();
+        let (peer, job) = there.first().copied().unwrap_or((r.below(3), r.number()));
+        coord::cancel(&mut state, peer, job, &mut effects);
+        format!("{state:?}{effects:?}")
+    }),
+    ("coord::on_heartbeat_timeout", |r| {
+        let mut state = coordinator(r);
+        let mut effects = Vec::new();
+        if !state.workers.is_empty() {
+            let k = r.below(state.workers.len() as u64) as usize;
+            coord::on_heartbeat_timeout(&mut state, k, &mut effects);
+        }
+        format!("{state:?}{effects:?}")
+    }),
+    ("coord::on_failed", |r| {
+        let mut state = coordinator(r);
+        let mut effects = Vec::new();
+        let reasons = [
+            coord::Failure::NotRun, coord::Failure::HeartbeatTimeout, coord::Failure::Reconnected, coord::Failure::Revoked,
+        ];
+        coord::on_failed(&mut state, job(r), r.below(5), reasons[r.below(4) as usize], &mut effects);
+        format!("{state:?}{effects:?}")
+    }),
+    ("coord::orphan_cancel", |r| {
+        let workers = workers(r);
+        let mut effects = Vec::new();
+        if !workers.is_empty() {
+            let k = r.below(workers.len() as u64) as usize;
+            let running = match (r.below(3), &workers[k].busy) {
+                (0, _) => None,
+                (1, Some(busy)) => Some(busy.id),
+                _ => Some(r.number()),
+            };
+            coord::orphan_cancel(&workers, k, running, &mut effects);
+        }
+        format!("{effects:?}")
+    }),
+    ("coord::drop_session", |r| {
+        let mut state = coordinator(r);
+        state.front_ends = (0..1 + r.below(3))
+            .map(|peer| coord::FrontEnd { peer, heard: r.number(), seen: seen(r) })
+            .collect();
+        let mut effects = Vec::new();
+        let k = r.below(state.front_ends.len() as u64) as usize;
+        coord::drop_session(&mut state, k, &mut effects);
+        format!("{state:?}{effects:?}")
+    }),
     ("coord::local_limit", |r| format!("{:?}", coord::local_limit(&job(r), r.number()))),
     ("coord::step", |r| {
         // A run of the machine over inputs of the test kit's generator;
@@ -466,6 +550,21 @@ const FUNCTIONS: [(&str, Call); 46] = [
             }
         });
         out
+    }),
+    ("frontend::fall_back", |r| {
+        let mut state = session(r);
+        let mut effects = Vec::new();
+        frontend::fall_back(&mut state, &mut effects);
+        format!("{state:?}{effects:?}")
+    }),
+    ("frontend::end_lost_race", |r| {
+        let mut state = session(r);
+        let mut effects = Vec::new();
+        if !state.calls.is_empty() {
+            let k = r.below(state.calls.len() as u64) as usize;
+            frontend::end_lost_race(&mut state, k, &mut effects);
+        }
+        format!("{state:?}{effects:?}")
     }),
     ("frontend::of_strategy", |r| {
         use frontend::StrategyStep::*;

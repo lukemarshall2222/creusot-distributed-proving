@@ -12,6 +12,7 @@ use dp_formats::{
 use dp_shell::{
     env::OsEnv,
     store::{read_text, write_secret, OsFiles},
+    trace::{Retention, TraceWriter},
 };
 use dp_worker::shell::{Config, Shell};
 use ed25519_dalek::SigningKey;
@@ -21,7 +22,12 @@ const USAGE: &str = "usage:
       writes a new secret key and prints the verification key
   dp-worker run --coordinator HOST:PORT --id ID --key KEY_FILE --why3-conf FILE --lock FILE
       [--why3find PATH]   runs why3find's Calibration of every prover first
+      [--profile WHY3FIND_JSON]   with --why3find: the project configuration
+          whose profile the speeds are relative to, the same file for every
+          Worker; a prover without an entry is measured against this machine,
+          so its Calibration is 1
       [--silence-seconds S] [--beat-seconds S] [--reconnect-seconds S]
+      [--trace FILE]   writes every step of the Worker machine to FILE
       [--with-parent yes]   stop when the process that started it is gone";
 
 fn keygen(path: &str) -> Result<(), String> {
@@ -37,7 +43,9 @@ fn keygen(path: &str) -> Result<(), String> {
 /// why3find's Calibration of every prover of this host, through the
 /// why3find bridge (design decision D-3): a scratch project with one goal
 /// keeps `why3find prove --dispatch` open while the requests are answered.
-fn calibrate(why3find: &str, provers: &[String]) -> Result<BTreeMap<String, u64>, String> {
+/// `profile` is the reference: the size of why3find's test problem for each
+/// prover and the time that it took on the reference machine.
+fn calibrate(why3find: &str, provers: &[String], profile: &str) -> Result<BTreeMap<String, u64>, String> {
     use dp_formats::dispatch::{FromWhy3find, ProverResult, ToWhy3find};
     use dp_shell::why3find::{Bridge, Poll};
     let dir = std::env::temp_dir().join(format!("dp-worker-calibration-{}", std::process::id()));
@@ -49,7 +57,7 @@ fn calibrate(why3find: &str, provers: &[String]) -> Result<BTreeMap<String, u64>
         fs::write(
             dir.join("why3find.json"),
             format!(
-                r#"{{ "fast": 0.0, "time": 1.0, "depth": 1, "packages": [], "provers": [ {} ], "tactics": [], "drivers": [], "warnoff": [] }}"#,
+                r#"{{ "fast": 0.0, "time": 1.0, "depth": 1, "packages": [], "provers": [ {} ], "tactics": [], "drivers": [], "warnoff": [], "profile": {profile} }}"#,
                 names.join(", ")
             ),
         )
@@ -63,7 +71,10 @@ fn calibrate(why3find: &str, provers: &[String]) -> Result<BTreeMap<String, u64>
         };
         let mut bridge = Bridge::start(
             std::path::Path::new(why3find),
-            &["c.mlw".into()],
+            // The provers of the Why3 configuration under its names, as in a
+            // Session: a detected prover would have its version in its name,
+            // and neither the offers nor the profile would know it.
+            &["--no-autodetect".into(), "--no-autoload".into(), "c.mlw".into()],
             &dir,
             dp_formats::limits::DISPATCH,
             Box::new(responder),
@@ -92,6 +103,15 @@ fn calibrate(why3find: &str, provers: &[String]) -> Result<BTreeMap<String, u64>
     result
 }
 
+/// The `profile` member of a why3find project configuration, as JSON.
+fn profile(config: &str) -> Result<String, String> {
+    let config: serde_json::Value = serde_json::from_str(config).map_err(|e| e.to_string())?;
+    match config.get("profile") {
+        Some(profile @ serde_json::Value::Array(_)) => Ok(profile.to_string()),
+        _ => Err("it has no profile: `why3find config --calibrate` writes one".to_string()),
+    }
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     let mut options = BTreeMap::new();
     for pair in args.chunks(2) {
@@ -118,7 +138,20 @@ fn run(args: &[String]) -> Result<(), String> {
             let mut names: Vec<String> =
                 commands.keys().map(|p| p.split_once('@').map_or(p.as_str(), |(n, _)| n).to_string()).collect();
             names.dedup();
-            calibrate(why3find, &names).map_err(|e| format!("Calibration: {e}"))?
+            let reference = match options.get("--profile") {
+                Some(path) => profile(&read(path.clone())?).map_err(|e| format!("{path}: {e}"))?,
+                None => "[]".to_string(),
+            };
+            let mut measured = calibrate(why3find, &names, &reference).map_err(|e| format!("Calibration: {e}"))?;
+            // Not at the reference speed: without a Calibration there is no
+            // Job for the prover (R1.4 criterion 3).
+            for prover in commands.keys() {
+                measured.entry(prover.clone()).or_insert_with(|| {
+                    eprintln!("dp-worker: {prover} has no Calibration and gets no Job");
+                    0
+                });
+            }
+            measured
         }
         None => BTreeMap::new(),
     };
@@ -151,8 +184,16 @@ fn run(args: &[String]) -> Result<(), String> {
     if silence > 0 && (beat == 0 || beat > silence / 2) {
         return Err("--beat-seconds with --silence-seconds: the heartbeat period must be positive and at most half of the silence limit".to_string());
     }
-    let env = OsEnv::new("dp-worker").map_err(|e| e.to_string())?;
-    let mut shell = Shell::new(env, config);
+    let mut env = OsEnv::new("dp-worker").map_err(|e| e.to_string())?;
+    let mut shell = match options.get("--trace") {
+        Some(path) => {
+            let component = Shell::<OsEnv>::component(&id);
+            let trace = TraceWriter::to_file(&mut env, &component, path.into(), Retention::Complete)
+                .map_err(|e| format!("{path}: {e}"))?;
+            Shell::with_trace(env, config, trace)
+        }
+        None => Shell::new(env, config),
+    };
     let mut announced = 0;
     // For tests and scripts: a Worker whose parent process is gone stops.
     let with_parent = options.get("--with-parent").is_some_and(|v| v == "yes");

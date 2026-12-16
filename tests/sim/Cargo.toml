@@ -21,17 +21,21 @@ dp-frontend = { path = "../../crates/dp-frontend" }
 [dev-dependencies]
 proptest = "1"
 
-[[example]]
-name = "trace"
-path = "examples/trace.rs"
-
 [[test]]
 name = "adversarial_coordinator"
 path = "adversarial_coordinator.rs"
 
 [[test]]
+name = "determinism"
+path = "determinism.rs"
+
+[[test]]
 name = "faults"
-path = "faults.rs"
+path = "faults/main.rs"
+
+[[test]]
+name = "sessions"
+path = "sessions.rs"
 
 [lints]
 workspace = true

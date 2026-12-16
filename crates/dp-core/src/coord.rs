@@ -549,7 +549,7 @@ fn assign(s: &mut State, effects: &mut Vec<Effect>) {
 /// each (R1.6 criteria 2 and 3).
 #[ensures((^s).registry == s.registry && (^s).front_ends == s.front_ends && (^s).config == s.config)]
 #[ensures((^s).workers == s.workers && (^s).serial == s.serial)]
-fn on_failed(s: &mut State, job: Job, worker: WorkerId, reason: Failure, effects: &mut Vec<Effect>) {
+pub fn on_failed(s: &mut State, job: Job, worker: WorkerId, reason: Failure, effects: &mut Vec<Effect>) {
     let mut job = job;
     job.failed.push(Attempt { worker, reason });
     if job.failed.len() as u64 <= s.config.retries {
@@ -594,7 +594,7 @@ fn lose_worker(s: &mut State, k: usize, reason: Failure, effects: &mut Vec<Effec
 #[ensures((^s).workers@ == s.workers@.removed(k@))]
 #[ensures((^s).registry == s.registry && (^s).front_ends == s.front_ends && (^s).config == s.config)]
 #[ensures((^s).serial == s.serial)]
-fn on_heartbeat_timeout(s: &mut State, k: usize, effects: &mut Vec<Effect>) {
+pub fn on_heartbeat_timeout(s: &mut State, k: usize, effects: &mut Vec<Effect>) {
     effects.push(Effect::Drop { peer: s.workers[k].peer });
     lose_worker(s, k, Failure::HeartbeatTimeout, effects);
 }
@@ -604,7 +604,7 @@ fn on_heartbeat_timeout(s: &mut State, k: usize, effects: &mut Vec<Effect>) {
 /// that it did goes to the Front_End.
 #[ensures((^s).registry == s.registry && (^s).front_ends == s.front_ends && (^s).config == s.config)]
 #[ensures((^s).workers@.len() == s.workers@.len() && (^s).serial == s.serial)]
-fn cancel(s: &mut State, peer: Peer, job: JobId, effects: &mut Vec<Effect>) {
+pub fn cancel(s: &mut State, peer: Peer, job: JobId, effects: &mut Vec<Effect>) {
     match find_queued(&s.queue, peer, job) {
         Some(k) => {
             s.queue.remove(k);
@@ -637,7 +637,7 @@ fn cancel(s: &mut State, peer: Peer, job: JobId, effects: &mut Vec<Effect>) {
 /// criterion 17).
 #[requires(k@ < workers@.len())]
 #[ensures(true)]
-fn orphan_cancel(workers: &Vec<Worker>, k: usize, job: Option<JobId>, effects: &mut Vec<Effect>) {
+pub fn orphan_cancel(workers: &Vec<Worker>, k: usize, job: Option<JobId>, effects: &mut Vec<Effect>) {
     let assigned = match (&workers[k].busy, job) {
         (Some(running), Some(job)) => running.id == job,
         _ => false,
@@ -654,7 +654,7 @@ fn orphan_cancel(workers: &Vec<Worker>, k: usize, job: Option<JobId>, effects: &
 #[ensures((^s).front_ends@ == s.front_ends@.removed(k@))]
 #[ensures((^s).registry == s.registry && (^s).config == s.config && (^s).serial == s.serial)]
 #[ensures((^s).workers@.len() == s.workers@.len())]
-fn drop_session(s: &mut State, k: usize, effects: &mut Vec<Effect>) {
+pub fn drop_session(s: &mut State, k: usize, effects: &mut Vec<Effect>) {
     let peer = s.front_ends.remove(k).peer;
     let _old = snapshot! { *s };
     let mut i = 0;

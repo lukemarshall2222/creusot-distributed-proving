@@ -54,10 +54,10 @@ jobs:
         run: nix develop .#ci --command ci/jobs/fuzz-smoke.sh
       - name: ci/sim
         run: nix develop .#ci --command ci/jobs/sim.sh
-      - name: ci/replay
-        run: nix develop .#ci --command ci/jobs/replay.sh
       - name: ci/integration-cluster
         run: nix develop .#ci --command ci/jobs/integration-cluster.sh
+      - name: ci/replay
+        run: nix develop .#ci --command ci/jobs/replay.sh
       - name: ci/creusot
         run: nix develop .#ci --command ci/jobs/creusot.sh
       - name: ci/tlc

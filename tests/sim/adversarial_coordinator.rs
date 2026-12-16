@@ -1,5 +1,6 @@
 // Feature: creusot-distributed-proving, Property 2: Only bound, authentic, submitted Results are accepted
 // P-ID: P1.3.3, P1.3.9, P7.1.4 (an adversarial Coordinator gets no proof label for what is not proved)
+// P-ID: P1.4.4, P1.5.7, P1.7.2
 
 //! The real shells of the Front_End and of the Workers with an adversarial
 //! Coordinator between them (`adversary.rs`), on the simulated network.
@@ -10,7 +11,9 @@
 
 use std::collections::BTreeMap;
 
-use dp_sim::{truth, Call, Cluster, Reply, MARGIN, PROVER, SILENCE};
+use dp_core::calibration;
+use dp_formats::cache::{Entry, Origin};
+use dp_sim::{truth, Call, Cluster, Reply, Setup, BEAT, FRONT_END, MARGIN, PROVER, SILENCE};
 use proptest::prelude::*;
 
 fn call(at: u64, goal: u64, text: &str, micros: u64) -> Call {
@@ -43,10 +46,21 @@ fn horizon(script: &[Call]) -> u64 {
 }
 
 /// Runs a Session against the adversary and checks every reply. Returns
-/// the number of calls answered Valid and what the adversary did.
-fn run(seed: u64, script: &[Call]) -> (usize, BTreeMap<&'static str, u64>) {
-    let mut cluster = Cluster::adversarial(seed, 2, script.to_vec());
-    cluster.run_until(horizon(script));
+/// the number of calls answered Valid, the number of Results of Workers
+/// that the Session stored, and what the adversary did.
+fn run(seed: u64, script: &[Call], setup: Setup) -> (usize, usize, BTreeMap<&'static str, u64>) {
+    let (limit, home) = (setup.goal_limit, setup.speeds.front_end);
+    let mut cluster = Cluster::adversarial(seed, 2, script.to_vec(), setup);
+    cluster.let_why3find_end();
+    cluster.run_to_end(horizon(script));
+    // P1.5.7: whatever it does, the Session ends, and each call has its
+    // answer within the limit of its Goal.
+    assert!(cluster.session_ended(), "seed {seed}: the Session has not ended");
+    for (rid, call) in script.iter().enumerate() {
+        let (_, at) = cluster.answer(rid).expect("the Session has ended");
+        assert!(at <= call.at + limit.saturating_add(BEAT), "seed {seed}: call {rid} is answered at {at}");
+    }
+    let stored = limits_of_the_stored(&cluster, script, home);
     let mut proved = 0;
     for (rid, call) in script.iter().enumerate() {
         if let Some((reply, _)) = cluster.answer(rid) {
@@ -63,7 +77,34 @@ fn run(seed: u64, script: &[Call]) -> (usize, BTreeMap<&'static str, u64>) {
     // Nor a registry: the one of the project's configuration is in use.
     assert_eq!(cluster.front_end.registry(), Some(1), "seed {seed}");
     let did = cluster.adversary.as_ref().unwrap().did.clone();
-    (proved, did)
+    (proved, stored, did)
+}
+
+/// P1.4.4: every Result in the Result_Cache ran with the limit of the call
+/// on its Goal, scaled with the Calibration of the machine that ran it. The
+/// adversary gave Workers Jobs with other limits, and what came back from
+/// those is not there. Returns the number of entries of Workers.
+fn limits_of_the_stored(cluster: &Cluster, script: &[Call], home: u64) -> usize {
+    let world = cluster.world.borrow();
+    let mut of_workers = 0;
+    for ((node, path), bytes) in &world.files {
+        let Ok(entry) = Entry::decode(bytes, 1 << 20) else { continue };
+        assert_eq!(*node, FRONT_END);
+        let reference = match &entry.origin {
+            Origin::Worker(signed) => {
+                of_workers += 1;
+                assert_eq!((signed.fields.velocity, signed.fields.local_micros), (entry.velocity, entry.local_micros));
+                signed.fields.reference_micros
+            }
+            Origin::Local => {
+                assert_eq!(entry.velocity, home);
+                entry.local_micros * 1_000_000 / home
+            }
+        };
+        assert!(script.iter().any(|c| c.micros == reference), "{}: the limit {reference}", path.display());
+        assert_eq!(entry.local_micros, calibration::scale(reference, entry.velocity), "{}", path.display());
+    }
+    of_workers
 }
 
 /// The adversary does every one of its things, and honest assignments
@@ -73,10 +114,11 @@ fn run(seed: u64, script: &[Call]) -> (usize, BTreeMap<&'static str, u64>) {
 fn the_adversary_tries_everything_and_proves_only_what_is_provable() {
     let script = script(&[(0, true), (500, false), (900, true), (1_300, false)]);
     let mut total: BTreeMap<&'static str, u64> = BTreeMap::new();
-    let mut proved = 0;
-    for seed in 0..40 {
-        let (p, did) = run(seed, &script);
+    let (mut proved, mut stored) = (0, 0);
+    for seed in 0..60 {
+        let (p, s, did) = run(seed, &script, options(seed));
         proved += p;
+        stored += s;
         for (what, n) in did {
             *total.entry(what).or_insert(0) += n;
         }
@@ -85,6 +127,7 @@ fn the_adversary_tries_everything_and_proves_only_what_is_provable() {
         "assigned honestly",
         "assigned with another goal",
         "assigned with another time limit",
+        "assigned with another reference limit",
         "answered as a registered Worker",
         "answered as an invented Worker",
         "reported as failed",
@@ -99,10 +142,48 @@ fn the_adversary_tries_everything_and_proves_only_what_is_provable() {
         "sent a revocation of its own",
         "sent a registry of its own",
         "said that it is another start",
+        "sent a Worker any message",
+        "sent the Front_End any message",
     ] {
         assert!(total.get(what).copied().unwrap_or(0) > 0, "the adversary never {what}: {total:?}");
     }
     assert!(proved > 0, "no call was proved in any Session: {total:?}");
+    assert!(stored > 0, "no Result of a Worker was stored in any Session: {total:?}");
+}
+
+/// The options of a Session that decide what the adversary can make it do:
+/// with a Result_Cache, with a limit for every Goal that is below that of
+/// a race, and with either fallback.
+fn options(n: u64) -> Setup {
+    Setup {
+        cache: n % 2 == 0,
+        goal_limit: if n % 3 == 0 { 120_000 } else { dp_sim::GOAL_LIMIT },
+        fallback_unresolved: n % 5 == 0,
+        seeds: 1 + n % 2,
+        ..Setup::plain()
+    }
+}
+
+/// P1.5.7 with a Coordinator that welcomes everyone and then says nothing:
+/// the Front_End leaves it after the silence limit, and every call has its
+/// answer, from this machine or as unresolved.
+#[test]
+fn a_silent_coordinator_holds_no_session_up() {
+    let script = script(&[]);
+    for unresolved in [false, true] {
+        let setup = Setup { fallback_unresolved: unresolved, ..Setup::plain() };
+        let mut cluster = Cluster::adversarial(1, 2, script.clone(), setup);
+        cluster.adversary.as_mut().unwrap().silent = true;
+        cluster.let_why3find_end();
+        cluster.run_to_end(horizon(&script));
+        assert!(cluster.session_ended() && cluster.front_end.state().fell_back);
+        for (rid, call) in script.iter().enumerate() {
+            let (reply, at) = cluster.answer(rid).expect("the Session has ended");
+            assert_eq!(reply, if unresolved { Reply::Unknown } else { truth(call) }, "call {rid}");
+            assert!(!unresolved || at <= call.at + SILENCE + BEAT, "call {rid} at {at}");
+        }
+        assert_eq!(cluster.local_runs() == 0, unresolved);
+    }
 }
 
 /// `sched/sim-nightly` runs more schedules: DP_SIM_CASES.
@@ -119,7 +200,8 @@ proptest! {
     fn no_schedule_of_the_adversary_proves_what_is_not_provable(
         seed in any::<u64>(),
         extra in prop::collection::vec((0u64..20_000, any::<bool>()), 0..8),
+        options_of in any::<u64>(),
     ) {
-        run(seed, &script(&extra));
+        run(seed, &script(&extra), options(options_of));
     }
 }

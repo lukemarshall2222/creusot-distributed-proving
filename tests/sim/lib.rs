@@ -21,14 +21,18 @@ use dp_formats::{
 use dp_frontend::session::{self, Session};
 use dp_shell::{
     env::{Env, NetEvent},
-    trace::TraceWriter,
+    store::Files,
+    trace::Retention,
     why3find::{BridgeError, Poll, Printed, Why3find},
 };
+use dp_testkit::gen::fault_schedule::Fault;
 use dp_testkit::sim::{script, Faults, Node, SimEnv, World, BINARY_HASH};
 use dp_worker::shell::{Config as WorkerConfig, Shell as WorkerShell};
 use ed25519_dalek::SigningKey;
 
 pub mod adversary;
+pub mod checks;
+pub mod traces;
 
 pub const ADDRESS: &str = "coordinator";
 /// The provers of the simulated project.
@@ -51,6 +55,8 @@ pub const COORDINATOR: Node = 0;
 pub const FRONT_END: Node = 1;
 /// The operator's machine.
 pub const OPERATOR: Node = 2;
+/// The machine of a second Session, on the same Coordinator.
+pub const SECOND_FRONT_END: Node = 3;
 /// Workers are the nodes from this number on.
 pub const WORKERS: Node = 10;
 
@@ -118,8 +124,18 @@ pub struct Scripted {
     /// Prints of Goals for provers that the script makes no call with: a
     /// Portfolio member may be such a prover.
     prints: BTreeMap<(u64, String), Vec<u8>>,
-    /// The strategy step of every call.
-    step: StrategyStep,
+    /// The calls that belong to the first sequential pass.
+    fast: BTreeSet<usize>,
+    /// The calls that why3find did not make, because the first pass had
+    /// proved their Goals.
+    pub skipped: BTreeSet<usize>,
+    /// why3find ends when it has no call to make and no answer to wait for.
+    ends: bool,
+    /// It has ended.
+    pub ended: bool,
+    /// After that, the final write of its Session: the number of Goals by
+    /// label.
+    pub written: Option<BTreeMap<String, u64>>,
 }
 
 impl Scripted {
@@ -127,6 +143,18 @@ impl Scripted {
         let now = self.world.borrow().now();
         while self.next < self.script.len() && self.script[self.next].at <= now {
             let call = &self.script[self.next];
+            // A later call on a Goal of the first pass waits for that, and
+            // is not made if it proved the Goal.
+            let first = self.fast.iter().find(|f| !self.fast.contains(&self.next) && self.script[**f].goal == call.goal);
+            match first.map(|f| self.answers.get(f)) {
+                Some(None) => return,
+                Some(Some((Reply::Valid, _))) => {
+                    self.skipped.insert(self.next);
+                    self.next += 1;
+                    continue;
+                }
+                _ => {}
+            }
             if self.announced.insert(call.goal) {
                 self.out.push_back(FromWhy3find::Goal {
                     gid: format!("g{}", call.goal),
@@ -140,7 +168,7 @@ impl Scripted {
             self.out.push_back(FromWhy3find::Prove {
                 rid: format!("r{}", self.next),
                 gid: format!("g{}", call.goal),
-                step: self.step,
+                step: if self.fast.contains(&self.next) { StrategyStep::Fast } else { StrategyStep::Parallel },
                 prover: call.prover.clone(),
                 micros: call.micros,
             });
@@ -148,15 +176,14 @@ impl Scripted {
         }
     }
 
-    /// Makes every call a call of the first sequential pass.
-    pub fn first_pass(&mut self) {
-        self.step = StrategyStep::Fast;
+    fn finished(&self) -> bool {
+        self.ends && self.out.is_empty() && self.next == self.script.len() && self.answers.len() + self.skipped.len() == self.script.len()
     }
 
     /// Whether a message waits for the Front_End.
     pub fn pending(&mut self) -> bool {
         self.release();
-        !self.out.is_empty()
+        !self.out.is_empty() || (self.finished() && !self.ended)
     }
 }
 
@@ -178,6 +205,10 @@ impl Why3find for Scripted {
 
     fn poll(&mut self, _timeout: Duration) -> Result<Poll, BridgeError> {
         self.release();
+        if self.finished() {
+            self.ended = true;
+            return Ok(Poll::Closed);
+        }
         Ok(self.out.pop_front().map_or(Poll::Idle, Poll::Message))
     }
 
@@ -221,6 +252,29 @@ impl Why3find for Scripted {
     fn read_answer(&mut self, _prover: &str, status: u32, output: &[u8]) -> Result<DriverAnswer, BridgeError> {
         Ok(driver(status, output))
     }
+}
+
+/// A turn of a Session. Once why3find has ended, which leaves its proof
+/// file, the final write follows, as in `dp_frontend::session::run`.
+fn turn(session: &mut Session<SimEnv, Scripted>, dir: &std::path::Path) {
+    if !session.turn(Duration::ZERO).expect("simulated turn") {
+        return;
+    }
+    let goals: BTreeSet<u64> = session.bridge.script.iter().map(|c| c.goal).collect();
+    let proved = |goal: &u64| {
+        let answers = &session.bridge.answers;
+        answers.iter().any(|(i, (reply, _))| *reply == Reply::Valid && session.bridge.script[*i].goal == *goal)
+    };
+    let entry = |goal: u64| {
+        let proof = if proved(&goal) { r#"{ "prover": "stub", "time": 0.1 }"# } else { "null" };
+        format!(r#""G{goal}": {proof}"#)
+    };
+    let entries: Vec<String> = goals.into_iter().map(entry).collect();
+    let file = format!(r#"{{ "profile": [], "proofs": {{ "T": {{ {} }} }} }}"#, entries.join(", "));
+    let path = dp_frontend::proofs::proof_file(dir, "sim.mlw");
+    session.env.write_file(&path, file.as_bytes()).expect("a simulated file can be written");
+    let (labels, _) = session.final_write().expect("the final write");
+    session.bridge.written = Some(labels);
 }
 
 /// A Lock_File that pins the simulated solver binaries.
@@ -279,6 +333,9 @@ pub struct Setup {
     /// The first pass goes to the Cluster, and every scripted call is of
     /// the first pass.
     pub first_pass_on_cluster: bool,
+    /// Without that: these calls of the script are of the first pass, the
+    /// Local_Fast_Pass.
+    pub fast: BTreeSet<usize>,
     /// Prints of Goals for the other prover, by Goal.
     pub other_prints: BTreeMap<u64, Vec<u8>>,
     /// Certification is on, and no solver is an Unpatched_Solver: every
@@ -298,6 +355,14 @@ pub struct Setup {
     pub fast_budget: Option<u64>,
     /// The per-Goal time limit in microseconds (R1.5 criterion 10).
     pub goal_limit: u64,
+    /// Every component writes its complete trace, for `Cluster::traces`.
+    pub traced: bool,
+    /// With `DP_TRACES`, the traces of every such run are kept, not only
+    /// those of the first runs of a test.
+    pub kept: bool,
+    /// A second Session, on a machine of its own, proves the same script
+    /// through the same Coordinator.
+    pub second: bool,
 }
 
 impl Setup {
@@ -307,6 +372,7 @@ impl Setup {
             speeds: Speeds::reference(),
             portfolio: Vec::new(),
             first_pass_on_cluster: false,
+            fast: BTreeSet::new(),
             other_prints: BTreeMap::new(),
             certify: false,
             local_member: false,
@@ -315,6 +381,9 @@ impl Setup {
             stop_on_invalid: false,
             fast_budget: None,
             goal_limit: GOAL_LIMIT,
+            traced: false,
+            kept: false,
+            second: false,
         }
     }
 }
@@ -327,6 +396,8 @@ pub struct Cluster {
     pub adversary: Option<adversary::Adversary>,
     pub workers: BTreeMap<Node, WorkerShell<SimEnv>>,
     pub front_end: Session<SimEnv, Scripted>,
+    /// The second Session, if the `Setup` asked for one.
+    pub second: Option<Session<SimEnv, Scripted>>,
     keys: BTreeMap<Node, SigningKey>,
     /// The Worker registry that the operator gives the Coordinator when it
     /// starts.
@@ -339,13 +410,20 @@ pub struct Cluster {
     session_config: session::Config,
     script: Vec<Call>,
     prints: BTreeMap<(u64, String), Vec<u8>>,
-    step: StrategyStep,
+    fast: BTreeSet<usize>,
     /// The Front_End's machine is down.
     front_end_down: bool,
+    /// Where the traces of this run go, if they are kept.
+    traces: Option<traces::Run>,
+    /// The invariants that every run keeps.
+    checks: checks::Checks,
 }
 
 impl Drop for Cluster {
     fn drop(&mut self) {
+        if let Some(run) = &self.traces {
+            run.save(&self.world.borrow());
+        }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
@@ -356,7 +434,7 @@ fn scripted(
     script: &[Call],
     velocity: u64,
     prints: &BTreeMap<(u64, String), Vec<u8>>,
-    step: StrategyStep,
+    fast: &BTreeSet<usize>,
 ) -> Scripted {
     Scripted {
         world: Rc::clone(world),
@@ -368,7 +446,11 @@ fn scripted(
         velocity,
         answers: BTreeMap::new(),
         prints: prints.clone(),
-        step,
+        fast: fast.clone(),
+        skipped: BTreeSet::new(),
+        ends: false,
+        ended: false,
+        written: None,
     }
 }
 
@@ -398,11 +480,14 @@ fn coordinator_shell(
     world: &Rc<RefCell<World>>,
     registry: &Registry,
     state: Option<std::path::PathBuf>,
+    traces: Option<&mut traces::Run>,
 ) -> CoordinatorShell<SimEnv> {
+    let mut env = SimEnv::new(world, COORDINATOR);
+    let trace = traces::writer(&mut env, "coordinator", traces);
     CoordinatorShell::with_state(
-        SimEnv::new(world, COORDINATOR),
+        env,
         coordinator_config(),
-        TraceWriter::in_memory("coordinator", 200),
+        trace,
         operator(registry),
         state,
     )
@@ -475,9 +560,11 @@ impl Cluster {
     /// The machines, before any of them took a turn.
     fn build(seed: u64, faults: Faults, workers: u32, strangers: u32, script: Vec<Call>, setup: Setup) -> Cluster {
         let Setup {
-            seeds, speeds, portfolio, first_pass_on_cluster, other_prints, certify, local_member, cache,
-            fallback_unresolved, stop_on_invalid, fast_budget, goal_limit,
+            seeds, speeds, portfolio, first_pass_on_cluster, fast, other_prints, certify, local_member, cache,
+            fallback_unresolved, stop_on_invalid, fast_budget, goal_limit, traced, kept, second,
         } = setup;
+        // P1.6.15, for the configuration of this run.
+        assert!(BEAT + faults.max_delay < SILENCE, "P1.6.15: {BEAT} + {} < {SILENCE}", faults.max_delay);
         let world = World::new(seed, faults);
         world.borrow_mut().listen(COORDINATOR, ADDRESS);
         world.borrow_mut().set_velocity(FRONT_END, speeds.front_end);
@@ -497,7 +584,9 @@ impl Cluster {
             std::process::id(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
         ));
-        let coordinator = Some(coordinator_shell(&world, &registry, Some(dir.join("coordinator.state"))));
+        let mut traces = traces::Run::begin(traced, kept);
+        let coordinator =
+            Some(coordinator_shell(&world, &registry, Some(dir.join("coordinator.state")), traces.as_mut()));
         let (lock, lock_hash) = lock(certify);
         let config = session::Config {
             why3find: Default::default(),
@@ -546,24 +635,48 @@ impl Cluster {
             export: None,
             export_index: None,
             run_seed: None,
-            trace: None,
+            trace: traces.as_mut().map(|run| (run.path(FRONT_END, "front-end"), Retention::Complete)),
             trace_keep: 200,
             lock_hash,
             matrix: None,
         };
         let prints: BTreeMap<(u64, String), Vec<u8>> =
             other_prints.into_iter().map(|(goal, text)| ((goal, OTHER_PROVER.to_string()), text)).collect();
-        let step = if first_pass_on_cluster { StrategyStep::Fast } else { StrategyStep::Parallel };
-        let why3find = scripted(&world, &script, speeds.front_end, &prints, step);
+        let fast = if first_pass_on_cluster { (0..script.len()).collect() } else { fast };
+        let why3find = scripted(&world, &script, speeds.front_end, &prints, &fast);
+        let checks = checks::Checks::new(
+            checks::Expected {
+                script: script.clone(),
+                prints: prints.clone(),
+                portfolio,
+                fast: fast.clone(),
+                first_pass_on_cluster,
+                fast_budget,
+                goal_limit,
+                fallback_unresolved,
+                velocity: speeds.front_end,
+                retries: coordinator_config().retries,
+            },
+            &registry,
+        );
         // The Front_End connects once the Coordinator listens.
         let front_end = Session::start(SimEnv::new(&world, FRONT_END), why3find, config.clone(), Default::default())
             .expect("a simulated Session starts");
+        let second = second.then(|| {
+            world.borrow_mut().set_velocity(SECOND_FRONT_END, speeds.front_end);
+            let why3find = scripted(&world, &script, speeds.front_end, &prints, &fast);
+            let trace = traces.as_mut().map(|run| (run.path(SECOND_FRONT_END, "front-end 2"), Retention::Complete));
+            let config = session::Config { trace, ..config.clone() };
+            Session::start(SimEnv::new(&world, SECOND_FRONT_END), why3find, config, Default::default())
+                .expect("a simulated Session starts")
+        });
         let mut cluster = Cluster {
             world,
             coordinator,
             adversary: None,
             workers: BTreeMap::new(),
             front_end,
+            second,
             keys,
             registry,
             speeds,
@@ -571,8 +684,10 @@ impl Cluster {
             session_config: config,
             script,
             prints,
-            step,
+            fast,
             front_end_down: false,
+            traces,
+            checks,
         };
         for node in nodes {
             cluster.start_worker(node);
@@ -582,11 +697,13 @@ impl Cluster {
 
     /// A Cluster whose Coordinator is an adversary (`adversary.rs`), with
     /// `workers` honest Workers.
-    pub fn adversarial(seed: u64, workers: u32, script: Vec<Call>) -> Cluster {
-        let mut cluster = Cluster::build(seed, Faults::none(), workers, 0, script, Setup::plain());
+    pub fn adversarial(seed: u64, workers: u32, script: Vec<Call>, setup: Setup) -> Cluster {
+        let mut cluster = Cluster::build(seed, Faults::none(), workers, 0, script, setup);
         // The Coordinator has not taken a turn: what the others sent to
         // its node is read by the adversary.
         cluster.coordinator = None;
+        cluster.unmodelled("the Coordinator is an adversary");
+        cluster.look();
         cluster.adversary = Some(adversary::Adversary::new(SimEnv::new(&cluster.world, COORDINATOR), seed));
         cluster
     }
@@ -594,6 +711,7 @@ impl Cluster {
     /// The Front_End's machine stops: the Session is gone with everything
     /// that it held in memory. What it wrote to its file store stays.
     pub fn crash_front_end(&mut self, noticed: bool) {
+        self.look();
         self.world.borrow_mut().crash(FRONT_END, noticed);
         self.front_end_down = true;
     }
@@ -602,7 +720,10 @@ impl Cluster {
     /// why3find makes every call of the script again, from the first.
     pub fn restart_front_end(&mut self) {
         self.world.borrow_mut().restart(FRONT_END);
-        let why3find = scripted(&self.world, &self.script, self.speeds.front_end, &self.prints, self.step);
+        let why3find = scripted(&self.world, &self.script, self.speeds.front_end, &self.prints, &self.fast);
+        if let Some(run) = &mut self.traces {
+            self.session_config.trace = Some((run.path(FRONT_END, "front-end"), Retention::Complete));
+        }
         self.front_end =
             Session::start(SimEnv::new(&self.world, FRONT_END), why3find, self.session_config.clone(), Default::default())
                 .expect("a simulated Session starts");
@@ -611,7 +732,8 @@ impl Cluster {
 
     pub fn start_coordinator(&mut self) {
         self.world.borrow_mut().restart(COORDINATOR);
-        self.coordinator = Some(coordinator_shell(&self.world, &self.registry, Some(self.dir.join("coordinator.state"))));
+        let state = Some(self.dir.join("coordinator.state"));
+        self.coordinator = Some(coordinator_shell(&self.world, &self.registry, state, self.traces.as_mut()));
     }
 
     pub fn start_worker(&mut self, node: Node) {
@@ -631,18 +753,53 @@ impl Cluster {
             machine: worker::Config { silence_limit: SILENCE, beat_period: BEAT },
             reconnect_micros: BEAT,
         };
-        self.workers.insert(node, WorkerShell::new(SimEnv::new(&self.world, node), config));
+        let mut env = SimEnv::new(&self.world, node);
+        let trace = traces::writer(&mut env, &WorkerShell::<SimEnv>::component(&config.id), self.traces.as_mut());
+        self.workers.insert(node, WorkerShell::with_trace(env, config, trace));
     }
 
-    /// Starts the Coordinator again, from an empty state, with a complete
-    /// trace of its steps in the file `path` of its simulated machine.
-    pub fn trace_coordinator(&mut self, path: &str) {
-        let mut env = SimEnv::new(&self.world, COORDINATOR);
-        let trace = TraceWriter::to_file(&mut env, "coordinator", path.into(), dp_shell::trace::Retention::Complete)
-            .expect("the trace file can be written");
-        self.coordinator = Some(
-            CoordinatorShell::new(env, coordinator_config(), trace, operator(&self.registry)).expect("no state file"),
-        );
+    /// why3find ends once every call of the script has its answer, and the
+    /// Session with it.
+    pub fn let_why3find_end(&mut self) {
+        self.front_end.bridge.ends = true;
+        if let Some(second) = &mut self.second {
+            second.bridge.ends = true;
+        }
+    }
+
+    /// The Session has ended: why3find did.
+    pub fn session_ended(&self) -> bool {
+        self.front_end.bridge.ended && self.second.as_ref().is_none_or(|second| second.bridge.ended)
+    }
+
+    /// Looks for a property that does not hold (`checks.rs`).
+    pub fn check(&mut self) -> Result<(), String> {
+        let mut sessions = Vec::new();
+        if !self.front_end_down {
+            sessions.push((FRONT_END, &self.front_end));
+        }
+        sessions.extend(self.second.iter().map(|second| (SECOND_FRONT_END, second)));
+        self.checks.look(&checks::View {
+            world: &self.world.borrow(),
+            coordinator: self.coordinator.as_ref(),
+            honest: self.adversary.is_none(),
+            workers: &self.workers,
+            sessions,
+        })
+    }
+
+    fn look(&mut self) {
+        if let Err(e) = self.check() {
+            panic!("{e}");
+        }
+    }
+
+    /// Something in this run does not follow the protocol, so its traces are
+    /// not those of `verification/tla/Coordinator.tla`.
+    pub fn unmodelled(&mut self, why: &str) {
+        if let Some(run) = &mut self.traces {
+            run.unmodelled.push(why.to_string());
+        }
     }
 
     /// The node stops. Its shell and everything it knew are gone.
@@ -662,8 +819,8 @@ impl Cluster {
 
     /// `session`: the Front_End takes turns too.
     fn settle(&mut self, session: bool) {
-        let front_end = session && !self.front_end_down;
         loop {
+            let front_end = session && !self.front_end_down && !self.front_end.bridge.ended;
             if let Some(coordinator) = &mut self.coordinator {
                 coordinator.turn(Duration::ZERO).expect("simulated turn");
             }
@@ -674,9 +831,16 @@ impl Cluster {
                 worker.turn(Duration::ZERO).expect("simulated turn");
             }
             if front_end {
-                self.front_end.turn(Duration::ZERO).expect("simulated turn");
+                turn(&mut self.front_end, &self.dir);
             }
-            let waiting = (front_end && self.front_end.bridge.pending()) || {
+            let second = self.second.as_mut().filter(|second| session && !second.bridge.ended);
+            let mut waits = false;
+            if let Some(second) = second {
+                turn(second, &self.dir);
+                waits = second.bridge.pending() || self.world.borrow().pending(SECOND_FRONT_END);
+            }
+            self.look();
+            let waiting = waits || (front_end && self.front_end.bridge.pending()) || {
                 let world = self.world.borrow();
                 ((self.coordinator.is_some() || self.adversary.is_some()) && world.pending(COORDINATOR))
                     || self.workers.keys().any(|n| world.pending(*n))
@@ -688,9 +852,43 @@ impl Cluster {
         }
     }
 
+    /// Runs the Cluster through a fault schedule. Its node 0 stands for the
+    /// Coordinator, and the next ones for the Workers.
+    pub fn schedule(&mut self, schedule: &[(u64, Fault)]) {
+        let node = |n: u32| if n == 0 { COORDINATOR } else { WORKERS + n - 1 };
+        for (at, fault) in schedule {
+            self.run_until(*at);
+            match *fault {
+                Fault::Crash { node: n, noticed } => self.crash(node(n), noticed),
+                Fault::Restart { node: 0 } => {
+                    if self.coordinator.is_none() {
+                        self.start_coordinator();
+                    }
+                }
+                Fault::Restart { node: n } => {
+                    if !self.workers.contains_key(&node(n)) {
+                        self.start_worker(node(n));
+                    }
+                }
+                Fault::Isolate { node: n } => self.world.borrow_mut().isolate(node(n)),
+                Fault::Heal { node: n } => self.world.borrow_mut().heal(node(n)),
+            }
+        }
+    }
+
+    /// Runs the Cluster until every Session has ended, and for a moment
+    /// after that, in which the Coordinator and the Workers learn of it; or
+    /// until the clock reads `limit`.
+    pub fn run_to_end(&mut self, limit: u64) {
+        while !self.session_ended() && self.now() < limit {
+            self.run_until((self.now() + BEAT).min(limit));
+        }
+        self.run_until(limit.min(self.now() + SILENCE / 2));
+    }
+
     /// Runs the Cluster until the clock reads `until`.
     pub fn run_until(&mut self, until: u64) {
-        const STEP: u64 = 500;
+        use checks::STEP;
         while self.world.borrow().now() < until {
             self.turns();
             self.world.borrow_mut().advance(STEP);
@@ -746,6 +944,12 @@ impl Cluster {
             Message::Status(report) => Some(report),
             _ => None,
         })
+    }
+
+    /// The complete trace of every start of every component, by the name of
+    /// its file, in a run whose `Setup` asked for them.
+    pub fn traces(&self) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+        self.traces.as_ref().map(|run| run.all(&self.world.borrow())).unwrap_or_default()
     }
 
     /// A file of a node's simulated store.

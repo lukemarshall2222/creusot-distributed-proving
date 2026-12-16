@@ -22,6 +22,7 @@ ConstInit ==
   /\ Retries = 2
   /\ Deadline = 3
   /\ MaxIncarnation = 2
+  /\ MaxJobs = 2
   /\ MaxFaults = 4
   /\ MaxCommands = 3
   /\ Hostile = FALSE
@@ -36,8 +37,8 @@ Connected ==
   /\ solving = [g \in Goals |-> FALSE]
   /\ age = [g \in Goals |-> 0]
   /\ race = [g \in Goals |-> [n |-> 1, st |-> "new"]]
-  /\ heardInc = 1 /\ fellBack = FALSE /\ knownRevoked = {}
-  /\ up = TRUE /\ inc = 1 /\ session = TRUE
+  /\ heardJoin = 1 /\ fellBack = FALSE /\ knownRevoked = {}
+  /\ up = TRUE /\ inc = 1 /\ session = TRUE /\ joins = 1
   /\ registered = Registered
   /\ credential = [w \in Workers |-> 1]
   /\ revoked = {} /\ drained = {} /\ timedOut = {}

@@ -49,6 +49,7 @@ use dp_formats::{
     hash::{self, Hash},
     lockfile::{current_platform, Kind, LockFile},
     proofjson::{DpEntry, InvalidEntry, Place, ReplayFields},
+    trace::MessageRef,
 };
 use crate::{
     accept::{self, core_answer, core_hash, driver_answer},
@@ -331,6 +332,8 @@ pub struct Session<E: Env, W: Why3find> {
     cluster: Option<Peer>,
     /// The cluster option, if it is set.
     address: Option<String>,
+    /// What the fallback option does, for the user.
+    fallback: &'static str,
     connect_limit: Duration,
     silence_limit: u64,
     /// The number of the connection, from 0 on, and whether the Coordinator
@@ -357,6 +360,8 @@ pub struct Session<E: Env, W: Why3find> {
     state: Option<State>,
     /// Inputs waiting for the machine, oldest first.
     inputs: VecDeque<(Input, Option<Finished>)>,
+    /// For the trace: the message of every `ClusterHeard` among them.
+    heard: VecDeque<MessageRef>,
     trace: TraceWriter,
     /// The Local_Fast_Pass time budget in microseconds.
     fast_budget: Option<u64>,
@@ -992,9 +997,9 @@ impl<E: Env, W: Why3find> Session<E, W> {
     /// connection yet.
     fn send_job(&mut self, peer: Peer, job: Job, driver: &[u8], goal: &[u8]) {
         if self.blobs.insert(job.task_hash) {
-            self.env.send(peer, &Message::Blob(TaskBlob { driver: driver.to_vec(), goal: goal.to_vec() }));
+            self.trace.send(&mut self.env, peer, &Message::Blob(TaskBlob { driver: driver.to_vec(), goal: goal.to_vec() }));
         }
-        self.env.send(peer, &Message::Submit(job));
+        self.trace.send(&mut self.env, peer, &Message::Submit(job));
     }
 
     /// The Coordinator needs a Printed_Goal again: one of this Session's
@@ -1011,7 +1016,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 .find(|blob| blob.task_hash() == wanted)
         };
         if let Some(blob) = print.or_else(certified) {
-            self.env.send(peer, &Message::Blob(blob));
+            self.trace.send(&mut self.env, peer, &Message::Blob(blob));
         }
     }
 
@@ -1054,7 +1059,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
     }
 
     fn hello(&mut self, peer: Peer) {
-        self.env.send(peer, &Message::FrontEndHello { session: self.session_id.clone() });
+        self.trace.send(&mut self.env, peer, &Message::FrontEndHello { session: self.session_id.clone() });
     }
 
     /// The connection to the Coordinator is gone. Without a silence limit
@@ -1065,14 +1070,27 @@ impl<E: Env, W: Why3find> Session<E, W> {
         self.env.close(peer);
         self.jobs.clear();
         let now = self.now();
+        let address = self.address.as_deref().unwrap_or_default();
         if self.silence_limit == 0 {
-            eprintln!("dp-frontend: the Coordinator is gone; falling back to local proving");
+            eprintln!("dp-frontend: the Coordinator at {address} is gone; {}", self.fallback);
             self.inputs.push_back((Input::ClusterLost { now }, None));
-        } else {
-            eprintln!("dp-frontend: the connection to the Coordinator is gone; connecting again");
+        } else if self.welcomed {
+            eprintln!("dp-frontend: the connection to the Coordinator at {address} is gone; connecting again");
             self.welcomed = false;
             self.reconnect_at = Some(now);
+        } else {
+            // Whatever is there took the connection and did not welcome the
+            // Session: the next attempt waits, as after a refused one.
+            if self.connection == 0 {
+                eprintln!("dp-frontend: the Coordinator at {address} closed the connection; connecting again");
+            }
+            self.reconnect_at = Some(now + self.reconnect_wait());
         }
+    }
+
+    /// Some ten attempts fit into the silence limit.
+    fn reconnect_wait(&self) -> u64 {
+        (self.silence_limit / 10).max(1)
     }
 
     /// Makes the connection again when an attempt is due. An attempt holds
@@ -1092,8 +1110,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 self.blobs.clear();
                 self.hello(peer);
             }
-            // Some ten attempts fit into the silence limit.
-            Err(_) => self.reconnect_at = Some(now + (self.silence_limit / 10).max(1)),
+            Err(_) => self.reconnect_at = Some(now + self.reconnect_wait()),
         }
     }
 
@@ -1137,7 +1154,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 let job_id = format!("{}/{rid}/{seed}", self.session_id);
                 if self.jobs.remove(&job_id).is_some() {
                     if let Some(peer) = &self.cluster {
-                        self.env.send(*peer, &Message::Cancel { job_id });
+                        self.trace.send(&mut self.env, *peer, &Message::Cancel { job_id });
                     }
                 }
                 Ok(())
@@ -1147,7 +1164,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 if let Some(peer) = self.cluster {
                     // Without a welcome, the hello may have been lost.
                     if self.welcomed {
-                        self.env.send(peer, &Message::Heartbeat);
+                        self.trace.send(&mut self.env, peer, &Message::Heartbeat);
                     } else {
                         self.hello(peer);
                     }
@@ -1160,7 +1177,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     self.env.close(peer);
                 }
                 self.reconnect_at = None;
-                eprintln!("dp-frontend: the Coordinator is silent; falling back to local proving");
+                let address = self.address.as_deref().unwrap_or_default();
+                eprintln!("dp-frontend: the Coordinator at {address} is silent; {}", self.fallback);
                 self.jobs.clear();
                 Ok(())
             }
@@ -1526,7 +1544,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
             .collect();
         for job_id in late {
             if let Some(peer) = &self.cluster {
-                self.env.send(*peer, &Message::Cancel { job_id: job_id.clone() });
+                self.trace.send(&mut self.env, *peer, &Message::Cancel { job_id: job_id.clone() });
             }
             self.cert_job_ended(&job_id, None)?;
         }
@@ -1543,7 +1561,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     self.env.kill(run);
                 }
                 if let (Some(job_id), Some(peer)) = (job, &self.cluster) {
-                    self.env.send(*peer, &Message::Cancel { job_id });
+                    self.trace.send(&mut self.env, *peer, &Message::Cancel { job_id });
                 }
             }
             CertStage::Checking { run, .. } => self.env.kill(run),
@@ -1707,7 +1725,17 @@ impl<E: Env, W: Why3find> Session<E, W> {
         let out = frontend::step(state, input);
         let now = self.now();
         if self.trace.enabled() {
-            self.trace.record(&mut self.env, out.action.name(), now, &format!("{input:?}"))?;
+            if matches!(input, Input::ClusterHeard { .. }) {
+                let message = self.heard.pop_front();
+                self.trace.receives(message);
+            }
+            self.trace.record(
+                &mut self.env,
+                out.action.name(),
+                now,
+                &format!("{input:?}"),
+                &format!("{:?}", out.effects),
+            )?;
         }
         self.state = Some(out.state);
         for entry in &out.log {
@@ -2141,8 +2169,9 @@ impl<E: Env, W: Why3find> Session<E, W> {
             let Some(peer) = self.cluster else { continue };
             match event {
                 NetEvent::Disconnected(p) if p == peer => self.connection_lost(),
-                NetEvent::Message(p, _, message) if p == peer => {
+                NetEvent::Message(p, id, message) if p == peer => {
                     let now = self.now();
+                    self.heard.extend(self.trace.reference(&self.env, p, id, &message));
                     self.inputs.push_back((Input::ClusterHeard { now }, None));
                     match message {
                         // The answer to a proof Job is a certificate to
@@ -2169,7 +2198,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                         Message::NoEligibleWorker { job_id } => {
                             eprintln!("dp-frontend: no Worker is eligible for {job_id}");
                             if self.cert_job_ended(&job_id, None)? {
-                                self.env.send(peer, &Message::Cancel { job_id });
+                                self.trace.send(&mut self.env, peer, &Message::Cancel { job_id });
                             } else if let Some(&(call, seed)) = self.jobs.get(&job_id) {
                                 self.inputs.push_back((Input::NoEligibleWorker { now, rid: call, seed }, None));
                             }
@@ -2257,6 +2286,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 let now = self.now();
                 self.inputs.push_back((Input::Why3findDone { now }, None));
                 self.drain()?;
+                self.trace.end_turn(&mut self.env, now)?;
                 return Ok(true);
             }
         }
@@ -2276,6 +2306,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
             self.inputs.push_back((Input::Tick { now }, None));
         }
         self.drain()?;
+        let now = self.now();
+        self.trace.end_turn(&mut self.env, now)?;
         Ok(false)
     }
 
@@ -2299,10 +2331,35 @@ impl<E: Env, W: Why3find> Session<E, W> {
         self.authority.version()
     }
 
+    /// The name of this Session in its Jobs.
+    pub fn id(&self) -> &str {
+        &self.session_id
+    }
+
+    /// The number that the machine knows a Goal by, by why3find's
+    /// identifier of it.
+    pub fn goal_number(&self, gid: &str) -> Option<u64> {
+        self.goals.get(gid).map(|goal| goal.id)
+    }
+
+    /// The numbers that the machine knows the open calls by, by why3find's
+    /// identifiers of them.
+    pub fn call_numbers(&self) -> &BTreeMap<String, CallId> {
+        &self.call_ids
+    }
+
     /// The label of every Goal that was announced, by source file, as the
     /// final write records them.
     pub fn labels(&self) -> BTreeMap<String, Vec<GoalLabel>> {
         goal_labels(self.state(), &self.goals)
+    }
+
+    /// The final write (R1.5 criterion 14) of a Session that has ended, on
+    /// the proof files that why3find wrote: the number of Goals by label and
+    /// the number of conflicts.
+    pub fn final_write(&mut self) -> Result<(BTreeMap<String, u64>, u64), SessionError> {
+        let files = self.labels();
+        final_write(&mut self.env, &self.dir, self.lock_hash, files)
     }
 
     /// Starts a Session: connects to the Cluster if one is configured
@@ -2315,11 +2372,9 @@ impl<E: Env, W: Why3find> Session<E, W> {
         standalone: Rc<RefCell<BTreeSet<(String, String)>>>,
     ) -> Result<Session<E, W>, SessionError> {
         let certify = config.certification.is_some();
-        let session_id = format!(
-            "{:x}-{:x}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
-        );
+        // No two Sessions have one identifier, and a simulated Session has
+        // the same one in every run from the same seed.
+        let session_id = env.random()?.to_hex()[..24].to_string();
         let operator = config.cluster.as_ref().map(|c| c.operator);
         let mut authority = accept::Authority::new(operator);
         if let Some(cluster) = &config.cluster {
@@ -2333,12 +2388,17 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 authority.revocation_arrived(&revocation);
             }
         }
+        let mut trace = match &config.trace {
+            Some((path, retention)) => TraceWriter::to_file(&mut env, "front-end", path.clone(), *retention)?,
+            // On by default: the most recent steps, in memory (D-11).
+            None => TraceWriter::in_memory("front-end", config.trace_keep),
+        };
         let configured = config.cluster.is_some();
         let fallback = if config.fallback_unresolved { "its calls are unresolved" } else { "proving locally" };
         let address = config.cluster.as_ref().map(|c| c.address.clone());
         let cluster = config.cluster.and_then(|c| match env.connect(&c.address, config.connect_limit) {
             Ok(peer) => {
-                env.send(peer, &Message::FrontEndHello { session: session_id.clone() });
+                trace.send(&mut env, peer, &Message::FrontEndHello { session: session_id.clone() });
                 Some(peer)
             }
             Err(e) => {
@@ -2350,11 +2410,9 @@ impl<E: Env, W: Why3find> Session<E, W> {
             }
         });
         let unreachable = configured && cluster.is_none();
-        let trace = match &config.trace {
-            Some((path, retention)) => TraceWriter::to_file(&mut env, "front-end", path.clone(), *retention)?,
-            // On by default: the most recent steps, in memory (D-11).
-            None => TraceWriter::in_memory("front-end", config.trace_keep),
-        };
+        // The hello is out before the first turn.
+        let now = env.now();
+        trace.end_turn(&mut env, now)?;
         let silence = config.silence_limit.as_micros() as u64;
         let beat = config.beat_period.as_micros() as u64;
         let now = env.now();
@@ -2368,6 +2426,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
             lock_hash: config.lock_hash,
             cluster,
             address,
+            fallback,
             connect_limit: config.connect_limit,
             silence_limit: silence,
             connection: 0,
@@ -2380,6 +2439,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
             session_id,
             state: None,
             inputs: VecDeque::new(),
+            heard: VecDeque::new(),
             trace,
             provers: None,
             names: BTreeMap::new(),

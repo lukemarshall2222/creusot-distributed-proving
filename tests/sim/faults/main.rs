@@ -211,26 +211,12 @@ fn run(
     if forging {
         cluster.world.borrow_mut().forging.insert(COORDINATOR);
     }
-    let node = |n: u32| if n == 0 { COORDINATOR } else { WORKERS + n - 1 };
-    for (at, fault) in schedule {
-        cluster.run_until(*at);
-        match fault {
-            Fault::Crash { node: n, noticed } => cluster.crash(node(*n), *noticed),
-            Fault::Restart { node: 0 } => {
-                if cluster.coordinator.is_none() {
-                    cluster.start_coordinator();
-                }
-            }
-            Fault::Restart { node: n } => {
-                if !cluster.workers.contains_key(&node(*n)) {
-                    cluster.start_worker(node(*n));
-                }
-            }
-            Fault::Isolate { node: n } => cluster.world.borrow_mut().isolate(node(*n)),
-            Fault::Heal { node: n } => cluster.world.borrow_mut().heal(node(*n)),
-        }
-    }
-    cluster.run_until(horizon(script).max(400_000) + 3 * SILENCE);
+    cluster.let_why3find_end();
+    cluster.schedule(schedule);
+    cluster.run_to_end(horizon(script).max(400_000) + 3 * SILENCE);
+    // P1.6.1: the Session has ended, and `checks.rs` saw one label for
+    // every Goal in its final write.
+    assert!(cluster.session_ended(), "the Session has not ended");
     let replies = (0..script.len()).map(|rid| cluster.answer(rid).map(|a| a.0)).collect();
     let most = cluster.world.borrow().most_runs.iter().filter(|(n, _)| **n >= WORKERS).map(|(_, m)| *m).max().unwrap_or(0);
     (replies, most)
@@ -390,8 +376,8 @@ fn the_first_pass_runs_on_the_cluster_when_configured() {
     }
     assert_eq!(cluster.local_runs(), 0);
     // Without the option, calls of the first pass stay on this machine.
-    let mut cluster = Cluster::with(13, Faults::none(), 2, 0, script.clone(), Setup::plain());
-    cluster.front_end.bridge.first_pass();
+    let setup = Setup { fast: (0..script.len()).collect(), ..Setup::plain() };
+    let mut cluster = Cluster::with(13, Faults::none(), 2, 0, script.clone(), setup);
     cluster.run_until(horizon(&script));
     assert_eq!(cluster.local_runs(), script.len());
 }
@@ -503,6 +489,7 @@ fn the_front_end_enforces_a_revocation_by_itself() {
     for (signer, proved) in [(operator_key(), false), (ed25519_dalek::SigningKey::from_bytes(&[9; 32]), true)] {
         let script = steady(4);
         let mut cluster = Cluster::new(23, Faults::none(), 1, 0, script.clone(), 1);
+        cluster.unmodelled("a message in the Coordinator's name that it did not send");
         cluster.run_until(5_000);
         // The revocation arrives on the Front_End's connection, as if the
         // Coordinator passed it on without acting on it.
@@ -814,28 +801,41 @@ fn a_stored_certificate_that_was_changed_is_not_used() {
     assert_eq!(local_runs_on(&cluster, before, &script[0].text), 2);
 }
 
-/// A complete trace is a file of the simulated machine: every step of the
-/// Coordinator is in it, in order, and nothing is written to disk.
+/// A complete trace is a file of the simulated machine: every step of each
+/// component is in it, in order, and nothing is written to disk. Every message
+/// that a step received is one that a step of another component sent (R1.5
+/// criterion 10).
 // P-ID: P1.5.15
 #[test]
 fn a_complete_trace_is_a_file_of_the_simulated_machine() {
     let script = steady(6);
-    let mut cluster = Cluster::new(35, Faults::none(), 2, 0, script.clone(), 1);
-    let name = format!("dp-sim-trace-{}", std::process::id());
-    cluster.trace_coordinator(&name);
+    let setup = Setup { traced: true, ..Setup::plain() };
+    let mut cluster = Cluster::with(35, Faults::none(), 2, 0, script.clone(), setup);
     cluster.run_until(horizon(&script));
-    cluster.coordinator.as_mut().unwrap().finish().unwrap();
-    let trace = String::from_utf8(cluster.file(COORDINATOR, &name).expect("the trace is in the file store")).unwrap();
-    let sequence: Vec<u64> = trace
-        .lines()
-        .map(|line| {
-            let record = dp_formats::sexp::parse(line.as_bytes(), 1 << 20).unwrap();
-            record.as_list().unwrap()[2].as_str().unwrap().parse().unwrap()
-        })
-        .collect();
-    assert!(sequence.len() > 20, "{} records", sequence.len());
-    assert_eq!(sequence, (1..=sequence.len() as u64).collect::<Vec<_>>());
-    assert!(!std::path::Path::new(&name).exists());
+    let traces = cluster.traces();
+    // The Front_End, the Coordinator and two Workers.
+    assert_eq!(traces.len(), 4);
+    let mut sent = std::collections::BTreeSet::new();
+    let mut received = Vec::new();
+    for (path, trace) in &traces {
+        let records = dp_formats::trace::Record::decode_all(trace, 1 << 24).unwrap();
+        assert!(records.len() > 20, "{}: {} records", path.display(), records.len());
+        assert!(records.iter().map(|r| r.seq).eq(1..=records.len() as u64), "{}", path.display());
+        for record in records {
+            sent.extend(record.sent.into_iter().map(|m| (record.component.clone(), m.connection, m.id, m.kind, m.about)));
+            received.extend(record.received.map(|m| (record.component, m)));
+        }
+        assert!(!path.exists());
+    }
+    assert!(received.len() > 100, "{} messages", received.len());
+    for (component, m) in received {
+        let by_another = sent
+            .iter()
+            .any(|(from, c, id, kind, about)| {
+                *from != component && (c, *id, kind, about) == (&m.connection, m.id, &m.kind, &m.about)
+            });
+        assert!(by_another, "{component} received {m:?}, which nobody sent");
+    }
 }
 
 /// The final write of the proof files goes through the file store: a

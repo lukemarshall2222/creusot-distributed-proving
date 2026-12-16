@@ -1,10 +1,13 @@
 #!/bin/sh
-# ci/replay (R7.6): dp-replay on the files of honest Sessions and on
-# tampered ones, where no network can be reached; and dp-replay has no
+# ci/replay (R7.6): dp-replay on the files of honest Sessions, those of
+# ci/integration-cluster among them, and on tampered ones, where no network can be reached; and dp-replay has no
 # networking code.
 set -eu
 . ci/jobs/common.sh
 registered tests/replay tests/replay/Cargo.toml
+# The Sessions of the Cluster that ci/integration-cluster kept.
+[ -d target/sessions/cluster ] || ci/jobs/integration-cluster.sh
+export DP_SESSIONS="$(pwd)/target/sessions/cluster"
 cargo test -p dp-replay
 # P7.6.3: the suite runs without a network. The tests are built first; then
 # they, the Sessions and the replays that they start run in a network

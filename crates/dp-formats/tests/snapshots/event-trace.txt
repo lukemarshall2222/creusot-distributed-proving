@@ -1,1 +1,9 @@
-(trace coordinator 12 Assign 40000 "Submit { job: 4, prover: 1 }" "[Send { peer: 10 }]")
+(trace
+  coordinator
+  12
+  Assign
+  40000
+  "Submit { job: 4, prover: 1 }"
+  "[Send { peer: 10 }]"
+  ((c1 3 submit s/4/0))
+  ((c2 7 assign s/4/0)))

@@ -19,6 +19,7 @@ use dp_formats::{
 use dp_shell::{
     env::{Env, NetEvent, Peer, RunEnd, RunSpec},
     solver,
+    trace::TraceWriter,
 };
 use ed25519_dalek::SigningKey;
 
@@ -86,10 +87,27 @@ pub struct Shell<E: Env> {
     results: u64,
     /// How often a connection was made.
     pub connections: u64,
+    trace: TraceWriter,
+    /// A step whose record could not be written; the turn ends with it.
+    trace_failed: Option<io::Error>,
 }
+
+/// How many steps a Worker keeps in memory, when nothing else is said.
+const KEPT_STEPS: usize = 1000;
 
 impl<E: Env> Shell<E> {
     pub fn new(env: E, config: Config) -> Shell<E> {
+        let trace = TraceWriter::in_memory(&Shell::<E>::component(&config.id), KEPT_STEPS);
+        Shell::with_trace(env, config, trace)
+    }
+
+    /// The name of a Worker as a component of a trace.
+    pub fn component(id: &str) -> String {
+        format!("worker {id}")
+    }
+
+    /// A Worker that writes its steps to `trace` (R1.5 criterion 10).
+    pub fn with_trace(env: E, config: Config, trace: TraceWriter) -> Shell<E> {
         Shell {
             state: Some(worker::Worker::init(&config.machine)),
             env,
@@ -106,6 +124,8 @@ impl<E: Env> Shell<E> {
             start_nonce: None,
             results: 0,
             connections: 0,
+            trace,
+            trace_failed: None,
         }
     }
 
@@ -115,7 +135,7 @@ impl<E: Env> Shell<E> {
 
     fn send(&mut self, msg: &Message) {
         if let Some(peer) = self.peer {
-            self.env.send(peer, msg);
+            self.trace.send(&mut self.env, peer, msg);
         }
     }
 
@@ -223,8 +243,18 @@ impl<E: Env> Shell<E> {
 
     fn step(&mut self, input: Input, ended: Option<RunEnd>) {
         let state = self.state.take().expect("the state is present between steps");
+        // A tick that does nothing is no step worth a record.
+        let idle = matches!(input, Input::Tick { .. });
+        let described = self.trace.enabled().then(|| format!("{input:?}"));
         let out = worker::step(state, input);
         self.state = Some(out.state);
+        if let Some(described) = described.filter(|_| !(idle && out.effects.is_empty())) {
+            let now = self.env.now();
+            let effects = format!("{:?}", out.effects);
+            if let Err(e) = self.trace.record(&mut self.env, out.action.name(), now, &described, &effects) {
+                self.trace_failed = Some(e);
+            }
+        }
         for effect in out.effects {
             match effect {
                 Effect::Start { job } => self.start_or_fail(job),
@@ -327,6 +357,7 @@ impl<E: Env> Shell<E> {
                 if self.peer != Some(peer) {
                     return;
                 }
+                self.trace.received(&self.env, peer, msg, &message);
                 match message {
                     // The hello answers the challenge of this connection.
                     Message::Challenge { nonce } if self.challenge_by.is_some() => {
@@ -406,6 +437,10 @@ impl<E: Env> Shell<E> {
             self.step(Input::StartFailed { now, job: late.id }, None);
         }
         self.step(Input::Tick { now }, None);
-        Ok(())
+        if let Some(e) = self.trace_failed.take() {
+            return Err(e);
+        }
+        let now = self.env.now();
+        self.trace.end_turn(&mut self.env, now)
     }
 }

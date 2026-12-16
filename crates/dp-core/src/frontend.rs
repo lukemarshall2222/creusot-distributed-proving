@@ -603,7 +603,7 @@ pub fn decide(evidence: Evidence, ctx: &Context, remote: Option<RemoteFacts>) ->
 /// Fallback to local proving (R1.6 criteria 4 and 5): the calls that the
 /// Cluster was answering run here.
 #[ensures((^s).goals == s.goals && (^s).verdicts == s.verdicts && (^s).phase == s.phase)]
-fn fall_back(s: &mut State, effects: &mut Vec<Effect>) {
+pub fn fall_back(s: &mut State, effects: &mut Vec<Effect>) {
     s.cluster = false;
     s.fell_back = true;
     let _old = snapshot! { *s };
@@ -851,11 +851,12 @@ fn cancel_jobs(call: &Call, effects: &mut Vec<Effect>) {
 
 /// Ends a race that no Job won. With outcomes, why3find gets the most
 /// informative one (R2.2 criterion 14, R7.2 criterion 5). If the Cluster ran
-/// none of its Jobs, the call runs on the local machine instead.
+/// none of its Jobs, the fallback option decides (R1.6 criteria 5 and 6): the
+/// call runs on the local machine, or it is unresolved.
 #[requires(k@ < s.calls@.len())]
 #[ensures((^s).goals == s.goals && (^s).verdicts == s.verdicts && (^s).phase == s.phase)]
-fn end_lost_race(s: &mut State, k: usize, effects: &mut Vec<Effect>) {
-    if s.calls[k].lost.is_empty() {
+pub fn end_lost_race(s: &mut State, k: usize, effects: &mut Vec<Effect>) {
+    if s.calls[k].lost.is_empty() && !s.config.fallback_unresolved {
         s.calls[k].place = Place::Queued;
         start_queued(s, effects);
     } else {

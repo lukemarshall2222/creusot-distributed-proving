@@ -11,6 +11,7 @@ dp-core = { workspace = true }
 dp-formats = { workspace = true }
 dp-cert = { workspace = true }
 dp-shell = { workspace = true, features = ["cluster"] }
+serde_json = "1"
 
 [lints]
 workspace = true

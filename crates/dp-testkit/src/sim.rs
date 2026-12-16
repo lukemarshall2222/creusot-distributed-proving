@@ -90,6 +90,31 @@ struct Run {
     result: RunEnd,
 }
 
+/// The number of a connection in its world, in the order in which they were
+/// made.
+pub type ConnectionId = usize;
+
+/// Something that happened in a simulated world. The log of them is what the
+/// invariant checkers of `tests/sim/` read.
+#[derive(Clone, Debug)]
+pub enum Happened {
+    /// `node` made a connection to a listener.
+    Connected { connection: ConnectionId, node: Node },
+    /// The connection ended, by `node` closing it or by a crash of it.
+    Closed { connection: ConnectionId, node: Node },
+    /// `node` sent a message. It may be lost.
+    Sent { connection: ConnectionId, node: Node, id: u64, message: Message },
+    /// `node` read a message, as it was when it arrived.
+    Read { connection: ConnectionId, node: Node, id: u64, message: Message },
+    /// A solver process started, with this time limit.
+    Started { node: Node, run: u64, micros: u64, input: Vec<u8> },
+    /// It was stopped by its node, or ended.
+    Killed { node: Node, run: u64 },
+    Ended { node: Node, run: u64, timed_out: bool },
+    Crashed { node: Node },
+    Restarted { node: Node },
+}
+
 /// The hash of every simulated solver binary.
 pub const BINARY_HASH: Hash = Hash([0xb1; 32]);
 
@@ -128,6 +153,8 @@ pub struct World {
     pub most_runs: BTreeMap<Node, usize>,
     /// Every solver run that was started: node, time and input.
     pub started: Vec<(Node, u64, Vec<u8>)>,
+    /// Everything that happened, with the time, in order.
+    pub log: Vec<(u64, Happened)>,
     /// Counts of messages by what happened to them.
     pub sent: u64,
     pub lost: u64,
@@ -155,9 +182,28 @@ impl World {
             files: BTreeMap::new(),
             most_runs: BTreeMap::new(),
             started: Vec::new(),
+            log: Vec::new(),
             sent: 0,
             lost: 0,
         }))
+    }
+
+    fn happened(&mut self, what: Happened) {
+        let now = self.now;
+        self.log.push((now, what));
+    }
+
+    /// The connection that `node` knows as `peer`, and the node at its other
+    /// end.
+    pub fn connection(&self, node: Node, peer: Peer) -> Option<(ConnectionId, Node)> {
+        let at = self.connections.iter().position(|c| c.ends.contains(&(node, peer)))?;
+        let ends = self.connections[at].ends;
+        Some((at, if ends[0] == (node, peer) { ends[1].0 } else { ends[0].0 }))
+    }
+
+    /// The solver processes that run on a node now.
+    pub fn running(&self, node: Node) -> Vec<u64> {
+        self.runs.keys().filter(|(n, _)| *n == node).map(|(_, run)| *run).collect()
     }
 
     /// The next pseudo-random number (xorshift64*).
@@ -213,6 +259,7 @@ impl World {
     /// see only silence.
     pub fn crash(&mut self, node: Node, noticed: bool) {
         self.down.insert(node);
+        self.happened(Happened::Crashed { node });
         self.runs.retain(|(n, _), _| *n != node);
         self.deliveries.retain(|_, (n, _)| *n != node);
         let now = self.now;
@@ -222,6 +269,7 @@ impl World {
                 continue;
             }
             self.connections[i].open = false;
+            self.happened(Happened::Closed { connection: i, node });
             if noticed {
                 let (other, peer) = if ends[0].0 == node { ends[1] } else { ends[0] };
                 let at = now + self.delay();
@@ -231,7 +279,9 @@ impl World {
     }
 
     pub fn restart(&mut self, node: Node) {
-        self.down.remove(&node);
+        if self.down.remove(&node) {
+            self.happened(Happened::Restarted { node });
+        }
     }
 
     /// Whether something waits for the node at the current time.
@@ -270,26 +320,36 @@ impl Env for SimEnv {
             .take_while(|((at, _), _)| *at <= now)
             .find(|(_, (node, _))| *node == self.node)
             .map(|(key, _)| *key)?;
-        w.deliveries.remove(&key).map(|(_, event)| event)
+        let (_, event) = w.deliveries.remove(&key)?;
+        if let NetEvent::Message(peer, id, message) = &event {
+            if let Some((connection, _)) = w.connection(self.node, *peer) {
+                let message = message.clone();
+                w.happened(Happened::Read { connection, node: self.node, id: *id, message });
+            }
+        }
+        Some(event)
     }
 
-    fn send(&mut self, peer: Peer, msg: &Message) {
+    fn connection(&self, peer: Peer) -> String {
+        self.world.borrow().connection(self.node, peer).map(|(at, _)| format!("c{at}")).unwrap_or_default()
+    }
+
+    fn send(&mut self, peer: Peer, msg: &Message) -> Option<u64> {
         let mut w = self.world.borrow_mut();
         let mine = (self.node, peer);
-        let Some((connection, end)) = w.connections.iter_mut().filter(|c| c.open).find_map(|c| {
+        let (at, connection, end) = w.connections.iter_mut().enumerate().filter(|(_, c)| c.open).find_map(|(at, c)| {
             let end = c.ends.iter().position(|end| *end == mine)?;
-            Some((c, end))
-        }) else {
-            return;
-        };
+            Some((at, c, end))
+        })?;
         let id = connection.sent[end];
         connection.sent[end] += 1;
         let (other, other_peer) = connection.ends[1 - end];
         w.sent += 1;
+        w.happened(Happened::Sent { connection: at, node: self.node, id, message: msg.clone() });
         let Faults { loss, duplicate, .. } = w.faults;
         if w.cut(self.node, other) || w.chance(loss) {
             w.lost += 1;
-            return;
+            return Some(id);
         }
         let msg = match msg {
             Message::Result(signed) if w.forging.contains(&self.node) => {
@@ -311,6 +371,7 @@ impl Env for SimEnv {
             let at = w.now + w.delay();
             w.deliver(other, NetEvent::Message(other_peer, id, msg.clone()), at);
         }
+        Some(id)
     }
 
     fn close(&mut self, peer: Peer) {
@@ -322,6 +383,7 @@ impl Env for SimEnv {
                 continue;
             }
             w.connections[i].open = false;
+            w.happened(Happened::Closed { connection: i, node: self.node });
             let (other, other_peer) = ends[1 - mine];
             if !w.cut(self.node, other) {
                 let at = w.now + w.delay();
@@ -340,6 +402,8 @@ impl Env for SimEnv {
         w.next_peer += 2;
         let (mine, theirs) = (w.next_peer - 1, w.next_peer);
         w.connections.push(Connection { ends: [(self.node, mine), (listener, theirs)], sent: [0; 2], open: true });
+        let connection = w.connections.len() - 1;
+        w.happened(Happened::Connected { connection, node: self.node });
         let at = w.now + w.delay();
         w.deliver(listener, NetEvent::Connected(theirs), at);
         Ok(mine)
@@ -399,6 +463,7 @@ impl Env for SimEnv {
         w.runs.insert((self.node, run), Run { end, result });
         let now = w.now;
         w.started.push((self.node, now, spec.input.clone()));
+        w.happened(Happened::Started { node: self.node, run, micros: spec.micros, input: spec.input.clone() });
         let running = w.runs.keys().filter(|(n, _)| *n == self.node).count();
         let most = w.most_runs.entry(self.node).or_insert(0);
         *most = (*most).max(running);
@@ -406,7 +471,10 @@ impl Env for SimEnv {
     }
 
     fn kill(&mut self, run: u64) {
-        self.world.borrow_mut().runs.remove(&(self.node, run));
+        let mut w = self.world.borrow_mut();
+        if w.runs.remove(&(self.node, run)).is_some() {
+            w.happened(Happened::Killed { node: self.node, run });
+        }
     }
 
     fn finished(&mut self) -> io::Result<Vec<(u64, RunEnd)>> {
@@ -416,7 +484,11 @@ impl Env for SimEnv {
             w.runs.iter().filter(|((n, _), run)| *n == self.node && run.end <= now).map(|((_, id), _)| *id).collect();
         Ok(ended
             .into_iter()
-            .map(|id| (id, w.runs.remove(&(self.node, id)).expect("listed").result))
+            .map(|id| {
+                let result = w.runs.remove(&(self.node, id)).expect("listed").result;
+                w.happened(Happened::Ended { node: self.node, run: id, timed_out: result.timed_out });
+                (id, result)
+            })
             .collect())
     }
 }

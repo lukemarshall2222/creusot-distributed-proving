@@ -303,7 +303,7 @@ jobs = ["sched/eval"]
 [[row]]
 req = "R1.5"
 class = "Liveness"
-scope = "deferred"
+scope = "in scope"
 properties = [
     "P1.5.1",
     "P1.5.2",
@@ -410,7 +410,7 @@ jobs = ["ci/test"]
 [[row]]
 req = "R1.6"
 class = "Robustness"
-scope = "deferred"
+scope = "in scope"
 properties = [
     "P1.6.1",
     "P1.6.2",
@@ -553,7 +553,7 @@ jobs = [
 [[row]]
 req = "R2.1"
 class = "Functional"
-scope = "deferred"
+scope = "in scope"
 properties = [
     "P2.1.1",
     "P2.1.2",

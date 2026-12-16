@@ -1,9 +1,15 @@
 //! Event traces (R1.5 criteria 10, 18 and 19; design decision D-11).
 //!
-//! Every step of a machine writes one record: the component, its sequence
-//! number, the TLA+ action and the input. With the bounded retention setting
-//! only the most recent records are kept; with the complete setting every
-//! record is written.
+//! Every step of a machine is one record: the component, its sequence
+//! number, the TLA+ action, the input, the effects, the message that the
+//! step received and the messages that it sent. With the bounded retention
+//! setting only the most recent records are kept; with the complete setting
+//! every record is written.
+//!
+//! A message gets its identifier when it is sent, which is after the step.
+//! So the record of a step stays open until the next step, or until the turn
+//! of the shell ends: what is sent before that goes into it. What a shell
+//! sends in a turn before the turn's first step goes into that step's record.
 
 use std::{
     collections::VecDeque,
@@ -11,9 +17,16 @@ use std::{
     path::PathBuf,
 };
 
-use dp_formats::trace::Record;
+use dp_core::trace::TlaAction;
+use dp_formats::{
+    cluster::Message,
+    trace::{MessageRef, Record},
+};
 
-use crate::store::Files;
+use crate::{
+    env::{Env, Peer},
+    store::Files,
+};
 
 /// The tracing retention setting of a component.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,14 +37,16 @@ pub enum Retention {
     Complete,
 }
 
-/// How many bytes of records a complete trace holds back before it appends
-/// them to its file.
-const FLUSH: usize = 8192;
-
 pub struct TraceWriter {
     component: String,
     seq: u64,
     sink: Sink,
+    /// The record of the last step, while messages may still be added.
+    open: Option<Record>,
+    /// The message that the next step receives.
+    received: Option<MessageRef>,
+    /// Messages that went out when no record was open.
+    sent: Vec<MessageRef>,
 }
 
 enum Sink {
@@ -39,28 +54,38 @@ enum Sink {
     /// The most recent records, kept in memory only: the default, so that
     /// a component that fails can say what it did last (D-11).
     Memory { keep: usize, ring: VecDeque<Vec<u8>> },
-    /// Every record, appended to a file. Records wait in `buffer` until
-    /// there are `FLUSH` bytes of them or the writer is finished.
+    /// Every record, appended to a file. Records wait in `buffer` until the
+    /// turn ends, so that a process that is killed leaves the records of
+    /// all its turns.
     Complete { path: PathBuf, buffer: Vec<u8> },
     Bounded { path: PathBuf, keep: usize, ring: VecDeque<Vec<u8>> },
 }
 
 impl TraceWriter {
+    fn new(component: &str, sink: Sink) -> TraceWriter {
+        TraceWriter { component: component.to_string(), seq: 0, sink, open: None, received: None, sent: Vec::new() }
+    }
+
     /// A writer that keeps nothing.
     pub fn off(component: &str) -> TraceWriter {
-        TraceWriter { component: component.to_string(), seq: 0, sink: Sink::None }
+        TraceWriter::new(component, Sink::None)
     }
 
     /// A writer that keeps the most recent `keep` records in memory. What
     /// it keeps is read with `kept`; nothing is written anywhere.
     pub fn in_memory(component: &str, keep: usize) -> TraceWriter {
-        TraceWriter { component: component.to_string(), seq: 0, sink: Sink::Memory { keep, ring: VecDeque::new() } }
+        TraceWriter::new(component, Sink::Memory { keep, ring: VecDeque::new() })
     }
 
     /// The records that a bounded writer holds, oldest first, one per line.
     pub fn kept(&self) -> Vec<u8> {
         match &self.sink {
-            Sink::Memory { ring, .. } | Sink::Bounded { ring, .. } => ring.iter().flatten().copied().collect(),
+            Sink::Memory { ring, keep } | Sink::Bounded { ring, keep, .. } => {
+                let mut all: Vec<Vec<u8>> = ring.iter().cloned().collect();
+                all.extend(self.open.as_ref().map(line));
+                let from = all.len().saturating_sub(*keep);
+                all.split_off(from).concat()
+            }
             Sink::None | Sink::Complete { .. } => Vec::new(),
         }
     }
@@ -82,7 +107,7 @@ impl TraceWriter {
             }
             Retention::Bounded(keep) => Sink::Bounded { path, keep, ring: VecDeque::new() },
         };
-        Ok(TraceWriter { component: component.to_string(), seq: 0, sink })
+        Ok(TraceWriter::new(component, sink))
     }
 
     /// Whether records are kept at all.
@@ -90,14 +115,40 @@ impl TraceWriter {
         !matches!(self.sink, Sink::None)
     }
 
-    /// Writes the record of one step, before its effects are carried out.
-    pub fn record(&mut self, env: &mut impl Files, action: &str, now: u64, input: &str) -> io::Result<()> {
-        self.record_step(env, action, now, input, "")
+    /// The next step receives `message`, which came from `peer` with the
+    /// identifier `id`.
+    pub fn received(&mut self, env: &impl Env, peer: Peer, id: u64, message: &Message) {
+        if self.enabled() {
+            self.received = Some(MessageRef::of(env.connection(peer), id, message));
+        }
     }
 
-    /// Writes the record of one step with the effects that it returned,
-    /// which trace validation needs (R1.5 criterion 10).
-    pub fn record_step(
+    /// The reference of the message that arrived, for a shell that takes the
+    /// step later.
+    pub fn reference(&self, env: &impl Env, peer: Peer, id: u64, message: &Message) -> Option<MessageRef> {
+        self.enabled().then(|| MessageRef::of(env.connection(peer), id, message))
+    }
+
+    /// The next step receives the message of this reference.
+    pub fn receives(&mut self, message: Option<MessageRef>) {
+        self.received = message;
+    }
+
+    /// Sends a message to `peer`, and puts it into the trace.
+    pub fn send(&mut self, env: &mut impl Env, peer: Peer, message: &Message) {
+        let Some(id) = env.send(peer, message) else { return };
+        if !self.enabled() {
+            return;
+        }
+        let message = MessageRef::of(env.connection(peer), id, message);
+        match &mut self.open {
+            Some(record) => record.sent.push(message),
+            None => self.sent.push(message),
+        }
+    }
+
+    /// Begins the record of one step, with the effects that it returned.
+    pub fn record(
         &mut self,
         env: &mut impl Files,
         action: &str,
@@ -106,49 +157,80 @@ impl TraceWriter {
         effects: &str,
     ) -> io::Result<()> {
         self.seq += 1;
-        if matches!(self.sink, Sink::None) {
+        if !self.enabled() {
             return Ok(());
         }
-        let mut line = Record {
+        self.close(env)?;
+        self.open = Some(Record {
             component: self.component.clone(),
             seq: self.seq,
             action: action.to_string(),
             now,
             input: input.to_string(),
             effects: effects.to_string(),
-        }
-        .encode();
-        line.push(b'\n');
+            received: self.received.take(),
+            sent: std::mem::take(&mut self.sent),
+        });
+        Ok(())
+    }
+
+    /// Ends the record of the last step: nothing more is added to it.
+    fn close(&mut self, env: &mut impl Files) -> io::Result<()> {
+        let Some(record) = self.open.take() else { return Ok(()) };
+        let line = line(&record);
         match &mut self.sink {
-            Sink::None => Ok(()),
-            Sink::Complete { path, buffer } => {
-                buffer.extend_from_slice(&line);
-                if buffer.len() < FLUSH {
-                    return Ok(());
-                }
-                env.append_file(path, &std::mem::take(buffer))
-            }
+            Sink::None => {}
+            Sink::Complete { buffer, .. } => buffer.extend_from_slice(&line),
             Sink::Bounded { keep, ring, .. } | Sink::Memory { keep, ring } => {
                 ring.push_back(line);
                 while ring.len() > *keep {
                     ring.pop_front();
                 }
-                Ok(())
             }
+        }
+        // Enough for one write; a turn can have many steps.
+        if matches!(&self.sink, Sink::Complete { buffer, .. } if buffer.len() >= 1 << 16) {
+            return self.flush(env);
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self, env: &mut impl Files) -> io::Result<()> {
+        match &mut self.sink {
+            Sink::Complete { path, buffer } if !buffer.is_empty() => env.append_file(path, &std::mem::take(buffer)),
+            _ => Ok(()),
         }
     }
 
-    /// Flushes the records that are kept.
+    /// The turn of the shell ends at `now`: its records are complete. A
+    /// message for which the shell took no step of its machine, and what it
+    /// answered, are a record of their own.
+    pub fn end_turn(&mut self, env: &mut impl Files, now: u64) -> io::Result<()> {
+        if self.received.is_some() || !self.sent.is_empty() {
+            self.record(env, TlaAction::Discard.name(), now, "NoStep", "[]")?;
+        }
+        self.close(env)?;
+        self.flush(env)
+    }
+
+    /// Writes the records that are kept.
     pub fn finish(&mut self, env: &mut impl Files) -> io::Result<()> {
+        self.close(env)?;
+        self.flush(env)?;
         match &mut self.sink {
-            Sink::None | Sink::Memory { .. } => Ok(()),
-            Sink::Complete { path, buffer } => env.append_file(path, &std::mem::take(buffer)),
             Sink::Bounded { path, ring, .. } => {
                 let kept: Vec<u8> = ring.iter().flatten().copied().collect();
                 env.write_file(path, &kept)
             }
+            _ => Ok(()),
         }
     }
+}
+
+fn line(record: &Record) -> Vec<u8> {
+    let mut line = record.encode();
+    line.push(b'\n');
+    line
 }
 
 #[cfg(test)]
@@ -175,8 +257,8 @@ mod tests {
             let mut b = TraceWriter::to_file(&mut env, "fe", bounded.clone(), Retention::Bounded(keep)).unwrap();
             let mut c = TraceWriter::to_file(&mut env, "fe", complete.clone(), Retention::Complete).unwrap();
             for i in 0..n {
-                b.record(&mut env, "Tick", i as u64, "x").unwrap();
-                c.record(&mut env, "Tick", i as u64, "x").unwrap();
+                b.record(&mut env, "Tick", i as u64, "x", "").unwrap();
+                c.record(&mut env, "Tick", i as u64, "x", "").unwrap();
             }
             b.finish(&mut env).unwrap();
             c.finish(&mut env).unwrap();
@@ -194,7 +276,7 @@ mod tests {
         let mut t = TraceWriter::in_memory("fe", 3);
         assert!(t.enabled() && t.kept().is_empty());
         for i in 0..10u64 {
-            t.record(&mut env, "Tick", i, "x").unwrap();
+            t.record(&mut env, "Tick", i, "x", "").unwrap();
         }
         t.finish(&mut env).unwrap();
         assert_eq!(t.steps(), 10);
@@ -208,7 +290,7 @@ mod tests {
         }
         // A writer that is off keeps nothing, and still counts.
         let mut off = TraceWriter::off("fe");
-        off.record(&mut env, "Tick", 0, "x").unwrap();
+        off.record(&mut env, "Tick", 0, "x", "").unwrap();
         assert!(!off.enabled() && off.kept().is_empty() && off.steps() == 1);
     }
 }

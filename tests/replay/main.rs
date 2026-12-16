@@ -47,6 +47,36 @@ fn replay_confirms_certified_verdicts_from_the_store_alone() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// The Sessions that `ci/integration-cluster` kept, whose proofs came from
+/// the Workers of a Cluster, are confirmed where no Cluster can be reached.
+#[test]
+fn replay_confirms_the_kept_sessions_of_a_cluster() {
+    let Some(e) = env() else { return };
+    let Some(kept) = std::env::var_os("DP_SESSIONS") else {
+        eprintln!("DP_SESSIONS is not set: no Session of a Cluster to replay");
+        return;
+    };
+    let conf = std::path::PathBuf::from(std::env::var_os("DP_CREUSOT_HOME").unwrap()).join("creusot_why3.conf");
+    let mut sessions = 0;
+    for dir in fs::read_dir(kept).unwrap().map(|d| d.unwrap().path()) {
+        let before = fs::read(proof_path(&dir)).unwrap();
+        let out = std::process::Command::new(&e.replay)
+            .args(["--no-autodetect", "--no-autoload", "arith.mlw"])
+            .current_dir(&dir)
+            .env("WHY3CONFIG", &conf)
+            .env("DP_WHY3FIND", &e.why3find)
+            .env("DP_LOCK", dir.join("lock.toml"))
+            .output()
+            .unwrap();
+        let report = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(0), "{}: {report} {}", dir.display(), String::from_utf8_lossy(&out.stderr));
+        assert!(report.contains("2 confirmed, 0 not confirmed, 0 contradicted"), "{}: {report}", dir.display());
+        assert_eq!(fs::read(proof_path(&dir)).unwrap(), before);
+        sessions += 1;
+    }
+    assert!(sessions >= 3, "{sessions} Sessions");
+}
+
 /// The entry of a Goal in the report for programs.
 fn entry<'a>(json: &'a serde_json::Value, goal: &str) -> &'a serde_json::Value {
     json["entries"].as_array().unwrap().iter().find(|e| e["goal"] == goal).unwrap_or_else(|| panic!("{json}"))

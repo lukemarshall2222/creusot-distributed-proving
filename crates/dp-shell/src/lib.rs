@@ -8,4 +8,5 @@ pub mod solver;
 #[cfg(feature = "cluster")]
 pub mod net;
 pub mod store;
+#[cfg(feature = "cluster")]
 pub mod trace;

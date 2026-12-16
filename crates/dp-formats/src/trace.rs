@@ -3,11 +3,82 @@
 //! validation reads it. A trace is one record per line; a record is one
 //! canonical S-expression.
 
-use crate::sexp::{self, Fault, Sexp};
+use crate::{
+    cluster::Message,
+    sexp::{self, Fault, Sexp},
+};
+
+/// The identifier of a message, the same in the record of the step that sent
+/// it and in that of the step that received it. `kind` and `about` say what
+/// it is for a reader; `connection` and `id` alone identify it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageRef {
+    /// The connection, by a name that both of its ends have for it.
+    pub connection: String,
+    /// The number of the message among those of its sender there.
+    pub id: u64,
+    /// The tag of the message in its grammar.
+    pub kind: String,
+    /// The Job, the Worker or the number that the message is about; empty
+    /// for a message that names none.
+    pub about: String,
+}
+
+impl MessageRef {
+    pub fn of(connection: String, id: u64, message: &Message) -> MessageRef {
+        let (kind, about) = match message {
+            Message::FrontEndHello { session } => ("front-end-hello", session.clone()),
+            Message::Challenge { .. } => ("challenge", String::new()),
+            Message::WorkerHello(hello) => ("worker-hello", hello.worker.clone()),
+            Message::Submit(job) => ("submit", job.job_id.clone()),
+            Message::Blob(_) => ("blob", String::new()),
+            Message::BlobRequest { task_hash } => ("blob-request", task_hash.to_hex()),
+            Message::Assign { job, .. } => ("assign", job.job_id.clone()),
+            Message::Heartbeat => ("heartbeat", String::new()),
+            Message::Idle => ("idle", String::new()),
+            Message::Running { job_id } => ("running", job_id.clone()),
+            Message::Cancel { job_id } => ("cancel", job_id.clone()),
+            Message::Result(signed) => ("result", signed.fields.job_id.clone()),
+            Message::Failed { job_id, .. } => ("failed", job_id.clone()),
+            Message::Cancelled { job_id } => ("cancelled", job_id.clone()),
+            Message::NotRunning { job_id } => ("not-running", job_id.clone()),
+            Message::NoEligibleWorker { job_id } => ("no-eligible-worker", job_id.clone()),
+            Message::StatusRequest => ("status-request", String::new()),
+            Message::Status(_) => ("status-report", String::new()),
+            Message::Welcome { incarnation } => ("welcome", incarnation.to_string()),
+            Message::Operator(command) => ("operator", command.worker.clone()),
+            Message::OperatorResult { .. } => ("operator-result", String::new()),
+            Message::Registry(registry) => ("registry", registry.registry.version.to_string()),
+            Message::Revocation(revocation) => ("revocation", revocation.worker.clone()),
+        };
+        MessageRef { connection, id, kind: kind.to_string(), about }
+    }
+
+    fn encode(&self) -> Sexp {
+        Sexp::list([
+            Sexp::atom(&self.connection),
+            Sexp::atom(self.id.to_string()),
+            Sexp::atom(&self.kind),
+            Sexp::atom(&self.about),
+        ])
+    }
+
+    fn decode(value: &Sexp) -> Result<MessageRef, DecodeError> {
+        let Some([connection, id, kind, about]) = value.as_list() else {
+            return Err(DecodeError(Fault::at(value, "a message reference has four items")));
+        };
+        Ok(MessageRef {
+            connection: text(connection, "connection")?,
+            id: number(id, "message identifier")?,
+            kind: text(kind, "message kind")?,
+            about: text(about, "what a message is about")?,
+        })
+    }
+}
 
 /// One step: which component took it, its number, the action of the TLA+
-/// specification that it is, the time, and the input and the effects in
-/// the component's own rendering.
+/// specification that it is, the time, the input and the effects in the
+/// component's own rendering, and the messages.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Record {
     pub component: String,
@@ -19,6 +90,11 @@ pub struct Record {
     pub input: String,
     /// Empty where the component records no effects.
     pub effects: String,
+    /// The message that the step received, if it is the receipt of one.
+    pub received: Option<MessageRef>,
+    /// The messages that the component sent from this step on and before
+    /// the next one.
+    pub sent: Vec<MessageRef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,6 +138,8 @@ impl Record {
             Sexp::atom(self.now.to_string()),
             Sexp::atom(&self.input),
             Sexp::atom(&self.effects),
+            Sexp::list(self.received.iter().map(MessageRef::encode)),
+            Sexp::list(self.sent.iter().map(MessageRef::encode)),
         ]))
     }
 
@@ -75,8 +153,8 @@ impl Record {
     }
 
     fn of_sexp(value: &Sexp) -> Result<Record, DecodeError> {
-        let Some([tag, component, seq, action, now, input, effects]) = value.as_list() else {
-            return Err(DecodeError(Fault::at(value, "a record has seven items")));
+        let Some([tag, component, seq, action, now, input, effects, received, sent]) = value.as_list() else {
+            return Err(DecodeError(Fault::at(value, "a record has nine items")));
         };
         if tag.as_str() != Some("trace") {
             return Err(DecodeError(Fault::at(tag, "a record starts with `trace`")));
@@ -88,6 +166,17 @@ impl Record {
             now: number(now, "time")?,
             input: text(input, "input")?,
             effects: text(effects, "effects")?,
+            received: match received.as_list() {
+                Some([]) => None,
+                Some([message]) => Some(MessageRef::decode(message)?),
+                _ => return Err(DecodeError(Fault::at(received, "received: expected a list of at most one message"))),
+            },
+            sent: sent
+                .as_list()
+                .ok_or_else(|| DecodeError(Fault::at(sent, "sent: expected a list")))?
+                .iter()
+                .map(MessageRef::decode)
+                .collect::<Result<_, _>>()?,
         })
     }
 

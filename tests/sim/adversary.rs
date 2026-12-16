@@ -8,9 +8,16 @@
 //! the name of a registered Worker or of a Worker that it invented; it
 //! forwards a Worker's Result unchanged, twice, with a changed answer or
 //! under another Job; it replays old Results; it reports Jobs as failed;
-//! it names itself another start of the Coordinator; and it sends registries
-//! and revocations that the operator did not sign. It keeps sending
-//! heartbeats, so the Front_End has no reason to leave it.
+//! it names itself another start of the Coordinator; it sends registries
+//! and revocations that the operator did not sign, and commands in the
+//! operator's name; and it sends every kind of message of the grammar to
+//! both sides, also those that no Coordinator sends. It keeps sending
+//! heartbeats, so the Front_End has no reason to leave it. In its silent
+//! form (`silent`) it sends nothing but the welcome.
+//!
+//! Bytes that are no message of the grammar do not get this far: the
+//! transport discards them (`crates/dp-shell/src/tcp.rs`, and
+//! `fuzz/result_message/` for the parser).
 //!
 //! What it cannot do is sign as a registered Worker or as the operator.
 
@@ -18,7 +25,10 @@ use std::{collections::BTreeMap, time::Duration};
 
 use dp_core::calibration;
 use dp_formats::{
-    cluster::{Job, Message, Offer, Registry, ResultFields, Revocation, SignedResult, TaskBlob},
+    cluster::{
+        Job, Message, Offer, Operation, Registry, ResultFields, Revocation, SignedCommand, SignedResult, TaskBlob,
+        WorkerHello,
+    },
     hash::{self, Hash},
     status::StatusReport,
 };
@@ -27,6 +37,9 @@ use dp_testkit::sim::{SimEnv, BINARY_HASH};
 use ed25519_dalek::SigningKey;
 
 use crate::{credential, BEAT, WORKERS};
+
+/// The kinds of `Adversary::message`.
+const KINDS: u64 = 19;
 
 pub struct Adversary {
     env: SimEnv,
@@ -41,6 +54,8 @@ pub struct Adversary {
     /// Every Result that a Worker sent.
     results: Vec<SignedResult>,
     last_beat: u64,
+    /// It answers nobody after the welcome.
+    pub silent: bool,
     /// How often it did each thing.
     pub did: BTreeMap<&'static str, u64>,
 }
@@ -56,6 +71,7 @@ impl Adversary {
             blobs: BTreeMap::new(),
             results: Vec::new(),
             last_beat: 0,
+            silent: false,
             did: BTreeMap::new(),
         }
     }
@@ -135,8 +151,16 @@ impl Adversary {
                 self.assign(Job { task_hash, ..job }, 1);
             }
             5 => {
-                self.count("assigned with another time limit");
-                self.assign(job, 3);
+                // Another local limit, or another reference limit: the
+                // Worker signs what it ran with.
+                if self.random(2) == 0 {
+                    self.count("assigned with another time limit");
+                    self.assign(job, 3);
+                } else {
+                    self.count("assigned with another reference limit");
+                    let micros = if self.random(2) == 0 { job.micros / 20 } else { job.micros * 3 };
+                    self.assign(Job { micros, ..job }, 1);
+                }
             }
             6 => {
                 // The name of a registered Worker, the adversary's key.
@@ -202,6 +226,41 @@ impl Adversary {
         }
     }
 
+    /// One message of each kind of the grammar, with contents that fit the
+    /// Session where it can: `kind` is below `KINDS`.
+    fn message(&mut self, kind: u64) -> Message {
+        let own = Adversary::own_key();
+        let pick = self.random(self.jobs.len().max(1) as u64) as usize;
+        let job = self.jobs.get(pick).cloned();
+        let job_id = job.as_ref().map_or("nobody/0/0".to_string(), |j| j.job_id.clone());
+        let hash = Hash([self.random(256) as u8; 32]);
+        let worker = format!("w{WORKERS}");
+        match (kind, job) {
+            (0, _) => Message::FrontEndHello { session: "s".into() },
+            (1, _) => Message::Challenge { nonce: hash },
+            (2, _) => Message::WorkerHello(WorkerHello::sign(&worker, Vec::new(), &hash, &own)),
+            (3, Some(job)) => Message::Submit(job),
+            (4, Some(job)) => Message::Assign { local_micros: job.micros, job, velocity: 1_000_000 },
+            (5, _) => Message::Blob(TaskBlob { driver: b"d".to_vec(), goal: b"unsat 1".to_vec() }),
+            (6, _) => Message::BlobRequest { task_hash: hash },
+            (7, _) => Message::Idle,
+            (8, _) => Message::Running { job_id },
+            (9, _) => Message::Cancel { job_id },
+            (10, _) => Message::Failed { job_id, reason: "no".into() },
+            (11, _) => Message::Cancelled { job_id },
+            (12, _) => Message::NotRunning { job_id },
+            (13, _) => Message::NoEligibleWorker { job_id },
+            (14, _) => Message::StatusRequest,
+            (15, _) => {
+                let operation = if self.random(2) == 0 { Operation::Drain } else { Operation::Remove };
+                Message::Operator(SignedCommand::sign(1 << 40, operation, &worker, &own))
+            }
+            (16, _) => Message::OperatorResult { taken: true, reason: String::new() },
+            (17, _) => Message::Welcome { incarnation: self.random(1 << 20) },
+            _ => Message::Heartbeat,
+        }
+    }
+
     pub fn turn(&mut self) {
         while let Some(event) = self.env.poll(Duration::ZERO) {
             match event {
@@ -215,6 +274,8 @@ impl Adversary {
                         self.front_end = None;
                     }
                 }
+                NetEvent::Message(_, _, msg)
+                    if self.silent && !matches!(msg, Message::FrontEndHello { .. } | Message::WorkerHello(_)) => {}
                 NetEvent::Message(peer, _, msg) => match msg {
                     Message::FrontEndHello { .. } => {
                         self.front_end = Some(peer);
@@ -253,11 +314,27 @@ impl Adversary {
             }
         }
         let now = self.env.now();
-        if now >= self.last_beat + BEAT / 2 {
+        if now >= self.last_beat + BEAT / 2 && !self.silent {
             self.last_beat = now;
             let peers: Vec<Peer> = self.workers.iter().map(|(p, _, _)| *p).chain(self.front_end).collect();
             for peer in peers {
                 self.env.send(peer, &Message::Heartbeat);
+            }
+            // Any message of the grammar, to the Front_End or to a Worker.
+            if self.random(3) == 0 {
+                let kind = self.random(KINDS);
+                let msg = self.message(kind);
+                let to_worker = self.random(2) as usize;
+                match self.workers.get(to_worker).map(|(peer, _, _)| *peer) {
+                    Some(peer) if self.random(2) == 0 => {
+                        self.count("sent a Worker any message");
+                        self.env.send(peer, &msg);
+                    }
+                    _ => {
+                        self.count("sent the Front_End any message");
+                        self.to_front_end(&msg);
+                    }
+                }
             }
             // Now and then: a revocation of an honest Worker that the
             // operator did not sign, and what else the grammar has.

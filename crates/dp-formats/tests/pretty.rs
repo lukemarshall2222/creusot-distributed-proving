@@ -19,7 +19,7 @@ use dp_formats::{
     proofjson::{DpEntry, InvalidEntry, Place, ReplayFields},
     sexp::{self, parse_pretty, pretty, Sexp},
     status::{JobPlace, JobStatus, StatusReport, WorkerStatus},
-    trace::Record,
+    trace::{MessageRef, Record},
 };
 use dp_testkit::gen;
 use ed25519_dalek::SigningKey;
@@ -378,6 +378,8 @@ fn the_snapshots_of_the_formats_read_back() {
         now: 40_000,
         input: "Submit { job: 4, prover: 1 }".into(),
         effects: "[Send { peer: 10 }]".into(),
+        received: Some(MessageRef { connection: "c1".into(), id: 3, kind: "submit".into(), about: "s/4/0".into() }),
+        sent: vec![MessageRef { connection: "c2".into(), id: 7, kind: "assign".into(), about: "s/4/0".into() }],
     };
     let text = pretty(&sexp::parse(&record.encode(), LIMIT).unwrap());
     snapshot("event-trace", &text);

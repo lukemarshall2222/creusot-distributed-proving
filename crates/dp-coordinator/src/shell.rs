@@ -35,7 +35,7 @@ use dp_shell::{
     env::{Env, NetEvent, Peer},
     trace::TraceWriter,
 };
-pub use ed25519_dalek::VerifyingKey;
+pub use ed25519_dalek::{SigningKey, VerifyingKey};
 
 use crate::status::{self, core_hash, Names};
 
@@ -375,7 +375,7 @@ impl<E: Env> Shell<E> {
         }
         let hash = blob.task_hash();
         for worker in self.wanted.remove(&hash).unwrap_or_default() {
-            self.env.send(worker, &Message::Blob(blob.clone()));
+            self.trace.send(&mut self.env, worker, &Message::Blob(blob.clone()));
         }
         self.blobs.entry(hash).or_insert_with(|| (blob.clone(), BTreeSet::new())).1.insert(peer);
     }
@@ -387,7 +387,7 @@ impl<E: Env> Shell<E> {
             return;
         }
         if let Some((blob, _)) = self.blobs.get(&wanted) {
-            self.env.send(peer, &Message::Blob(blob.clone()));
+            self.trace.send(&mut self.env, peer, &Message::Blob(blob.clone()));
             return;
         }
         let owners: BTreeSet<Peer> =
@@ -397,7 +397,7 @@ impl<E: Env> Shell<E> {
         }
         self.wanted.entry(wanted).or_default().insert(peer);
         for front_end in owners {
-            self.env.send(front_end, &Message::BlobRequest { task_hash: wanted });
+            self.trace.send(&mut self.env, front_end, &Message::BlobRequest { task_hash: wanted });
         }
     }
 
@@ -406,10 +406,10 @@ impl<E: Env> Shell<E> {
         let state = self.state.take().expect("the state is present between steps");
         let described = self.trace.enabled().then(|| format!("{input:?}"));
         let out = coord::step(state, input);
-        // The record of a step is written before its effects.
+        // What the effects send goes into the record of the step.
         if let Some(described) = described {
             let now = self.env.now();
-            self.trace.record_step(&mut self.env, out.action.name(), now, &described, &format!("{:?}", out.effects))?;
+            self.trace.record(&mut self.env, out.action.name(), now, &described, &format!("{:?}", out.effects))?;
         }
         self.state = Some(out.state);
         for effect in out.effects {
@@ -417,55 +417,55 @@ impl<E: Env> Shell<E> {
                 // Whoever joined learns which start of the Coordinator this is.
                 // A Front_End also gets the registry and the revocations so far.
                 Effect::Welcome { peer, incarnation } => {
-                    self.env.send(peer, &Message::Welcome { incarnation });
+                    self.trace.send(&mut self.env, peer, &Message::Welcome { incarnation });
                     if self.state().front_ends.iter().any(|f| f.peer == peer) {
                         if let Some(registry) = &self.operator.registry {
-                            self.env.send(peer, &Message::Registry(registry.clone()));
+                            self.trace.send(&mut self.env, peer, &Message::Registry(registry.clone()));
                         }
                         for revocation in &self.revocations {
-                            self.env.send(peer, &Message::Revocation(revocation.clone()));
+                            self.trace.send(&mut self.env, peer, &Message::Revocation(revocation.clone()));
                         }
                     }
                 }
                 Effect::Assign { worker, job, local_micros, velocity } => {
                     if let Some((_, job)) = self.jobs.get(&job) {
                         let msg = Message::Assign { job: job.clone(), local_micros, velocity };
-                        self.env.send(worker, &msg);
+                        self.trace.send(&mut self.env, worker, &msg);
                     }
                 }
                 Effect::CancelAt { worker, job } => {
                     if let Some((_, job)) = self.jobs.get(&job) {
-                        self.env.send(worker, &Message::Cancel { job_id: job.job_id.clone() });
+                        self.trace.send(&mut self.env, worker, &Message::Cancel { job_id: job.job_id.clone() });
                     }
                 }
                 Effect::CancelReported { worker } => {
                     if let Some(Message::Running { job_id }) = message {
-                        self.env.send(worker, &Message::Cancel { job_id: job_id.clone() });
+                        self.trace.send(&mut self.env, worker, &Message::Cancel { job_id: job_id.clone() });
                     }
                 }
                 // The Result that just arrived, unchanged.
                 Effect::Forward { front_end, .. } => {
                     if let Some(message) = message {
-                        self.env.send(front_end, message);
+                        self.trace.send(&mut self.env, front_end, message);
                     }
                 }
                 Effect::Fail { front_end, job, failed } => {
                     if let Some((_, job)) = self.jobs.get(&job) {
                         let msg = Message::Failed { job_id: job.job_id.clone(), reason: self.reasons(&failed) };
-                        self.env.send(front_end, &msg);
+                        self.trace.send(&mut self.env, front_end, &msg);
                     }
                 }
                 Effect::NoEligible { front_end, job } => {
                     if let Some((_, job)) = self.jobs.get(&job) {
-                        self.env.send(front_end, &Message::NoEligibleWorker { job_id: job.job_id.clone() });
+                        self.trace.send(&mut self.env, front_end, &Message::NoEligibleWorker { job_id: job.job_id.clone() });
                     }
                 }
                 Effect::Cancelled { front_end, job } => {
                     if let Some((_, job)) = self.jobs.get(&job) {
-                        self.env.send(front_end, &Message::Cancelled { job_id: job.job_id.clone() });
+                        self.trace.send(&mut self.env, front_end, &Message::Cancelled { job_id: job.job_id.clone() });
                     }
                 }
-                Effect::Beat { peer } => self.env.send(peer, &Message::Heartbeat),
+                Effect::Beat { peer } => self.trace.send(&mut self.env, peer, &Message::Heartbeat),
                 Effect::Drop { peer } => {
                     self.peer_gone(peer);
                     self.env.close(peer);
@@ -484,16 +484,16 @@ impl<E: Env> Shell<E> {
                         self.persist()?;
                     }
                     let reason = if taken { String::new() } else { refusal.to_string() };
-                    self.env.send(peer, &Message::OperatorResult { taken, reason });
+                    self.trace.send(&mut self.env, peer, &Message::OperatorResult { taken, reason });
                 }
                 Effect::Announce { front_end } => {
                     if let Some(Message::Revocation(revocation)) = message {
-                        self.env.send(front_end, &Message::Revocation(revocation.clone()));
+                        self.trace.send(&mut self.env, front_end, &Message::Revocation(revocation.clone()));
                     }
                 }
                 Effect::Report { peer } => {
                     let report = self.status();
-                    self.env.send(peer, &Message::Status(report));
+                    self.trace.send(&mut self.env, peer, &Message::Status(report));
                 }
             }
         }
@@ -547,11 +547,11 @@ impl<E: Env> Shell<E> {
             self.step(Input::Registry { now, listed }, None, "")?;
             self.persist()?;
             for front_end in self.state().front_ends.iter().map(|f| f.peer).collect::<Vec<_>>() {
-                self.env.send(front_end, &Message::Registry(arrived.clone()));
+                self.trace.send(&mut self.env, front_end, &Message::Registry(arrived.clone()));
             }
             String::new()
         };
-        self.env.send(peer, &Message::OperatorResult { taken: reason.is_empty(), reason });
+        self.trace.send(&mut self.env, peer, &Message::OperatorResult { taken: reason.is_empty(), reason });
         Ok(())
     }
 
@@ -559,9 +559,10 @@ impl<E: Env> Shell<E> {
         let now = self.env.now();
         match event {
             NetEvent::Connected(peer) => {
+                // No step of the machine: the peer is nobody yet.
                 let nonce = self.env.random()?;
                 self.challenges.insert(peer, nonce);
-                self.env.send(peer, &Message::Challenge { nonce });
+                self.trace.send(&mut self.env, peer, &Message::Challenge { nonce });
                 Ok(())
             }
             NetEvent::Disconnected(peer) => {
@@ -570,6 +571,7 @@ impl<E: Env> Shell<E> {
                 Ok(())
             }
             NetEvent::Message(peer, msg, message) => {
+                self.trace.received(&self.env, peer, msg, &message);
                 let mut refusal = String::new();
                 let input = match &message {
                     Message::FrontEndHello { .. } => Input::FrontEndHello { now, peer, msg },
@@ -657,7 +659,7 @@ impl<E: Env> Shell<E> {
                         // One that was taken before holds still, also when
                         // the registry does not list the credential any more.
                         if authentic && self.revocations.contains(revocation) {
-                            self.env.send(peer, &Message::OperatorResult { taken: true, reason: String::new() });
+                            self.trace.send(&mut self.env, peer, &Message::OperatorResult { taken: true, reason: String::new() });
                             return Ok(());
                         }
                         let registered = listed == Some(revocation.key);
@@ -715,7 +717,13 @@ impl<E: Env> Shell<E> {
             self.last_tick = now;
             self.step(Input::Tick { now }, None, "")?;
         }
-        Ok(())
+        let now = self.env.now();
+        self.trace.end_turn(&mut self.env, now)
+    }
+
+    /// The Job with this number in the machine, as its Front_End submitted it.
+    pub fn job(&self, job: JobId) -> Option<&Job> {
+        self.jobs.get(&job).map(|(_, job)| job)
     }
 
     /// Number of Jobs that the shell holds.

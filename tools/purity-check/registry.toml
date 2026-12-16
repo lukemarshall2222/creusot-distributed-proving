@@ -162,6 +162,31 @@ kind = "decision"
 decides = "the local time limit of an assigned Job (R1.4 criterion 1)"
 
 [[function]]
+path = "coord::cancel"
+kind = "decision"
+decides = "which Jobs a cancellation takes from the queue and stops on Workers (R1.5 criterion 4)"
+
+[[function]]
+path = "coord::on_heartbeat_timeout"
+kind = "decision"
+decides = "what a Worker that is silent for too long loses (R1.6 criterion 1)"
+
+[[function]]
+path = "coord::on_failed"
+kind = "decision"
+decides = "whether a failed assignment is made again or the Job is reported as failed (R1.6 criteria 2 and 3)"
+
+[[function]]
+path = "coord::orphan_cancel"
+kind = "decision"
+decides = "whether a Job that a Worker reports as running is stopped (R1.5 criterion 7, R1.6 criterion 17)"
+
+[[function]]
+path = "coord::drop_session"
+kind = "decision"
+decides = "what is left of a Session whose Front_End is gone (R1.6 criterion 16)"
+
+[[function]]
 path = "coord::step"
 kind = "decision"
 decides = "every transition of the Coordinator (R1.5)"
@@ -170,6 +195,16 @@ decides = "every transition of the Coordinator (R1.5)"
 path = "frontend::decide"
 kind = "decision"
 decides = "whether a finished run proves its call (R1.3, R7.1)"
+
+[[function]]
+path = "frontend::fall_back"
+kind = "decision"
+decides = "what the fallback option makes of every open call when the Session leaves the Cluster (R1.6 criteria 4 to 6)"
+
+[[function]]
+path = "frontend::end_lost_race"
+kind = "decision"
+decides = "what becomes of a call whose race no Job won: the most informative outcome, or the fallback option (R1.6 criteria 5, 6 and 8)"
 
 [[function]]
 path = "frontend::step"

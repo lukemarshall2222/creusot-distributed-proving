@@ -64,6 +64,10 @@ CONSTANTS
   \* How many incarnations of the Coordinator there can be.
   \* @type: Int;
   MaxIncarnation,
+  \* How many Jobs a Race can have: the first, and one more for each time that
+  \* the Session joins again.
+  \* @type: Int;
+  MaxJobs,
   \* @type: Int;
   MaxFaults,
   \* How many commands the operator gives.
@@ -74,7 +78,7 @@ CONSTANTS
   Hostile
 
 ASSUME Fallback \in {"local", "unresolved"}
-ASSUME Deadline > 0 /\ MaxIncarnation > 0 /\ Retries >= 0
+ASSUME Deadline > 0 /\ MaxIncarnation > 0 /\ MaxJobs > 0 /\ Retries >= 0
 ASSUME Registered \subseteq Workers
 
 (* Offers that are no Calibration: the prover is not offered, its solver
@@ -91,7 +95,7 @@ Reference   == 2
 Scale(v, r) == v * r
 
 (* A Job identifier: its Goal and its number in the Goal's Race. *)
-JobIds == Goals \X (1..MaxIncarnation)
+JobIds == Goals \X (1..MaxJobs)
 NoJob  == <<NoGoal, 0>>
 
 (* What a Worker runs: a Job and the number of the attempt. *)
@@ -127,9 +131,11 @@ VARIABLES
   \* or "ended".
   \* @type: GOAL -> $race;
   race,
-  \* The Coordinator's incarnation, as last heard; 0 before the connection.
+  \* The number of the join that the Front_End last heard of; 0 before the
+  \* first. dp-core compares its connection and the Coordinator's incarnation:
+  \* every join has another number, and a new incarnation is joined anew.
   \* @type: Int;
-  heardInc,
+  heardJoin,
   \* @type: Bool;
   fellBack,
   \* The revoked credentials that the Front_End knows of.
@@ -143,6 +149,9 @@ VARIABLES
   \* The Front_End is connected to it.
   \* @type: Bool;
   session,
+  \* How often the Session joined, over all incarnations.
+  \* @type: Int;
+  joins,
   \* @type: Set(WORKER);
   registered,
   \* The number of the Worker's newest credential.
@@ -194,9 +203,9 @@ VARIABLES
   \* @type: $job -> Int;
   assigned
 
-frontEnd    == <<phase, stage, verdict, solving, age, race, heardInc, fellBack, knownRevoked, submitted, localProof>>
+frontEnd    == <<phase, stage, verdict, solving, age, race, heardJoin, fellBack, knownRevoked, submitted, localProof>>
 operator    == <<registered, credential, revoked, drained>>
-peers       == <<up, inc, session, connected, timedOut, eligible, offer>>
+peers       == <<up, inc, session, joins, connected, timedOut, eligible, offer>>
 jobs        == <<held, assigned>>
 workers     == <<online, runs, seen>>
 \* @type: () => <<Int, Int>>;
@@ -248,7 +257,7 @@ Over(r) == [r EXCEPT !.st = IF r.st = "none" THEN "none" ELSE "ended"]
 FrontEndSessionStart ==
   /\ phase = "idle"
   /\ phase' = "running"
-  /\ UNCHANGED <<stage, verdict, solving, age, race, heardInc, fellBack, knownRevoked, submitted, localProof>>
+  /\ UNCHANGED <<stage, verdict, solving, age, race, heardJoin, fellBack, knownRevoked, submitted, localProof>>
   /\ UNCHANGED <<operator, peers, jobs, workers, net, environment>>
 SessionStart == FrontEndSessionStart
 
@@ -256,7 +265,7 @@ SessionStart == FrontEndSessionStart
 GoalAnnounced(g) ==
   /\ phase = "running" /\ stage[g] = "unknown"
   /\ stage' = [stage EXCEPT ![g] = "announced"]
-  /\ UNCHANGED <<phase, verdict, solving, age, race, heardInc, fellBack, knownRevoked, submitted, localProof>>
+  /\ UNCHANGED <<phase, verdict, solving, age, race, heardJoin, fellBack, knownRevoked, submitted, localProof>>
   /\ UNCHANGED <<operator, peers, jobs, workers, net, environment>>
 
 (* The Result_Cache has an entry that gets a proof label (R1.2 criterion 4,
@@ -266,7 +275,7 @@ CacheHit(g) ==
   /\ stage' = [stage EXCEPT ![g] = "local"]
   /\ verdict' = [verdict EXCEPT ![g] = @ \cup {Verdict("proved", "cache", NoWorker, 0)}]
   /\ localProof' = [localProof EXCEPT ![g] = "cache"]
-  /\ UNCHANGED <<phase, solving, age, race, heardInc, fellBack, knownRevoked, submitted>>
+  /\ UNCHANGED <<phase, solving, age, race, heardJoin, fellBack, knownRevoked, submitted>>
   /\ UNCHANGED <<operator, peers, jobs, workers, net, environment>>
 
 (* No such entry: the Local_Fast_Pass starts (R1.2 criterion 1). *)
@@ -274,7 +283,7 @@ ProverCall(g) ==
   /\ phase = "running" /\ stage[g] = "announced"
   /\ stage' = [stage EXCEPT ![g] = "fast"]
   /\ solving' = [solving EXCEPT ![g] = TRUE]
-  /\ UNCHANGED <<phase, verdict, age, race, heardInc, fellBack, knownRevoked, submitted, localProof>>
+  /\ UNCHANGED <<phase, verdict, age, race, heardJoin, fellBack, knownRevoked, submitted, localProof>>
   /\ UNCHANGED <<operator, peers, jobs, workers, net, environment>>
 
 (* The Local_Fast_Pass ends with a proof: the Goal stays local (R1.2
@@ -285,7 +294,7 @@ FastPassProof(g) ==
   /\ stage' = [stage EXCEPT ![g] = "local"]
   /\ verdict' = [verdict EXCEPT ![g] = @ \cup {Verdict("proved", "fast", NoWorker, 0)}]
   /\ localProof' = [localProof EXCEPT ![g] = "fast"]
-  /\ UNCHANGED <<phase, age, race, heardInc, fellBack, knownRevoked, submitted>>
+  /\ UNCHANGED <<phase, age, race, heardJoin, fellBack, knownRevoked, submitted>>
   /\ UNCHANGED <<operator, peers, jobs, workers, net, environment>>
 
 (* It ends without one: the Goal is escalated (R1.2 criterion 3). Its Race has
@@ -305,7 +314,7 @@ Escalate(g) ==
               /\ UNCHANGED race
          \* The next local run starts in the same step.
          ELSE UNCHANGED <<verdict, solving, race>>
-  /\ UNCHANGED <<phase, age, heardInc, fellBack, knownRevoked, submitted, localProof>>
+  /\ UNCHANGED <<phase, age, heardJoin, fellBack, knownRevoked, submitted, localProof>>
   /\ UNCHANGED <<operator, peers, jobs, workers, net, environment>>
 
 (* A local run of the fallback ends (R1.6 criterion 20, R1.5 criterion 13). *)
@@ -315,7 +324,7 @@ FallbackExit(g, x) ==
   /\ verdict' = [verdict EXCEPT ![g] = @ \cup {Verdict(IF x = "proof" THEN "proved" ELSE "nonproof", "fallback", NoWorker, 0)}]
   /\ localProof' = [localProof EXCEPT ![g] = IF x = "proof" THEN "fallback" ELSE @]
   /\ net' = net \cup Sent(Cancellations({g}))
-  /\ UNCHANGED <<phase, stage, age, race, heardInc, fellBack, knownRevoked, submitted>>
+  /\ UNCHANGED <<phase, stage, age, race, heardJoin, fellBack, knownRevoked, submitted>>
   /\ UNCHANGED <<operator, peers, jobs, workers, environment>>
 
 (* A local run of a Goal that has its Verdict is ended, or ends by itself, and
@@ -323,21 +332,23 @@ FallbackExit(g, x) ==
 LateExit(g) ==
   /\ solving[g] /\ verdict[g] # {}
   /\ solving' = [solving EXCEPT ![g] = FALSE]
-  /\ UNCHANGED <<phase, stage, verdict, age, race, heardInc, fellBack, knownRevoked, submitted, localProof>>
+  /\ UNCHANGED <<phase, stage, verdict, age, race, heardJoin, fellBack, knownRevoked, submitted, localProof>>
   /\ UNCHANGED <<operator, peers, jobs, workers, net, environment>>
 
 FrontEndLocalExit(g) ==
   \/ FastPassProof(g) \/ Escalate(g) \/ LateExit(g)
   \/ \E x \in {"proof", "noproof"} : FallbackExit(g, x)
 
-(* The Front_End submits the open place of a Race (R1.1 criterion 1). *)
+(* The Front_End submits the open place of a Race (R1.1 criterion 1). It does
+   not wait for the Coordinator's welcome: on one connection the Coordinator
+   reads the submission after the hello. *)
 PrintFacts(g) ==
-  /\ phase = "running" /\ ClusterOn /\ ~fellBack /\ heardInc # 0
+  /\ phase = "running" /\ ClusterOn /\ ~fellBack
   /\ Open(g) /\ race[g].st = "new"
   /\ race' = [race EXCEPT ![g].st = "open"]
   /\ submitted' = submitted \cup {g}
   /\ net' = net \cup Sent({SubmitMsg(<<g, race[g].n>>)})
-  /\ UNCHANGED <<phase, stage, verdict, solving, age, heardInc, fellBack, knownRevoked, localProof>>
+  /\ UNCHANGED <<phase, stage, verdict, solving, age, heardJoin, fellBack, knownRevoked, localProof>>
   /\ UNCHANGED <<operator, peers, jobs, workers, environment>>
 
 (* The steps below receive the message m; `rest` is what stays in the net. *)
@@ -363,34 +374,55 @@ RemoteResult(m, rest) ==
             /\ race' = [race EXCEPT ![g] = Over(@)]
             /\ net' = rest \cup Sent(Cancellations({g}))
        ELSE net' = rest /\ UNCHANGED <<verdict, race>>
-  /\ UNCHANGED <<phase, stage, solving, age, heardInc, fellBack, knownRevoked, submitted, localProof>>
+  /\ UNCHANGED <<phase, stage, solving, age, heardJoin, fellBack, knownRevoked, submitted, localProof>>
 
 (* A Job ended without a Result: a failure report, a no-eligible-Worker
-   report or a cancelled report (R1.5 criterion 16, R1.6 criterion 8, R2.2
-   criterion 4). *)
+   report or a cancelled report (R1.5 criterion 16, R1.6 criteria 3 and 8). No
+   Job of the Race is left, and none gave an outcome: the fallback option
+   decides, as after the switch (R1.6 criteria 5 and 6). A Job that no Worker
+   can run is still queued at the Coordinator, so it is cancelled. *)
 \* @type: ($msg, Set($msg)) => Bool;
 FrontEndJobNotRun(m, rest) ==
   /\ m.k \in {"ffailed", "fnoworker", "fcancelled"}
   /\ IF IsOpenJob(m.j)
        THEN LET g == m.j[1] IN
-            /\ verdict' = [verdict EXCEPT ![g] = @ \cup {Verdict("nonproof", "report", NoWorker, 0)}]
             /\ race' = [race EXCEPT ![g] = Over(@)]
-            /\ net' = rest \cup Sent(Cancellations({g}))
-       ELSE net' = rest /\ UNCHANGED <<verdict, race>>
-  /\ UNCHANGED <<phase, stage, solving, age, heardInc, fellBack, knownRevoked, submitted, localProof>>
+            /\ IF Fallback = "local"
+                 THEN solving' = [solving EXCEPT ![g] = TRUE] /\ UNCHANGED verdict
+                 ELSE /\ verdict' = [verdict EXCEPT ![g] = @ \cup {Verdict("nonproof", "report", NoWorker, 0)}]
+                      /\ UNCHANGED solving
+            /\ net' = rest \cup Sent(IF m.k = "fnoworker" \/ Fallback = "unresolved"
+                                      THEN Cancellations({g}) ELSE {})
+       ELSE net' = rest /\ UNCHANGED <<verdict, race, solving>>
+  /\ UNCHANGED <<phase, stage, age, heardJoin, fellBack, knownRevoked, submitted, localProof>>
+
+(* why3find withdraws the prover call that the Goal stands for, because
+   another call has proved it: no more is asked of the Cluster. For the Goal this
+   is a deadline that comes early, and the same state follows. *)
+Withdraw(g) ==
+  /\ phase = "running" /\ Open(g)
+  /\ verdict' = [verdict EXCEPT ![g] = @ \cup {Verdict("nonproof", "deadline", NoWorker, 0)}]
+  /\ age' = [age EXCEPT ![g] = Deadline]
+  /\ race' = [race EXCEPT ![g] = Over(@)]
+  /\ net' = net \cup Sent(Cancellations({g}))
+  /\ UNCHANGED <<phase, stage, solving, heardJoin, fellBack, knownRevoked, submitted, localProof>>
+  /\ UNCHANGED <<operator, peers, jobs, workers, environment>>
 
 (* A sign of life of the Coordinator with its incarnation, which the
    implementation says when it welcomes the Session on a connection. A new one
    ends every open Job and puts a replacement Job in its place (R1.6
-   criterion 9). *)
+   criterion 9): the Coordinator dropped the Jobs of the connection before. The
+   first join ends none. A welcome of an older connection is not read. *)
+\* @type: Int => Bool;
+JoinedAnew(i) == i # heardJoin /\ ~(heardJoin = 0 /\ i = 1)
 \* @type: ($msg, Set($msg)) => Bool;
 ClusterJoined(m, rest) ==
   /\ m.k = "beat"
   /\ net' = rest
-  /\ IF fellBack THEN UNCHANGED <<heardInc, race>>
-     ELSE /\ heardInc' = m.a
-          /\ race' = IF heardInc \in {0, m.a} THEN race
-                     ELSE [g \in Goals |-> IF Open(g) /\ race[g].st = "open" /\ race[g].n < MaxIncarnation
+  /\ IF fellBack \/ (m.a < heardJoin /\ ~Hostile) THEN UNCHANGED <<heardJoin, race>>
+     ELSE /\ heardJoin' = m.a
+          /\ race' = IF ~JoinedAnew(m.a) THEN race
+                     ELSE [g \in Goals |-> IF Open(g) /\ race[g].st = "open" /\ race[g].n < MaxJobs
                              THEN [n |-> race[g].n + 1, st |-> "new"] ELSE race[g]]
   /\ UNCHANGED <<phase, stage, verdict, solving, age, fellBack, knownRevoked, submitted, localProof>>
 
@@ -400,7 +432,7 @@ FrontEndOperator(m, rest) ==
   /\ m.k = "frevoked"
   /\ net' = rest
   /\ knownRevoked' = knownRevoked \cup {<<m.w, m.a>>}
-  /\ UNCHANGED <<phase, stage, verdict, solving, age, race, heardInc, fellBack, submitted, localProof>>
+  /\ UNCHANGED <<phase, stage, verdict, solving, age, race, heardJoin, fellBack, submitted, localProof>>
 
 \* @type: ($msg, Set($msg)) => Bool;
 FrontEndReceives(m, rest) ==
@@ -414,7 +446,7 @@ FrontEndReceives(m, rest) ==
    cannot make. A Result that a Worker signed is taken as available. *)
 \* @type: Set($msg);
 Hostilities ==
-  {BeatMsg(i) : i \in 1..MaxIncarnation}
+  {BeatMsg(i) : i \in 1..MaxJobs}
     \cup {Msg(k, j, NoWorker, 0, 0, "") : k \in {"ffailed", "fnoworker", "fcancelled"}, j \in JobIds}
     \cup {Msg("fresult", j, w, 1, 1, x) : j \in JobIds, w \in Registered, x \in {"proof", "noproof"}}
 
@@ -425,7 +457,6 @@ Inject == Hostile /\ \E m \in Hostilities : FrontEndReceives(m, net)
    Every Race ends. Switching away from a Coordinator that is up is a fault. *)
 ClusterLost ==
   /\ phase = "running" /\ ClusterOn /\ ~fellBack
-  /\ heardInc = 0 \/ \E g \in Goals : Open(g)
   /\ IF up THEN faults < MaxFaults /\ faults' = faults + 1 ELSE UNCHANGED faults
   /\ fellBack' = TRUE
   /\ LET gs == {g \in Goals : Open(g)} IN
@@ -437,30 +468,30 @@ ClusterLost ==
                       THEN verdict[g] \cup {Verdict("nonproof", "fallback", NoWorker, 0)} ELSE verdict[g]]
                  /\ net' = net \cup Sent(Cancellations(gs))
                  /\ UNCHANGED solving
-  /\ UNCHANGED <<phase, stage, age, heardInc, knownRevoked, submitted, localProof, commands>>
+  /\ UNCHANGED <<phase, stage, age, heardJoin, knownRevoked, submitted, localProof, commands>>
   /\ UNCHANGED <<operator, peers, jobs, workers>>
 
 (* The Front_End's clock. A Goal that reaches its deadline gets its Verdict in
-   this step (R1.5 criterion 9), whatever the Cluster does. *)
-Tick ==
-  /\ phase = "running"
-  /\ LET gs   == {g \in Goals : Open(g)}
-         late == {g \in gs : age[g] + 1 >= Deadline} IN
-       /\ gs # {}
-       /\ age' = [g \in Goals |-> IF g \in gs THEN age[g] + 1 ELSE age[g]]
-       /\ verdict' = [g \in Goals |-> IF g \in late
-            THEN verdict[g] \cup {Verdict("nonproof", "deadline", NoWorker, 0)} ELSE verdict[g]]
-       /\ race' = [g \in Goals |-> IF g \in late THEN Over(race[g]) ELSE race[g]]
-       /\ net' = net \cup Sent(Cancellations(late))
-  /\ UNCHANGED <<phase, stage, solving, heardInc, fellBack, knownRevoked, submitted, localProof>>
+   this step (R1.5 criterion 9), whatever the Cluster does. Every Goal has its
+   own deadline, so each has its own ticks. *)
+TickGoal(g) ==
+  /\ phase = "running" /\ Open(g)
+  /\ age' = [age EXCEPT ![g] = @ + 1]
+  /\ IF age[g] + 1 >= Deadline
+       THEN /\ verdict' = [verdict EXCEPT ![g] = @ \cup {Verdict("nonproof", "deadline", NoWorker, 0)}]
+            /\ race' = [race EXCEPT ![g] = Over(@)]
+            /\ net' = net \cup Sent(Cancellations({g}))
+       ELSE UNCHANGED <<verdict, race, net>>
+  /\ UNCHANGED <<phase, stage, solving, heardJoin, fellBack, knownRevoked, submitted, localProof>>
   /\ UNCHANGED <<operator, peers, jobs, workers, environment>>
+Tick == \E g \in Goals : TickGoal(g)
 
 (* The final proof.json (R1.5 criterion 14). *)
 FinalWrite ==
   /\ phase = "running"
   /\ \A g \in Goals : stage[g] # "unknown" /\ verdict[g] # {}
   /\ phase' = "finished"
-  /\ UNCHANGED <<stage, verdict, solving, age, race, heardInc, fellBack, knownRevoked, submitted, localProof>>
+  /\ UNCHANGED <<stage, verdict, solving, age, race, heardJoin, fellBack, knownRevoked, submitted, localProof>>
   /\ UNCHANGED <<operator, peers, jobs, workers, net, environment>>
 
 (* Certification is not modelled yet (task 21.4). *)
@@ -492,14 +523,18 @@ AfterCancel(js) == [j \in JobIds |->
 \* @type: Set($job) => Set($msg);
 CancelOrders(js) == {CancelAtMsg(j, held[j].w, held[j].tries) : j \in {i \in js : held[i].st = "running"}}
 
-(* The Front_End connects, or connects again, and learns the incarnation. *)
-FrontEndJoined ==
-  /\ up /\ ~session
+(* The Front_End connects, or connects again, and learns the incarnation and
+   the revocations so far (R1.7 criterion 6). `n` is the number of the join: a
+   trace numbers the connections of the Front_End, also one on which no hello
+   arrived. *)
+FrontEndJoins(n) ==
+  /\ up /\ ~session /\ n > joins
   /\ phase = "running" /\ ClusterOn /\ ~fellBack
-  /\ session' = TRUE
-  /\ net' = net \cup {BeatMsg(inc)}
+  /\ session' = TRUE /\ joins' = n
+  /\ net' = net \cup {BeatMsg(n)} \cup {RevokedMsg(r[1], r[2]) : r \in revoked}
   /\ UNCHANGED <<up, inc, connected, timedOut, eligible, offer>>
   /\ UNCHANGED <<frontEnd, operator, jobs, workers, environment>>
+FrontEndJoined == FrontEndJoins(joins + 1)
 
 (* A Worker connects with an offer. One that is not registered or whose
    credential is revoked is refused (R1.7 criterion 7). What the Coordinator
@@ -515,15 +550,16 @@ WorkerJoined(w, o) ==
   /\ offer' = [offer EXCEPT ![w] = o]
   /\ held' = AfterFailure(JobsOf(w))
   /\ net' = net \cup FailureReports(JobsOf(w))
-  /\ UNCHANGED <<up, inc, session, runs, seen, assigned>>
+  /\ UNCHANGED <<up, inc, session, joins, runs, seen, assigned>>
   /\ UNCHANGED <<frontEnd, operator, environment>>
 
 (* A submission that comes while the Session is taken as gone is discarded,
    and remembered as processed: a copy that comes after the Front_End is back
-   must not be taken (R1.6 criterion 11). *)
+   must not be taken (R1.6 criterion 11). The first hello comes before any
+   submission. *)
 \* @type: $msg => Bool;
 Submit(m) ==
-  /\ m.k = "submit" /\ up
+  /\ m.k = "submit" /\ up /\ joins > 0
   /\ net' = net \ {m}
   /\ held' = IF held[m.j].st = "none"
                THEN [held EXCEPT ![m.j].st = IF session THEN "queued" ELSE "ended"]
@@ -599,6 +635,22 @@ OrphanCancel(w) ==
   /\ LET m == CancelAtMsg(runs[w].j, w, runs[w].a) IN m \notin net /\ net' = net \cup {m}
   /\ UNCHANGED <<frontEnd, operator, peers, jobs, workers, environment>>
 
+(* A Worker that says it is idle while the Coordinator records a Job there
+   gets the assignment again, as a new message: the assignment or what the
+   Worker reported was lost. One that runs the Job ignores it. *)
+AssignAgain(w) ==
+  /\ up /\ online[w] /\ w \in connected
+  /\ \E j \in JobsOf(w) :
+       LET try == [j |-> j, a |-> held[j].tries] IN
+       /\ runs[w] # try
+       /\ net' = net \cup {AssignMsg(j, w, held[j].tries, Scale(offer[w], Reference))}
+       /\ seen' = [seen EXCEPT ![w] = @ \ {try}]
+  /\ UNCHANGED <<frontEnd, operator, peers, jobs, environment, online, runs>>
+
+\* Nothing that the Coordinator and w said about its Job is still under way.
+NothingUnderWay(w) == \A m \in net :
+  ~(m.k \in {"assign", "result", "notrun", "cancelled"} /\ m.w = w /\ m.j \in JobsOf(w))
+
 (* Silence of a Worker (R1.6 criterion 1). Its connection is closed. *)
 HeartbeatTimeout(w) ==
   /\ up /\ w \in connected \ timedOut
@@ -608,7 +660,7 @@ HeartbeatTimeout(w) ==
   /\ online' = [online EXCEPT ![w] = FALSE]
   /\ held' = AfterFailure(JobsOf(w))
   /\ net' = net \cup FailureReports(JobsOf(w))
-  /\ UNCHANGED <<up, inc, session, connected, offer, runs, seen, assigned, commands>>
+  /\ UNCHANGED <<up, inc, session, joins, connected, offer, runs, seen, assigned, commands>>
   /\ UNCHANGED <<frontEnd, operator>>
 
 (* Silence of the Front_End (R1.6 criterion 16). *)
@@ -620,7 +672,7 @@ SessionSilent ==
   /\ LET js == {j \in JobIds : held[j].st \in {"queued", "running"}} IN
        /\ held' = AfterCancel(js)
        /\ net' = net \cup CancelOrders(js)
-  /\ UNCHANGED <<up, inc, connected, timedOut, eligible, offer, assigned, commands>>
+  /\ UNCHANGED <<up, inc, joins, connected, timedOut, eligible, offer, assigned, commands>>
   /\ UNCHANGED <<frontEnd, operator, workers>>
 
 --------------------------------------------------------------------------------
@@ -636,7 +688,7 @@ RegistryLists(w) ==
   /\ w \notin registered \/ <<w, credential[w]>> \in revoked
   /\ registered' = registered \cup {w}
   /\ credential' = [credential EXCEPT ![w] = IF <<w, @>> \in revoked THEN @ + 1 ELSE @]
-  /\ UNCHANGED <<revoked, drained, up, inc, session, connected, timedOut, eligible, offer, net>>
+  /\ UNCHANGED <<revoked, drained, up, inc, session, joins, connected, timedOut, eligible, offer, net>>
   /\ UNCHANGED <<frontEnd, jobs, workers>>
 
 (* Registering ends a drain (OQ-N32). *)
@@ -645,7 +697,7 @@ Register(w) ==
   /\ w \in registered \cap drained
   /\ drained' = drained \ {w}
   /\ eligible' = IF w \in connected \ timedOut THEN eligible \cup {w} ELSE eligible
-  /\ UNCHANGED <<registered, credential, revoked, up, inc, session, connected, timedOut, offer, net>>
+  /\ UNCHANGED <<registered, credential, revoked, up, inc, session, joins, connected, timedOut, offer, net>>
   /\ UNCHANGED <<frontEnd, jobs, workers>>
 
 (* Draining lets the Worker's Jobs run (criteria 3 and 4). *)
@@ -654,7 +706,7 @@ Drain(w) ==
   /\ w \in registered \ drained
   /\ drained' = drained \cup {w}
   /\ eligible' = eligible \ {w}
-  /\ UNCHANGED <<registered, credential, revoked, up, inc, session, connected, timedOut, offer, net>>
+  /\ UNCHANGED <<registered, credential, revoked, up, inc, session, joins, connected, timedOut, offer, net>>
   /\ UNCHANGED <<frontEnd, jobs, workers>>
 
 (* Revoking fails them (criterion 5), and the Front_End is told. *)
@@ -670,7 +722,7 @@ Revoke(w) ==
   /\ held' = AfterFailure(JobsOf(w))
   /\ net' = net \cup FailureReports(JobsOf(w))
               \cup (IF session THEN {RevokedMsg(w, credential[w])} ELSE {})
-  /\ UNCHANGED <<registered, credential, drained, up, inc, session, runs, seen, assigned>>
+  /\ UNCHANGED <<registered, credential, drained, up, inc, session, joins, runs, seen, assigned>>
   /\ UNCHANGED frontEnd
 
 --------------------------------------------------------------------------------
@@ -762,14 +814,14 @@ CoordinatorCrash ==
   /\ held' = [j \in JobIds |-> [st |-> "none", w |-> NoWorker, tries |-> 0, told |-> FALSE]]
   /\ online' = [w \in Workers |-> FALSE]
   /\ net' = {m \in net : m.k \in ToWorker}
-  /\ UNCHANGED <<inc, runs, seen, assigned>>
+  /\ UNCHANGED <<inc, joins, runs, seen, assigned>>
   /\ UNCHANGED <<frontEnd, operator>>
 
 (* It starts again with a new incarnation, or never. *)
 CoordinatorRestart ==
   /\ ~up /\ inc < MaxIncarnation
   /\ up' = TRUE /\ inc' = inc + 1
-  /\ UNCHANGED <<session, connected, timedOut, eligible, offer>>
+  /\ UNCHANGED <<session, joins, connected, timedOut, eligible, offer>>
   /\ UNCHANGED <<frontEnd, operator, jobs, workers, net, environment>>
 
 --------------------------------------------------------------------------------
@@ -791,13 +843,14 @@ Assign ==
   \/ \E j \in JobIds : ReportNoWorker(j)
   \/ \E m \in net : WorkerAssign(m)
 
-CancelCall == \E m \in net : CoordinatorCancel(m) \/ ForwardCancelled(m) \/ WorkerCancel(m)
+CancelReceipt == \E m \in net : CoordinatorCancel(m) \/ ForwardCancelled(m) \/ WorkerCancel(m)
+CancelCall == CancelReceipt \/ \E g \in Goals : Withdraw(g)
 
 JobNotRun ==
   \/ \E m \in net : CoordinatorJobNotRun(m)
   \/ \E w \in Workers : WorkerJobNotRun(w)
 
-Heartbeat == \E w \in Workers : OrphanCancel(w)
+Heartbeat == \E w \in Workers : OrphanCancel(w) \/ (NothingUnderWay(w) /\ AssignAgain(w))
 
 PeerLost ==
   \/ \E w \in Workers : HeartbeatTimeout(w) \/ WorkerDisconnected(w)
@@ -823,8 +876,8 @@ Init ==
   /\ solving = [g \in Goals |-> FALSE]
   /\ age = [g \in Goals |-> 0]
   /\ race = [g \in Goals |-> [n |-> 0, st |-> "none"]]
-  /\ heardInc = 0 /\ fellBack = FALSE /\ knownRevoked = {}
-  /\ up = TRUE /\ inc = 1 /\ session = FALSE
+  /\ heardJoin = 0 /\ fellBack = FALSE /\ knownRevoked = {}
+  /\ up = TRUE /\ inc = 1 /\ session = FALSE /\ joins = 0
   /\ registered = Registered
   /\ credential = [w \in Workers |-> 1]
   /\ revoked = {} /\ drained = {} /\ connected = {} /\ timedOut = {} /\ eligible = {}
@@ -858,8 +911,8 @@ TypeOK ==
   /\ \A g \in Goals :
        /\ stage[g] \in {"unknown", "announced", "fast", "local", "escalated"}
        /\ age[g] \in 0..Deadline
-       /\ race[g].n \in 0..MaxIncarnation /\ race[g].st \in {"none", "new", "open", "ended"}
-  /\ heardInc \in 0..inc \/ Hostile
+       /\ race[g].n \in 0..MaxJobs /\ race[g].st \in {"none", "new", "open", "ended"}
+  /\ heardJoin \in 0..joins \/ Hostile
   /\ connected \subseteq Workers /\ eligible \subseteq connected /\ timedOut \subseteq connected
   /\ \A j \in JobIds :
        /\ held[j].st \in {"none", "queued", "running", "ended"}
@@ -971,7 +1024,7 @@ SilentSessionDropped == [][SilentSessionDroppedStep]_vars
    but the net, and what its receiver answers. *)
 CopyChangesNothingStep == \A m \in net : (m.copy = 2 /\ m \notin net' /\ up' /\ faults' = faults
                                            /\ [m EXCEPT !.copy = 1] \notin net) =>
-  /\ m.k \in {"submit", "result", "notrun", "fresult", "ffailed"} => UNCHANGED <<verdict, race, held>>
+  /\ m.k \in {"submit", "result", "notrun", "fresult", "ffailed"} => UNCHANGED <<verdict, race, held, solving>>
   \* A Worker that crashed in between has forgotten the first copy.
   /\ (m.k = "assign" /\ [j |-> m.j, a |-> m.a] \in seen[m.w]) => UNCHANGED runs
 CopyChangesNothing == [][CopyChangesNothingStep]_vars
@@ -987,10 +1040,10 @@ FallbackFinal == [][FallbackFinalStep]_vars
 FallbackCovers == fellBack =>
   \A g \in Goals : Open(g) => Fallback = "local" /\ solving[g]
 
-(* P1.6.7: a new incarnation gives each open Job a replacement with an
-   identifier of its own. *)
-ReplacedAfterRestartStep == (heardInc # 0 /\ heardInc' # heardInc) =>
-  \A g \in Goals : (Open(g) /\ race[g].st = "open" /\ race[g].n < MaxIncarnation)
+(* P1.6.7: a new incarnation, like every join after the first, gives each open
+   Job a replacement with an identifier of its own. *)
+ReplacedAfterRestartStep == (heardJoin' # heardJoin /\ JoinedAnew(heardJoin')) =>
+  \A g \in Goals : (Open(g) /\ race[g].st = "open" /\ race[g].n < MaxJobs)
      => race'[g] = [n |-> race[g].n + 1, st |-> "new"]
 ReplacedAfterRestart == [][ReplacedAfterRestartStep]_vars
 
@@ -1014,11 +1067,11 @@ FrontEndSteps ==
   /\ WF_vars(~up /\ ClusterLost)
   /\ WF_vars(FinalWrite)
 
-F1 == WF_vars(FrontEndReceipt \/ CancelCall \/ Discard
+F1 == WF_vars(FrontEndReceipt \/ CancelReceipt \/ Discard
                 \/ \E m \in net : \/ Submit(m) \/ Forward(m)
                                   \/ CoordinatorJobNotRun(m) \/ WorkerAssign(m))
 F2 == \A w \in Workers : WF_vars(\E x \in {"proof", "noproof"} : WorkerLocalExit(w, x))
-F3 == WF_vars(Tick)
+F3 == \A g \in Goals : WF_vars(TickGoal(g))
 F4 ==
   /\ WF_vars(FrontEndJoined)
   /\ WF_vars((\E w \in Workers, j \in JobIds : CoordinatorAssign(w, j)) \/ \E j \in JobIds : ReportNoWorker(j))
@@ -1062,7 +1115,7 @@ EscalatedGetsVerdict == \A g \in Goals : (stage[g] = "escalated") ~> (verdict[g]
    unless it has its Verdict or the Front_End falls back first. P1.6.7: so is
    every replacement Job. *)
 SubmittedWhenConnected == \A g \in Goals :
-  (Open(g) /\ race[g].st = "new" /\ heardInc # 0 /\ ~fellBack)
+  (Open(g) /\ race[g].st = "new" /\ ~fellBack)
      ~> (race[g].st = "open" \/ verdict[g] # {} \/ fellBack)
 
 (* Without faults the Cluster decides every Escalated_Goal before any deadline;

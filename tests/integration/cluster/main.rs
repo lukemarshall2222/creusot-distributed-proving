@@ -7,6 +7,8 @@
 //! a notice.
 
 use std::{
+    cell::RefCell,
+    collections::BTreeMap,
     fs,
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
@@ -38,11 +40,14 @@ fn frontend() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug/dp-frontend")
 }
 
+#[derive(Clone)]
 struct Env {
     why3find: PathBuf,
     lock: PathBuf,
     why3_conf: PathBuf,
     bin: PathBuf,
+    /// The PATH of the programs that a test starts.
+    path: String,
 }
 
 fn env() -> Option<Env> {
@@ -53,7 +58,7 @@ fn env() -> Option<Env> {
             if ["dp-coordinator", "dp-operator"].iter().all(|p| bin.join(p).exists())
                 && bin.join("dp-worker").exists() && frontend().exists() =>
         {
-            Some(Env { why3find, lock, why3_conf: home.join("creusot_why3.conf"), bin })
+            Some(Env { why3find, lock, why3_conf: home.join("creusot_why3.conf"), bin, path: std::env::var("PATH").unwrap() })
         }
         _ => {
             // In CI a skipped test would be a check that checked nothing.
@@ -107,6 +112,90 @@ struct Setup {
     command_key: String,
     /// Verification keys of the Workers `w1` and `w2`.
     worker_keys: Vec<String>,
+    /// Where every component writes its event trace, and how many times each
+    /// has started.
+    traces: PathBuf,
+    starts: RefCell<BTreeMap<String, usize>>,
+}
+
+impl Setup {
+    /// The trace file of the next start of a component (R1.5 criterion 10).
+    fn trace(&self, component: &str) -> PathBuf {
+        let mut starts = self.starts.borrow_mut();
+        let start = starts.entry(component.to_string()).or_default();
+        *start += 1;
+        fs::create_dir_all(&self.traces).unwrap();
+        self.traces.join(format!("{component}.{start}.trace"))
+    }
+
+    /// Where a component writes what it has to say, next to its traces.
+    fn messages(&self, component: &str) -> fs::File {
+        fs::OpenOptions::new().create(true).append(true).open(self.traces.join(format!("{component}.messages"))).unwrap()
+    }
+
+    /// `ci/trace-validation` checks only the records of this run's traces,
+    /// for the reason given.
+    fn unmodelled(&self, why: &str) {
+        fs::create_dir_all(&self.traces).unwrap();
+        fs::write(self.traces.join("unmodelled"), format!("{why}\n")).unwrap();
+    }
+
+    /// Another project of the same users: its Goals, its provers and the
+    /// reference time limit of a prover call.
+    fn project(&self, theory: &str, provers: &[&str], seconds: f64) {
+        fs::write(self.dir.join("arith.mlw"), theory).unwrap();
+        let provers: Vec<String> = provers.iter().map(|p| format!("{p:?}")).collect();
+        let config = format!(
+            r#"{{ "fast": 0.0, "time": {seconds:.1}, "depth": 1, "packages": [], "provers": [ {} ], "tactics": [], "drivers": [], "warnoff": [] }}"#,
+            provers.join(", ")
+        );
+        fs::write(self.dir.join("why3find.json"), config).unwrap();
+    }
+
+    /// A project configuration with the profile of a reference machine, as
+    /// Creusot's projects have one.
+    fn reference_profile(&self) -> String {
+        let profile = r#"{ "profile": [
+            { "prover": "z3@", "size": 33, "time": 0.793 }, { "prover": "alt-ergo@", "size": 17, "time": 0.58 } ] }"#;
+        fs::write(self.dir.join("reference.json"), profile).unwrap();
+        self.file("reference.json")
+    }
+
+    fn file(&self, name: &str) -> String {
+        self.dir.join(name).display().to_string()
+    }
+
+    /// Keeps the project of an honest Session for `ci/replay`.
+    fn keep_session(&self, lock: &Path) {
+        let Some(kept) = std::env::var_os("DP_SESSIONS") else { return };
+        let to = Path::new(&kept).join(self.traces.file_name().unwrap());
+        for (path, bytes) in tree(&self.dir) {
+            // Not the keys, the traces and the runs of a stand-in.
+            if path.extension().is_some_and(|x| x == "key" || x == "trace" || x == "log") {
+                continue;
+            }
+            fs::create_dir_all(to.join(&path).parent().unwrap()).unwrap();
+            fs::write(to.join(&path), bytes).unwrap();
+        }
+        fs::write(to.join("lock.toml"), fs::read(lock).unwrap()).unwrap();
+    }
+}
+
+/// Every file below a directory, by its path in it.
+fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                out.insert(path.strip_prefix(root).unwrap().to_path_buf(), fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut out = BTreeMap::new();
+    walk(dir, dir, &mut out);
+    out
 }
 
 /// A project whose prover calls all go to the Cluster: with no fast pass
@@ -128,7 +217,10 @@ fn setup(e: &Env, name: &str) -> Setup {
         .iter()
         .map(|w| run(&e.bin.join("dp-worker"), &["keygen", &key(&format!("{w}.key"))]))
         .collect();
-    Setup { dir, operator_key, command_key, worker_keys }
+    // `ci/trace-validation` reads the traces of every test.
+    let traces = std::env::var_os("DP_TRACES").map_or(dir.join("traces"), |kept| Path::new(&kept).join(name));
+    let _ = fs::remove_dir_all(&traces);
+    Setup { dir, operator_key, command_key, worker_keys, traces, starts: RefCell::default() }
 }
 
 fn sign_registry(e: &Env, s: &Setup, workers: &[(&str, &str)]) {
@@ -143,13 +235,21 @@ fn sign_registry(e: &Env, s: &Setup, workers: &[(&str, &str)]) {
 /// Starts a Coordinator with the registry that the operator signed, and
 /// waits until it listens.
 fn start_coordinator(e: &Env, s: &Setup, port: u16) -> Guard {
+    start_coordinator_with(e, s, port, &[])
+}
+
+fn start_coordinator_with(e: &Env, s: &Setup, port: u16, more: &[&str]) -> Guard {
     let coordinator = Command::new(e.bin.join("dp-coordinator"))
         .args(["--listen", &format!("127.0.0.1:{port}"), "--with-parent", "yes"])
         .args(["--operator-key", &s.operator_key, "--command-key", &s.command_key])
         .arg("--registry")
         .arg(s.dir.join("registry"))
+        .arg("--trace")
+        .arg(s.trace("coordinator"))
+        .args(more)
+        .env("PATH", &e.path)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(s.messages("coordinator"))
         .spawn()
         .unwrap();
     let guard = Guard(vec![coordinator]);
@@ -165,31 +265,13 @@ fn start_workers(e: &Env, s: &Setup, port: u16) -> Guard {
 /// With `calibrate`, each Worker first runs why3find's Calibration. Returns
 /// the Workers and the lines in which they state their offers.
 fn start_workers_with(e: &Env, s: &Setup, port: u16, calibrate: bool) -> (Guard, Vec<String>) {
-    use std::io::{BufRead, BufReader};
+    let why3find = e.why3find.display().to_string();
+    let profile = s.reference_profile();
+    let more: &[&str] = if calibrate { &["--why3find", &why3find, "--profile", &profile] } else { &[] };
     let mut workers = Vec::new();
     let mut lines = Vec::new();
     for w in ["w1", "w2"] {
-        let mut command = Command::new(e.bin.join("dp-worker"));
-        if calibrate {
-            command.arg("run").arg("--why3find").arg(&e.why3find).env("WHY3CONFIG", &e.why3_conf);
-        } else {
-            command.arg("run");
-        }
-        let mut child = command
-            .args(["--coordinator", &format!("127.0.0.1:{port}"), "--id", w, "--with-parent", "yes"])
-            .arg("--key")
-            .arg(s.dir.join(format!("{w}.key")))
-            .arg("--why3-conf")
-            .arg(&e.why3_conf)
-            .arg("--lock")
-            .arg(&e.lock)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
-        assert!(line.contains("connected"), "{line:?}");
+        let (child, line) = start_worker(e, s, port, w, more, &[]);
         lines.push(line);
         workers.push(child);
     }
@@ -198,15 +280,54 @@ fn start_workers_with(e: &Env, s: &Setup, port: u16, calibrate: bool) -> (Guard,
     (Guard(workers), lines)
 }
 
+/// Starts one Worker, with more options and variables, and waits until it
+/// says that it has connected. Returns the line in which it states its offer.
+fn start_worker(e: &Env, s: &Setup, port: u16, w: &str, more: &[&str], vars: &[(&str, &str)]) -> (Child, String) {
+    use std::io::{BufRead, BufReader};
+    let mut child = Command::new(e.bin.join("dp-worker"))
+        .arg("run")
+        .args(more)
+        .args(["--coordinator", &format!("127.0.0.1:{port}"), "--id", w, "--with-parent", "yes"])
+        .args(["--reconnect-seconds", "0.2"])
+        .arg("--key")
+        .arg(s.dir.join(format!("{w}.key")))
+        .arg("--why3-conf")
+        .arg(&e.why3_conf)
+        .arg("--lock")
+        .arg(&e.lock)
+        .arg("--trace")
+        .arg(s.trace(&format!("worker-{w}")))
+        .env("WHY3CONFIG", &e.why3_conf)
+        .env("PATH", &e.path)
+        .envs(vars.iter().copied())
+        .stdout(Stdio::piped())
+        .stderr(s.messages(w))
+        .spawn()
+        .unwrap();
+    // The pipe stays open: a Worker says a line for each connection.
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert!(line.contains("connected"), "{line:?} {}", fs::read_to_string(s.traces.join(format!("{w}.messages"))).unwrap());
+    thread::spawn(move || std::io::copy(&mut out, &mut std::io::sink()));
+    (child, line)
+}
+
 fn prove(e: &Env, s: &Setup, port: u16) -> Output {
     prove_with_seeds(e, s, port, 1)
 }
 
 fn prove_with_seeds(e: &Env, s: &Setup, port: u16, seeds: u32) -> Output {
-    Command::new(frontend())
-        .env("DP_PORTFOLIO_SEEDS", seeds.to_string())
+    prove_command(e, s, port).env("DP_PORTFOLIO_SEEDS", seeds.to_string()).output().unwrap()
+}
+
+/// A Session on the Cluster at this port.
+fn prove_command(e: &Env, s: &Setup, port: u16) -> Command {
+    let mut command = Command::new(frontend());
+    command
         .args(["prove", "--no-autodetect", "--no-autoload", "-f", "arith.mlw"])
         .current_dir(&s.dir)
+        .env("PATH", &e.path)
         .env("WHY3CONFIG", &e.why3_conf)
         .env("DP_WHY3FIND", &e.why3find)
         .env("DP_LOCK", &e.lock)
@@ -214,8 +335,23 @@ fn prove_with_seeds(e: &Env, s: &Setup, port: u16, seeds: u32) -> Output {
         .env("DP_REGISTRY", s.dir.join("registry"))
         .env("DP_OPERATOR_KEY", &s.operator_key)
         .env("DP_JOB_MARGIN_SECONDS", "1")
-        .output()
-        .unwrap()
+        .env("DP_TRACE", s.trace("front-end"))
+        .env("DP_TRACE_RETENTION", "complete")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+/// The labels of the Goals in the proof file, in its order.
+fn labels(s: &Setup) -> Vec<String> {
+    entries(s).into_iter().map(|entry| entry.label).collect()
+}
+
+fn entries(s: &Setup) -> Vec<dp_formats::proofjson::DpEntry> {
+    let member = |line: &str| {
+        dp_formats::proofjson::DpEntry::from_member(line.split('"').nth(3).unwrap(), 1 << 20).unwrap()
+    };
+    proofs(s).lines().filter(|l| l.contains("\"dp\"")).map(member).collect()
 }
 
 /// The summary line says that the Session has `verdicts` proof-labelled
@@ -266,6 +402,7 @@ fn workers_prove_what_the_provers_prove() {
     // Easy and Split are proved, Wrong is not.
     assert_eq!(proofs.matches("\"prover\"").count(), 2, "{proofs}");
     assert_eq!(proofs.matches("\"dp\"").count(), 3, "{proofs}");
+    s.keep_session(&e.lock);
     fs::remove_dir_all(&s.dir).unwrap();
 }
 
@@ -296,15 +433,7 @@ fn workers_produce_certificates_that_the_front_end_checks() {
     let port = free_port();
     let _guard = start_coordinator(&e, &s, port);
     let _workers = start_workers(&e, &s, port);
-    let out = Command::new(frontend())
-        .args(["prove", "--no-autodetect", "--no-autoload", "-f", "arith.mlw"])
-        .current_dir(&s.dir)
-        .env("WHY3CONFIG", &e.why3_conf)
-        .env("DP_WHY3FIND", &e.why3find)
-        .env("DP_LOCK", &lock_path)
-        .env("DP_CLUSTER", format!("tcp://127.0.0.1:{port}"))
-        .env("DP_REGISTRY", s.dir.join("registry"))
-        .env("DP_OPERATOR_KEY", &s.operator_key)
+    let out = prove_command(&Env { lock: lock_path.clone(), ..e.clone() }, &s, port)
         .env("DP_JOB_MARGIN_SECONDS", "5")
         .output()
         .unwrap();
@@ -317,14 +446,22 @@ fn workers_produce_certificates_that_the_front_end_checks() {
         assert!(entry.label == "certified" || entry.label == "unknown", "{}", entry.label);
         assert_eq!(entry.certificate.is_some(), entry.label == "certified");
     }
+    s.keep_session(&lock_path);
     fs::remove_dir_all(&s.dir).unwrap();
 }
 
 mod calibration;
+mod cancel;
 mod cluster_off;
 mod config;
-mod faults;
+mod deadline;
 mod fallback;
+mod faults;
 mod operator;
+mod peer;
 mod race;
+#[path = "../config/solver_configurations.rs"]
+mod solver_configurations;
 mod stored;
+mod stub;
+mod submission;

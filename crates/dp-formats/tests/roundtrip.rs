@@ -35,7 +35,7 @@ use dp_formats::{
     proofjson::DpEntry,
     sexp::{self, Sexp},
     status::StatusReport,
-    trace::Record,
+    trace::{MessageRef, Record},
 };
 use dp_testkit::gen;
 use proptest::prelude::*;
@@ -364,8 +364,15 @@ fn json() -> impl Strategy<Value = Json> {
 }
 
 fn record() -> impl Strategy<Value = Record> {
-    ("[a-z-]{1,12}", any::<u64>(), "[A-Za-z]{1,16}", any::<u64>(), "\\PC{0,40}", "(\\PC|\n){0,40}").prop_map(
-        |(component, seq, action, now, input, effects)| Record { component, seq, action, now, input, effects },
+    let message = || {
+        ("[a-z0-9.:>]{0,12}", any::<u64>(), "[a-z-]{1,12}", "\\PC{0,12}")
+            .prop_map(|(connection, id, kind, about)| MessageRef { connection, id, kind, about })
+    };
+    let messages = (prop::option::of(message()), proptest::collection::vec(message(), 0..3));
+    ("[a-z-]{1,12}", any::<u64>(), "[A-Za-z]{1,16}", any::<u64>(), "\\PC{0,40}", "(\\PC|\n){0,40}", messages).prop_map(
+        |(component, seq, action, now, input, effects, (received, sent))| Record {
+            component, seq, action, now, input, effects, received, sent,
+        },
     )
 }
 
@@ -694,7 +701,7 @@ fn the_grammars_spell_their_atoms_with_the_right_lengths() {
     assert!(grammars["cache-entry"].contains(&tag(entry.encode())));
     let dp = gen::proofjson::entry().new_tree(&mut runner).unwrap().current();
     assert!(grammars["proofjson-extension"].contains(&tag(dp.encode())));
-    let record = Record { component: "c".into(), seq: 1, action: "A".into(), now: 0, input: String::new(), effects: String::new() };
+    let record = Record { component: "c".into(), seq: 1, action: "A".into(), now: 0, input: String::new(), effects: String::new(), received: None, sent: Vec::new() };
     assert!(grammars["event-trace"].contains(&tag(record.encode())));
 }
 
@@ -724,17 +731,20 @@ fn a_decoder_names_the_byte_of_the_value_that_is_wrong() {
     assert_eq!(at(to(b"(6:stored1:r5:maybe)")), Some(12));
     assert_eq!(at(to(b"(5:cache1:r(5:valid1:x))")), Some(19));
     let record = |b: &[u8]| Record::decode(b, LIMIT).map(|_| ()).map_err(|e| e.to_string());
-    assert_eq!(at(record(b"(5:trace1:c1:x1:a1:01:i1:e)")), Some(11));
-    assert_eq!(at(record(b"(5:other1:c1:01:a1:01:i1:e)")), Some(1));
+    assert_eq!(at(record(b"(5:trace1:c1:x1:a1:01:i1:e()())")), Some(11));
+    assert_eq!(at(record(b"(5:other1:c1:01:a1:01:i1:e()())")), Some(1));
     assert_eq!(at(record(b"(5:trace)")), Some(0));
+    // Two messages received by one step, and a message without its kind.
+    assert_eq!(at(record(b"(5:trace1:c1:01:a1:01:i1:e((1:c1:01:k0:)(1:c1:01:k0:))())")), Some(26));
+    assert_eq!(at(record(b"(5:trace1:c1:01:a1:01:i1:e()((1:c1:0)))")), Some(29));
     // In a trace, the offset is one in the trace: the second record
-    // starts at byte 28.
-    let good = b"(5:trace1:c1:01:a1:01:i1:e)\n";
+    // starts at byte 32.
+    let good = b"(5:trace1:c1:01:a1:01:i1:e()())\n";
     let trace = |b: &[u8]| Record::decode_all(b, LIMIT).map(|_| ()).map_err(|e| e.to_string());
-    assert_eq!(at(trace(&[&good[..], b"(5:trace1:c1:x1:a1:01:i1:e)\n"].concat())), Some(28 + 11));
-    assert_eq!(at(trace(&[&good[..], &good[..27]].concat())), Some(28 + 27));
-    assert_eq!(at(trace(&[&good[..], &good[..20]].concat())), Some(28 + 20));
-    assert_eq!(at(trace(&[&good[..], b"x"].concat())), Some(28));
+    assert_eq!(at(trace(&[&good[..], b"(5:trace1:c1:x1:a1:01:i1:e()())\n"].concat())), Some(32 + 11));
+    assert_eq!(at(trace(&[&good[..], &good[..31]].concat())), Some(32 + 31));
+    assert_eq!(at(trace(&[&good[..], &good[..20]].concat())), Some(32 + 20));
+    assert_eq!(at(trace(&[&good[..], b"x"].concat())), Some(32));
 }
 
 // The member `dp` of proof.json is base64: an error is at a character of

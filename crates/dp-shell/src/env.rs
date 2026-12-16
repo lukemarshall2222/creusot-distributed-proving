@@ -85,9 +85,13 @@ pub trait Env: Files {
     /// The next thing that arrived, waiting for at most `wait`.
     fn poll(&mut self, wait: Duration) -> Option<NetEvent>;
     /// Sends a message, with an identifier that no other message of this
-    /// end of the connection has. A failure shows up as a disconnection of
-    /// the peer.
-    fn send(&mut self, peer: Peer, msg: &Message);
+    /// end of the connection has, and returns that identifier, or nothing
+    /// if there is no such connection any more. A failure shows up as a
+    /// disconnection of the peer.
+    fn send(&mut self, peer: Peer, msg: &Message) -> Option<u64>;
+    /// A name of the connection that its other end has for it as well, for
+    /// the event trace; empty if there is no such connection any more.
+    fn connection(&self, peer: Peer) -> String;
     fn close(&mut self, peer: Peer);
     /// Connects to `address`, waiting for at most `wait`.
     fn connect(&mut self, address: &str, wait: Duration) -> io::Result<Peer>;
@@ -105,12 +109,19 @@ pub trait Env: Files {
 
 /// The production adapter: TCP, the OS clock and OS processes.
 pub struct OsEnv {
+    /// The clock: the system's time when this process started, and what
+    /// its monotonic clock counted since. So times of the processes of one
+    /// machine compare, and no change of the system's time moves this one.
+    epoch: u64,
     start: Instant,
     tx: Sender<(NetEvent, Option<TcpStream>)>,
     rx: Receiver<(NetEvent, Option<TcpStream>)>,
     /// The open connections, each with the identifier of the next message
     /// that goes out on it.
     writers: BTreeMap<Peer, (TcpStream, u64)>,
+    /// The name of every connection, kept when it is closed: what arrived
+    /// before is read after.
+    names: BTreeMap<Peer, String>,
     next_peer: std::sync::Arc<std::sync::atomic::AtomicU64>,
     runs: BTreeMap<u64, Run>,
     tmp: PathBuf,
@@ -154,10 +165,14 @@ impl OsEnv {
         let tmp = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
         fs::create_dir_all(&tmp)?;
         Ok(OsEnv {
+            epoch: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_micros() as u64),
             start: Instant::now(),
             tx,
             rx,
             writers: BTreeMap::new(),
+            names: BTreeMap::new(),
             next_peer: Default::default(),
             runs: BTreeMap::new(),
             tmp,
@@ -187,6 +202,14 @@ impl OsEnv {
             }
         });
         Ok(bound)
+    }
+}
+
+/// The two addresses of a connection, that of the end that made it first.
+fn connection_name(from: io::Result<std::net::SocketAddr>, to: io::Result<std::net::SocketAddr>) -> String {
+    match (from, to) {
+        (Ok(from), Ok(to)) => format!("{from}>{to}"),
+        _ => String::new(),
     }
 }
 
@@ -228,7 +251,7 @@ impl Drop for OsEnv {
 
 impl Env for OsEnv {
     fn now(&self) -> u64 {
-        self.start.elapsed().as_micros() as u64
+        self.epoch + self.start.elapsed().as_micros() as u64
     }
 
     fn poll(&mut self, wait: Duration) -> Option<NetEvent> {
@@ -238,6 +261,7 @@ impl Env for OsEnv {
         };
         match (&event, writer) {
             (NetEvent::Connected(peer), Some(writer)) => {
+                self.names.insert(*peer, connection_name(writer.peer_addr(), writer.local_addr()));
                 self.writers.insert(*peer, (writer, 0));
             }
             (NetEvent::Disconnected(peer), _) => {
@@ -248,11 +272,16 @@ impl Env for OsEnv {
         Some(event)
     }
 
-    fn send(&mut self, peer: Peer, msg: &Message) {
-        if let Some((writer, next)) = self.writers.get_mut(&peer) {
-            let _ = writer.write_all(&crate::net::message_frame(*next, msg));
-            *next += 1;
-        }
+    fn send(&mut self, peer: Peer, msg: &Message) -> Option<u64> {
+        let (writer, next) = self.writers.get_mut(&peer)?;
+        let id = *next;
+        let _ = writer.write_all(&crate::net::message_frame(id, msg));
+        *next += 1;
+        Some(id)
+    }
+
+    fn connection(&self, peer: Peer) -> String {
+        self.names.get(&peer).cloned().unwrap_or_default()
     }
 
     fn close(&mut self, peer: Peer) {
@@ -266,6 +295,7 @@ impl Env for OsEnv {
         let writer = stream.try_clone()?;
         let connection = Connection::new(stream)?;
         let peer = OsEnv::fresh_peer(&self.next_peer);
+        self.names.insert(peer, connection_name(writer.local_addr(), writer.peer_addr()));
         self.writers.insert(peer, (writer, 0));
         read_loop(peer, connection, self.tx.clone());
         Ok(peer)

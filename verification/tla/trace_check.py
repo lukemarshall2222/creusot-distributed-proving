@@ -137,7 +137,7 @@ def events_of(records, table):
     """The actions of the specification that the trace takes, with the
     sequence number of the step that each comes from."""
     out = []
-    for _, _, seq, action, _, inp, effects in records:
+    for _, _, seq, action, _, inp, effects, _, _ in records:
         losses, others = [], []
         for kind, body in re.findall(r"\b(Drop|Fail|Assign|NoEligible) \{([^}]*)", effects):
             if kind == "Drop":
@@ -247,7 +247,9 @@ def main():
         open(os.path.join(work, "TraceCluster.cfg"), "w").write(cfg)
         p = subprocess.run(
             ["tlc", "-deadlock", "-workers", "1", "TraceCluster.tla", "-config", "TraceCluster.cfg"],
-            cwd=work, capture_output=True, text=True)
+            cwd=work, capture_output=True, text=True,
+            # Several checks at once must not share TLC's temporary files.
+            env=dict(os.environ, JAVA_TOOL_OPTIONS="-Djava.io.tmpdir=" + work))
         out = p.stdout + p.stderr
         if args.keep:
             open(os.path.join(work, "tlc.out"), "w").write(out)

@@ -6,7 +6,7 @@
 //! - A trace that reads as records is exactly those records, each followed
 //!   by a line feed; nothing else is taken for a trace.
 
-use dp_formats::trace::Record;
+use dp_formats::trace::{MessageRef, Record};
 
 pub fn run(data: &[u8]) {
     if let Ok(record) = Record::decode(data, crate::LIMIT) {
@@ -23,6 +23,12 @@ pub fn run(data: &[u8]) {
 }
 
 pub fn seeds() -> Vec<Vec<u8>> {
+    let message = |kind: &str, id: u64| MessageRef {
+        connection: "127.0.0.1:9>127.0.0.1:8".to_string(),
+        id,
+        kind: kind.to_string(),
+        about: "job".to_string(),
+    };
     let record = |seq: u64, input: &str, effects: &str| Record {
         component: "coordinator".to_string(),
         seq,
@@ -30,6 +36,8 @@ pub fn seeds() -> Vec<Vec<u8>> {
         now: 1_000 * seq,
         input: input.to_string(),
         effects: effects.to_string(),
+        received: (seq == 1).then(|| message("submit", 0)),
+        sent: (1..seq).map(|id| message("assign", id)).collect(),
     };
     let one = record(1, "Submit { job: 4 }", "[Send(10, Assign)]").encode();
     // An input with a line feed and parentheses of its own.
