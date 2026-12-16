@@ -1,1 +1,46 @@
-(status 3 ((w10 (session-1/4) serving (alt-ergo@2.6.4 z3@5.3.2)) (w11 () draining ())) 2 1)
+(status-report
+  3
+  (12)
+  ((w10
+     yes
+     yes
+     no
+     no
+     1
+     ((alt-ergo@2.6.4 #a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2 1250000)
+       (z3@5.3.2 #a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4 990000)))
+    (w11
+      yes
+      no
+      yes
+      no
+      0
+      ((alt-ergo@2.6.4 #a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2 1000000)))
+    (w12 no no no yes 0 ()))
+  ((session-1/4
+     arith.mlw/Arith/Easy
+     #9292929292929292929292929292929292929292929292929292929292929292
+     alt-ergo@2.6.4
+     (#a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2
+       #a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3)
+     (7)
+     5000004
+     (running w10))
+    (session-1/5
+      arith.mlw/Arith/Easy
+      #9292929292929292929292929292929292929292929292929292929292929292
+      alt-ergo@2.6.4
+      (#a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2
+        #a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3)
+      ()
+      5000005
+      (queued))
+    (session-1/6
+      arith.mlw/Arith/Easy
+      #9292929292929292929292929292929292929292929292929292929292929292
+      alt-ergo@2.6.4
+      ()
+      ()
+      5000006
+      (no-eligible-worker)))
+  1)

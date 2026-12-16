@@ -3,7 +3,8 @@
 
 use dp_formats::cluster::*;
 use dp_formats::sexp::{parse, print};
-use dp_testkit::gen::message::{command, message};
+use dp_formats::hash::Hash;
+use dp_testkit::gen::message::{command, message, offers, registry};
 use dp_testkit::gen::result::{fields, key, mutate, text as s};
 use proptest::prelude::*;
 
@@ -32,13 +33,11 @@ proptest! {
 
     #[test]
     fn a_registry_is_accepted_only_with_the_operator_signature(
-        version in any::<u64>(),
-        workers in proptest::collection::vec((s(), any::<[u8; 32]>()), 0..4),
+        registry in registry(),
         operator in key(),
         other in key(),
         at in any::<prop::sample::Index>(),
     ) {
-        let registry = Registry { version, workers };
         let file = registry.sign(&operator);
         prop_assert_eq!(Registry::verify(&file, &operator.verifying_key(), 1 << 20), Ok(registry));
         prop_assume!(other.to_bytes() != operator.to_bytes());
@@ -71,7 +70,7 @@ proptest! {
         match which {
             0 => changed.serial = changed.serial.wrapping_add(1),
             1 => changed.worker.push('x'),
-            _ => changed.operation = if changed.operation == Operation::Revoke { Operation::Drain } else { Operation::Revoke },
+            _ => changed.operation = if changed.operation == Operation::Remove { Operation::Drain } else { Operation::Remove },
         }
         let signer = SignedCommand::sign(c.serial, c.operation, &c.worker, &other);
         prop_assert!(signer.verifies(&other.verifying_key()));
@@ -80,5 +79,38 @@ proptest! {
         forged.worker = changed.worker.clone();
         forged.operation = changed.operation;
         prop_assert!(!forged.verifies(&other.verifying_key()));
+    }
+
+    // P-ID: P1.7.2, P1.7.6
+    #[test]
+    fn a_revocation_verifies_only_as_signed(worker in s(), credential in any::<[u8; 32]>(), signer in key(), other in key(), at in 0usize..32) {
+        let revocation = Revocation::sign(&worker, credential, &signer);
+        prop_assert!(revocation.verifies(&signer.verifying_key()));
+        prop_assume!(other.to_bytes() != signer.to_bytes());
+        prop_assert!(!revocation.verifies(&other.verifying_key()));
+        let mut credential = credential;
+        credential[at] ^= 1;
+        prop_assert_eq!(false, Revocation { key: credential, ..revocation.clone() }.verifies(&signer.verifying_key()));
+        prop_assert_eq!(false, Revocation { worker: format!("{worker}x"), ..revocation.clone() }.verifies(&signer.verifying_key()));
+        // The signature of a registry that says the same is none of a
+        // revocation.
+        let registry = Registry { version: 0, workers: vec![(worker, revocation.key)] }.signed(&signer);
+        prop_assert_eq!(false, Revocation { tag: registry.tag, ..revocation }.verifies(&signer.verifying_key()));
+    }
+
+    // P-ID: P1.7.5, P1.7.7
+    #[test]
+    fn a_hello_answers_one_challenge_under_one_key(
+        worker in s(), offers in offers(), nonce in any::<[u8; 32]>(), another in any::<[u8; 32]>(), signer in key(), other in key(),
+    ) {
+        let hello = WorkerHello::sign(&worker, offers, &Hash(nonce), &signer);
+        prop_assert!(hello.verifies(&Hash(nonce), &signer.verifying_key()));
+        prop_assume!(another != nonce && other.to_bytes() != signer.to_bytes());
+        prop_assert!(!hello.verifies(&Hash(another), &signer.verifying_key()));
+        prop_assert!(!hello.verifies(&Hash(nonce), &other.verifying_key()));
+        prop_assert_eq!(false, WorkerHello { worker: format!("{worker}x"), ..hello.clone() }.verifies(&Hash(nonce), &signer.verifying_key()));
+        let mut more = hello;
+        more.offers.push(Offer { prover: "p".into(), binary: Hash(nonce), velocity: 1 });
+        prop_assert!(!more.verifies(&Hash(nonce), &signer.verifying_key()));
     }
 }

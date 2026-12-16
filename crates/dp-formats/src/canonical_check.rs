@@ -36,6 +36,7 @@ impl std::error::Error for NotCanonical {}
 
 pub const RESULT_MESSAGE: &str = "result-message";
 pub const PROTOCOL_MESSAGE: &str = "protocol-messages";
+pub const STATUS_REPORT: &str = "status-report";
 pub const CACHE_ENTRY: &str = "cache-entry";
 pub const LOCK_FILE: &str = "lock-file";
 pub const PROOFJSON_EXTENSION: &str = "proofjson-extension";

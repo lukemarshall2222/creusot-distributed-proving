@@ -8,14 +8,7 @@ fn a_race_of_seeds_proves_the_same_goals() {
     let s = setup(&e, "race");
     sign_registry(&e, &s, &[("w1", &s.worker_keys[0]), ("w2", &s.worker_keys[1])]);
     let port = free_port();
-    let coordinator = Command::new(e.bin.join("dp-coordinator"))
-        .args(["--listen", &format!("127.0.0.1:{port}"), "--with-parent", "yes"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _guard = Guard(vec![coordinator]);
-    wait_for_port(port);
+    let _guard = start_coordinator(&e, &s, port);
     let _workers = start_workers(&e, &s, port);
     thread::sleep(Duration::from_millis(300));
     // Three Jobs with different seeds race on every prover call.
@@ -53,14 +46,7 @@ fn a_portfolio_of_provers_races_and_its_winners_replay() {
     .unwrap();
     sign_registry(&e, &s, &[("w1", &s.worker_keys[0]), ("w2", &s.worker_keys[1])]);
     let port = free_port();
-    let coordinator = Command::new(e.bin.join("dp-coordinator"))
-        .args(["--listen", &format!("127.0.0.1:{port}"), "--with-parent", "yes"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _guard = Guard(vec![coordinator]);
-    wait_for_port(port);
+    let _guard = start_coordinator(&e, &s, port);
     let _workers = start_workers(&e, &s, port);
     let out = prove(&e, &s, port);
     let stderr = String::from_utf8_lossy(&out.stderr);

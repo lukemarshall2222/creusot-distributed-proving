@@ -91,7 +91,7 @@ const OUTCOMES: [Outcome; 8] = [
     Outcome::Unresolved,
 ];
 
-const ACTIONS: [TlaAction; 23] = [
+const ACTIONS: [TlaAction; 25] = [
     TlaAction::SessionStart,
     TlaAction::GoalAnnounced,
     TlaAction::ProverCall,
@@ -101,6 +101,7 @@ const ACTIONS: [TlaAction; 23] = [
     TlaAction::RemoteResult,
     TlaAction::JobNotRun,
     TlaAction::CancelCall,
+    TlaAction::ClusterJoined,
     TlaAction::ClusterLost,
     TlaAction::Tick,
     TlaAction::FinalWrite,
@@ -114,6 +115,7 @@ const ACTIONS: [TlaAction; 23] = [
     TlaAction::Heartbeat,
     TlaAction::PeerLost,
     TlaAction::Operator,
+    TlaAction::Registry,
     TlaAction::Discard,
 ];
 
@@ -265,7 +267,7 @@ fn coordinator(r: &mut Rng) -> coord::State {
 }
 
 fn coordinator_config() -> coord::Config {
-    coord::Config { silence_limit: 100, beat_period: 20, retries: 2, serial: 0, incarnation: 1, registry: Vec::new() }
+    coord::Config { silence_limit: 100, front_end_silence: 100, beat_period: 20, retries: 2, serial: 0, incarnation: 1, registry: Vec::new() }
 }
 
 fn seen(r: &mut Rng) -> dedup::Seen {
@@ -298,6 +300,7 @@ fn frontend_config() -> frontend::Config {
         certify: false,
         local_racer: false,
         job_margin: 10,
+        goal_limit: 0,
         silence_limit: 0,
         beat_period: u64::MAX,
         certify_all: false,

@@ -1,0 +1,15 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_add": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_index_Vec_GoalDeadline_Global": {
+        "prover": "alt-ergo",
+        "time": 0.013
+      },
+      "vc_len_GoalDeadline": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_push_GoalDeadline": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_with_deadline": { "prover": "alt-ergo", "time": 0.023 }
+    }
+  }
+}

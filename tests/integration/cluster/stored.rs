@@ -62,14 +62,7 @@ fn a_stored_worker_result_counts_only_while_its_worker_is_registered_and_not_rev
     sign_registry(&e, &s, &[("w1", &s.worker_keys[0]), ("w2", &s.worker_keys[1])]);
     let port = free_port();
     let address = format!("127.0.0.1:{port}");
-    let coordinator = Command::new(e.bin.join("dp-coordinator"))
-        .args(["--listen", &address, "--with-parent", "yes", "--operator-key", &s.operator_key])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let guard = Guard(vec![coordinator]);
-    wait_for_port(port);
+    let guard = start_coordinator(&e, &s, port);
     let workers = start_workers(&e, &s, port);
     // The Cluster proves; the cache then holds what its Workers signed.
     let out = prove(&e, &s, port);
@@ -93,12 +86,13 @@ fn a_stored_worker_result_counts_only_while_its_worker_is_registered_and_not_rev
     let revoked = if provers_of("w1").is_empty() { "w2" } else { "w1" };
     assert!(!provers_of(revoked).is_empty(), "no stored proof of a Worker");
     // The operator revokes it; a Session then hears of it and keeps the
-    // signed command in the project.
-    let operator_key = s.dir.join("operator.key").display().to_string();
-    let taken = Command::new(e.bin.join("dp-coordinator"))
-        .args(["operate", &operator_key, &address, "1", "revoke", revoked])
-        .output()
-        .unwrap();
+    // signed revocation in the project.
+    let tool = |args: &[&str]| Command::new(e.bin.join("dp-operator")).args(args).output().unwrap();
+    let key = &s.worker_keys[if revoked == "w1" { 0 } else { 1 }];
+    let signed = tool(&["revoke", &s.dir.join("operator.key").display().to_string(), revoked, key]);
+    assert!(signed.status.success(), "{signed:?}");
+    fs::write(s.dir.join("revocation"), signed.stdout).unwrap();
+    let taken = tool(&["send", &address, &s.dir.join("revocation").display().to_string()]);
     assert!(taken.status.success(), "{taken:?}");
     let out = prove(&e, &s, port);
     let stderr = String::from_utf8_lossy(&out.stderr);

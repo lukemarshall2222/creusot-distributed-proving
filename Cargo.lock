@@ -290,6 +290,8 @@ dependencies = [
 name = "dp-formats"
 version = "0.0.0"
 dependencies = [
+ "dp-coordinator",
+ "dp-core",
  "dp-testkit",
  "ed25519-dalek",
  "proptest",

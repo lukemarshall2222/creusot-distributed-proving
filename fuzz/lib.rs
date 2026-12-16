@@ -29,12 +29,18 @@ pub mod dispatch;
 pub mod lock_file;
 #[path = "proofjson/harness.rs"]
 pub mod proofjson;
+#[path = "protocol_message/harness.rs"]
+pub mod protocol_message;
 #[path = "result_message/harness.rs"]
 pub mod result_message;
 #[path = "sexp/harness.rs"]
 pub mod sexp;
+#[path = "status_report/harness.rs"]
+pub mod status_report;
 #[path = "trace_record/harness.rs"]
 pub mod trace_record;
+#[path = "worker_registry/harness.rs"]
+pub mod worker_registry;
 
 /// Size limit that the harnesses give the parsers.
 pub const LIMIT: usize = 1 << 16;
@@ -42,7 +48,7 @@ pub const LIMIT: usize = 1 << 16;
 /// A harness and its seeds, by the name of its directory.
 pub type Target = (&'static str, fn(&[u8]), fn() -> Vec<Vec<u8>>);
 
-pub const TARGETS: [Target; 12] = [
+pub const TARGETS: [Target; 15] = [
     ("cjson", cjson::run, cjson::seeds),
     ("dispatch", dispatch::run, dispatch::seeds),
     ("trace_record", trace_record::run, trace_record::seeds),
@@ -55,4 +61,7 @@ pub const TARGETS: [Target; 12] = [
     ("config_parser", config_parser::run, config_parser::seeds),
     ("checker_output", checker_output::run, checker_output::seeds),
     ("corpus_metadata", corpus_metadata::run, corpus_metadata::seeds),
+    ("protocol_message", protocol_message::run, protocol_message::seeds),
+    ("status_report", status_report::run, status_report::seeds),
+    ("worker_registry", worker_registry::run, worker_registry::seeds),
 ];

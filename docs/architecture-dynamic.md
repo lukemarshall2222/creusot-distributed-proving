@@ -59,12 +59,19 @@ sequenceDiagram
     participant WK as dp-worker
     participant S as Solver
 
-    WK->>CO: worker-hello (provers, Calibration)
+    CO->>WK: challenge (random bytes)
+    WK->>CO: worker-hello (provers, binaries, Calibrations), signed over the challenge
+    CO->>CO: the registry lists this Worker with this key, and it is not revoked
+    CO->>WK: welcome (incarnation)
     FE->>CO: frontend-hello
-    CO->>FE: welcome (incarnation)
-    FE->>CO: submit (job: prover, print, reference limit, seed)
-    CO->>CO: pick an idle Worker that offers the prover
+    CO->>FE: welcome (incarnation), registry, revocations
+    FE->>CO: blob (the print), once for all Jobs that name it
+    FE->>CO: submit (job: prover, hash of the print, reference limit, seed)
+    CO->>CO: pick an idle Worker that offers the prover with a pinned binary
     CO->>WK: assign (job, local limit, Calibration)
+    WK->>CO: blob-request (hash of the print)
+    CO->>WK: blob
+    WK->>WK: the blob has the hash that the job names
     WK->>WK: check the solver binary against its pins
     WK->>S: run
     S->>WK: output
@@ -210,10 +217,13 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    lost(["Coordinator silent past the limit,<br/>or the connection closed"]) --> leave["Leave the Cluster for this Session"]
+    closed(["The connection closed"]) --> again["Connect again, until the<br/>silence limit has passed"]
+    again -->|"another start of the Coordinator<br/>(a new incarnation)"| replace["Submit every open Job again,<br/>as a new Job"]
+    again -->|not reached| lost
+    lost(["Coordinator silent past the limit"]) --> leave["Leave the Cluster for this Session"]
     leave --> move["Every call that was on the Cluster<br/>is queued for a local solver"]
     move --> run["Local slots take them, oldest first"]
-    deadline(["A race passes its deadline"]) --> best["Answer with the most informative<br/>outcome of the jobs that ended"]
+    deadline(["A race, or a goal in all,<br/>passes its deadline"]) --> best["Answer with the most informative<br/>outcome of the jobs that ended"]
 ```
 
 ## 8. The Coordinator and a Worker
@@ -227,7 +237,7 @@ stateDiagram-v2
         Running --> Queued: its Worker was lost (up to the retry limit)
         Running --> [*]: retries used up, front end told it failed
         Queued --> [*]: cancelled, or its front end was lost
-        Queued --> [*]: no registered Worker offers the prover
+        Queued --> Queued: no eligible Worker can run it, front end told
     }
 ```
 
@@ -235,8 +245,10 @@ stateDiagram-v2
 stateDiagram-v2
     state "Worker" as W {
         [*] --> Disconnected
-        Disconnected --> Idle: connected, hello sent
-        Idle --> Running: assign
+        Disconnected --> Idle: connected, challenge answered
+        Idle --> Fetching: assign
+        Fetching --> Running: the print is there, with the right hash
+        Fetching --> Idle: cancel, or the print does not come
         Running --> Idle: solver exited, signed Result sent
         Running --> Idle: cancel, solver killed
         Running --> Idle: solver could not start, failure sent
@@ -247,9 +259,12 @@ stateDiagram-v2
 
 ## 9. An operator command
 
-The operator signs commands offline. The Coordinator applies them, but
-the front end enforces a revocation by itself, because the Coordinator is
-not trusted.
+The operator has two keys. The signing key stays offline: it signs the
+Worker registry and the revocations, which are files that can travel over
+any channel. The command key signs the commands to a running Coordinator
+(drain, register, remove), each with a serial number. The Coordinator
+applies all of them, but the front end enforces a registry and a
+revocation by itself, because the Coordinator is not trusted.
 
 ```mermaid
 sequenceDiagram
@@ -258,8 +273,9 @@ sequenceDiagram
     participant WK as Worker w
     participant FE as dp-frontend
 
-    OP->>CO: operator (serial, revoke w, signature)
-    CO->>CO: signature valid and serial is new?
+    OP->>OP: dp-operator revoke: sign (w, its key) offline
+    OP->>CO: dp-operator send: revocation
+    CO->>CO: signature valid, and the registry lists w with this key?
     CO->>OP: operator-result (taken / refused)
     CO->>WK: connection dropped, its Job requeued
     CO->>FE: revocation (as the operator signed it)

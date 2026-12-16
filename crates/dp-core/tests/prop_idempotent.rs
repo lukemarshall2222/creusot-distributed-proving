@@ -22,13 +22,13 @@ use proptest::{prelude::*, strategy::ValueTree};
 
 fn coordinator() -> State {
     Coordinator::init(&coord::Config {
-        silence_limit: 100, beat_period: 20, retries: 2, serial: 0, incarnation: 1, registry: Vec::new(),
+        silence_limit: 100, front_end_silence: 100, beat_period: 20, retries: 2, serial: 0, incarnation: 1, registry: Vec::new(),
     })
 }
 
 fn front_end(racer: bool, certify: bool) -> frontend::State {
     FrontEnd::init(&frontend::Config {
-        local_jobs: 1, seeds: 3, fast_remote: false, job_margin: 10, local_racer: racer, certify, silence_limit: 0,
+        local_jobs: 1, seeds: 3, fast_remote: false, job_margin: 10, goal_limit: 0, local_racer: racer, certify, silence_limit: 0,
         beat_period: u64::MAX, certify_all: false, fallback_unresolved: false, stop_on_invalid: false,
         unpatched: vec![UnpatchedSolver { prover: 1, version: 1, binary_hash: h(1) }],
         empty_imports_hash: h(0),
@@ -66,13 +66,17 @@ proptest! {
             if !still_open(&first.effects, &input) {
                 continue;
             }
+            let revocation = matches!(input, Input::Operator { operation: coord::Operation::Revoke, .. });
             for _ in 0..copies {
                 let again = coord::step(state.clone(), input.clone());
                 prop_assert_eq!(&again.state, &state, "{:?} changes something each time", input);
                 // Nor is anything sent because of it, but for the answer to
                 // whoever asks.
                 let silent = again.effects.iter().all(|e| match e {
-                    Effect::OperatorReply { taken, .. } => !taken,
+                    // A revocation has no serial number: it is taken again,
+                    // and the Front_Ends hear of it again.
+                    Effect::OperatorReply { taken, .. } => !taken || revocation,
+                    Effect::Announce { .. } => revocation,
                     Effect::Report { .. } => matches!(input, Input::Status { .. }),
                     _ => false,
                 });
@@ -149,7 +153,7 @@ fn peer_of(input: &Input) -> u64 {
         | Input::Running { peer, .. }
         | Input::WorkerIdle { peer, .. }
         | Input::Disconnected { peer, .. } => *peer,
-        Input::Tick { .. } => 0,
+        Input::Registry { .. } | Input::Tick { .. } => 0,
     }
 }
 

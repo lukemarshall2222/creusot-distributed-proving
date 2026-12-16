@@ -4,7 +4,7 @@
 #
 #   local_cluster.sh N BIN_DIR COMMAND [ARGUMENT...]
 #
-# BIN_DIR holds dp-coordinator and dp-worker. The command runs with
+# BIN_DIR holds dp-coordinator, dp-operator and dp-worker. The command runs with
 # DP_CLUSTER, DP_REGISTRY and DP_OPERATOR_KEY set. Run inside the development
 # shell, which provides DP_CREUSOT_HOME and DP_LOCK.
 set -eu
@@ -19,10 +19,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
-"$bin/dp-coordinator" --listen "127.0.0.1:$port" > /dev/null 2>&1 &
-pids="$pids $!"
-
-operator=$("$bin/dp-coordinator" operator-keygen "$dir/operator.key")
+operator=$("$bin/dp-operator" keygen "$dir/operator.key")
 entries=""
 i=1
 while [ "$i" -le "$n" ]; do
@@ -31,7 +28,11 @@ while [ "$i" -le "$n" ]; do
   i=$((i + 1))
 done
 # shellcheck disable=SC2086
-"$bin/dp-coordinator" sign-registry "$dir/operator.key" 1 $entries > "$dir/registry"
+"$bin/dp-operator" sign-registry "$dir/operator.key" 1 $entries > "$dir/registry"
+
+"$bin/dp-coordinator" --listen "127.0.0.1:$port" --registry "$dir/registry" --operator-key "$operator" \
+  > /dev/null 2>&1 &
+pids="$pids $!"
 
 # Workers find the solvers of Creusot's wrapper, as dp-frontend does.
 i=1

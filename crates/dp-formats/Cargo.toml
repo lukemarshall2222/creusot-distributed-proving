@@ -12,6 +12,9 @@ sha2 = "0.10"
 toml = "0.8"
 
 [dev-dependencies]
+# `status(s)` of the states of the Coordinator machine (tests/roundtrip.rs).
+dp-coordinator = { path = "../dp-coordinator" }
+dp-core = { workspace = true }
 dp-testkit = { path = "../dp-testkit" }
 proptest = "1"
 

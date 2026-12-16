@@ -5,7 +5,7 @@
 //! source and its value.
 //!
 //! The defaults of the times and counts are working values, not proposals
-//! for the open parameters (`<TBD-3>`, `<TBD-5>`, `<TBD-46>`).
+//! for the open parameters (`<TBD-3>`, `<TBD-5>`, `<TBD-30>`, `<TBD-46>`).
 
 use std::{path::Path, time::Duration};
 
@@ -25,6 +25,10 @@ pub struct Options {
     pub job_margin: Duration,
     pub silence_limit: Duration,
     pub beat_period: Duration,
+    /// How long a connection to the Coordinator may take (R1.1 criterion 5).
+    pub connect_limit: Duration,
+    /// The per-goal deadline (R1.5 criterion 9); zero: none.
+    pub goal_limit: Duration,
     pub portfolio_seeds: u64,
     pub portfolio: Vec<Member>,
     pub fast_remote: bool,
@@ -137,6 +141,12 @@ pub fn load_with(
         pick(source, "cluster.job_margin_seconds", "DP_JOB_MARGIN_SECONDS", seconds, file.cluster.job_margin_seconds, 30.0)?;
     let silence = pick(source, "cluster.silence_seconds", "DP_SILENCE_SECONDS", seconds, file.cluster.silence_seconds, 10.0)?;
     let beat = pick(source, "cluster.beat_seconds", "DP_BEAT_SECONDS", seconds, file.cluster.beat_seconds, 2.0)?;
+    let connect =
+        pick(source, "cluster.connect_seconds", "DP_CONNECT_SECONDS", seconds, file.cluster.connect_seconds, 10.0)?;
+    if connect.value < 0.001 {
+        return Err(format!("{}: the time for a connection must be positive", connect.shown));
+    }
+    let goal_limit = pick(source, "cluster.goal_seconds", "DP_GOAL_SECONDS", seconds, file.cluster.goal_seconds, 3600.0)?;
     let certify_all = pick(
         source,
         "certification.certify_all",
@@ -340,6 +350,8 @@ pub fn load_with(
         job_margin: Duration::from_secs_f64(margin.value),
         silence_limit: Duration::from_secs_f64(silence.value),
         beat_period: Duration::from_secs_f64(beat.value),
+        connect_limit: Duration::from_secs_f64(connect.value),
+        goal_limit: Duration::from_secs_f64(goal_limit.value),
         portfolio_seeds: seeds.value,
         portfolio,
         fast_remote: first_pass.0 == FirstPass::Cluster,

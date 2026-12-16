@@ -1,0 +1,33 @@
+; The Worker registry and the revocation of a Worker's credential, as the
+; operator signs them with the operator signing key (R1.3 criteria 9 and
+; 11, R1.7 criteria 1 and 5; design decision D-9). Codec:
+; crates/dp-formats/src/registry.rs. Either is a file that the operator
+; keeps and sends to the Coordinator, and the same fields are in the
+; messages `registry` and `revocation` of protocol-messages.abnf. Whoever
+; receives one checks the signature with the key of its own configuration.
+
+worker-registry = signed-registry / signed-revocation
+signed-registry = "(" %s"15:signed-registry" registry signature ")"
+signed-revocation = "(" %s"17:signed-revocation" credential signature ")"
+
+registry        = "(" number "(" *registered ")" ")"            ; the version and the Workers
+registered      = "(" text key ")"                              ; no identity is there twice
+credential      = "(" text key ")"                              ; the Worker and the key that is revoked
+key             = %s"32:" 32OCTET                               ; an Ed25519 verification key
+
+; Ed25519 over the print of `("dp/sig/registry/v1" registry)`, or of
+; `("dp/sig/revocation/v1" credential)`.
+signature       = %s"64:" 64OCTET
+
+; Shared rules. Every value is a canonical S-expression
+; (canonical-sexp.abnf): an atom is its length in decimal, a colon and
+; that many octets; a list has no whitespace between its items.
+
+hash    = %s"32:" 32OCTET
+number  = atom                        ; its octets are a decimal number below 2^64 without leading zeros
+text    = atom                        ; its octets are UTF-8
+bytes   = atom
+atom    = length ":" *OCTET           ; exactly <length> octets follow the colon
+length  = "0" / (%x31-39 *DIGIT)
+DIGIT   = %x30-39
+OCTET   = %x00-FF

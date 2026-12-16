@@ -42,6 +42,10 @@ name = "CancelCall"
 spec = "CancelCall"
 
 [[action]]
+name = "ClusterJoined"
+spec = ""
+
+[[action]]
 name = "ClusterLost"
 spec = ""
 
@@ -92,6 +96,10 @@ spec = "PeerLost"
 [[action]]
 name = "Operator"
 spec = "Drain"
+
+[[action]]
+name = "Registry"
+spec = ""
 
 [[action]]
 name = "Discard"

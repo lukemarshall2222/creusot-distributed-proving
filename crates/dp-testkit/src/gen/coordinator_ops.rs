@@ -2,14 +2,15 @@
 //! and 8): Workers and Front_Ends that join, with offers of every kind of
 //! Calibration and binary; submissions, cancellations, Results, failures,
 //! heartbeats, disconnections and time; operator commands with and without
-//! the operator's signature and with fresh and old serial numbers; and
+//! the operator's signature and with fresh and old serial numbers; other
+//! Worker registries; and
 //! copies of earlier messages.
 //!
 //! The pinned solver binaries are `h(1)` and `h(2)`, of two platforms;
 //! `h(3)` is listed for no Job.
 
 use dp_core::{
-    coord::{Input, Offer, Operation, State},
+    coord::{Input, Listed, Offer, Operation, State},
     verdict::Hash,
 };
 use proptest::{prelude::*, sample::Index};
@@ -78,7 +79,16 @@ fn input_of(msg: impl Strategy<Value = u64> + Clone + 'static) -> impl Strategy<
             .prop_map(|(now, authentic, serial, operation, worker, registered)| Input::Operator {
                 now, peer: OPERATOR, authentic, serial, operation, worker, registered,
             }),
+        1 => (now, registry()).prop_map(|(now, listed)| Input::Registry { now, listed }),
     ]
+}
+
+/// What a Worker registry lists: most of the identities, some of them with
+/// a revoked credential.
+pub fn registry() -> impl Strategy<Value = Vec<Listed>> {
+    prop::collection::vec((prop::bool::weighted(0.8), (prop::bool::weighted(0.15), prop::bool::weighted(0.05))), 4).prop_map(|all| {
+        all.into_iter().zip(0u64..).filter(|((there, _), _)| *there).map(|((_, (revoked, drained)), worker)| Listed { worker, revoked, drained }).collect()
+    })
 }
 
 /// The message identifier of an input that is a message of a joined peer.
@@ -93,7 +103,7 @@ pub fn message_of(input: &mut Input) -> Option<&mut u64> {
         | Input::Heartbeat { msg, .. }
         | Input::Running { msg, .. }
         | Input::WorkerIdle { msg, .. } => Some(msg),
-        Input::Operator { .. } | Input::Status { .. } | Input::Disconnected { .. } | Input::Tick { .. } => None,
+        Input::Operator { .. } | Input::Registry { .. } | Input::Status { .. } | Input::Disconnected { .. } | Input::Tick { .. } => None,
     }
 }
 
@@ -272,6 +282,7 @@ fn now_of(input: &mut Input) -> &mut u64 {
         Input::FrontEndHello { now, .. }
         | Input::WorkerHello { now, .. }
         | Input::Operator { now, .. }
+        | Input::Registry { now, .. }
         | Input::Status { now, .. }
         | Input::Submit { now, .. }
         | Input::Cancel { now, .. }

@@ -1,20 +1,27 @@
-//! Messages between the Front_End, the Coordinator and the Workers, signed
-//! Results and the operator-signed Worker registry (design: Data Models).
+//! Messages between the Front_End, the Coordinator, the Workers and the
+//! operator's tool, with the signed Results and operator commands that they
+//! carry (design: Data Models). The Worker registry and the revocations are
+//! in [`crate::registry`], the status report in [`crate::status`].
 //!
-//! This is the message set of the first distributed slice: one Job per
-//! prover call, Unpatched_Solvers only, no Lemma traffic.
-//! A Result carries the solver's output and exit status, not an answer: the
-//! Front_End reads the answer with its own pinned driver.
+//! The messages are those of whole-goal Jobs on Unpatched_Solvers: there is
+//! no Lemma traffic yet. A Job names its Printed_Goal by Task_Hash; the
+//! bytes travel once, as a task blob. A Result carries the solver's output
+//! and exit status, not an answer: the Front_End reads the answer with its
+//! own pinned driver.
 
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 use crate::{
-    hash::Hash,
+    hash::{self, Hash},
     sexp::{self, Fault, Sexp},
+    status::StatusReport,
 };
+pub use crate::registry::{Registry, Revocation, SignedRegistry};
 
-const SIG_RESULT: &str = "dp/sig/result/v1";
-const SIG_REGISTRY: &str = "dp/sig/registry/v1";
+// One domain tag for each thing that is signed: no signature of one kind
+// is one of another kind, whatever keys are used.
+const SIG_RESULT: &str = "dp/sig/result/v2";
+const SIG_HELLO: &str = "dp/sig/hello/v1";
 const SIG_OPERATOR: &str = "dp/sig/operator/v1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,40 +41,40 @@ impl std::fmt::Display for DecodeError {
 
 impl std::error::Error for DecodeError {}
 
-fn a(s: &str) -> Sexp {
+pub(crate) fn a(s: &str) -> Sexp {
     Sexp::atom(s)
 }
 
-fn n(v: u64) -> Sexp {
+pub(crate) fn n(v: u64) -> Sexp {
     Sexp::atom(v.to_string())
 }
 
 /// An error about the items of the value that is being read: the caller
 /// that holds the value gives the error its place.
-fn err<T>(what: &str) -> Result<T, DecodeError> {
+pub(crate) fn err<T>(what: &str) -> Result<T, DecodeError> {
     Err(DecodeError(Fault::new(what)))
 }
 
 /// An error about the value `s`.
-fn err_at<T>(s: &Sexp, what: &str) -> Result<T, DecodeError> {
+pub(crate) fn err_at<T>(s: &Sexp, what: &str) -> Result<T, DecodeError> {
     Err(DecodeError(Fault::at(s, what)))
 }
 
 /// The error with its byte offset in the print of `root`, the value that
 /// was read (R7.10 criterion 2).
-fn located<T>(root: &Sexp, read: Result<T, DecodeError>) -> Result<T, DecodeError> {
+pub(crate) fn located<T>(root: &Sexp, read: Result<T, DecodeError>) -> Result<T, DecodeError> {
     read.map_err(|e| DecodeError(e.0.within(root).located(root)))
 }
 
-fn text(s: &Sexp) -> Result<String, DecodeError> {
+pub(crate) fn text(s: &Sexp) -> Result<String, DecodeError> {
     s.as_str().map(str::to_string).ok_or_else(|| DecodeError(Fault::at(s, "expected a text atom")))
 }
 
-fn bytes(s: &Sexp) -> Result<Vec<u8>, DecodeError> {
+pub(crate) fn bytes(s: &Sexp) -> Result<Vec<u8>, DecodeError> {
     s.as_atom().map(<[u8]>::to_vec).ok_or_else(|| DecodeError(Fault::at(s, "expected an atom")))
 }
 
-fn number(s: &Sexp) -> Result<u64, DecodeError> {
+pub(crate) fn number(s: &Sexp) -> Result<u64, DecodeError> {
     let t = s.as_str().ok_or_else(|| DecodeError(Fault::at(s, "expected a number")))?;
     let canonical =
         !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) && (t == "0" || !t.starts_with('0'));
@@ -77,13 +84,21 @@ fn number(s: &Sexp) -> Result<u64, DecodeError> {
     }
 }
 
-fn hash(s: &Sexp) -> Result<Hash, DecodeError> {
+pub(crate) fn hash(s: &Sexp) -> Result<Hash, DecodeError> {
     let b = s.as_atom().ok_or_else(|| DecodeError(Fault::at(s, "expected a hash")))?;
     <[u8; 32]>::try_from(b).map(Hash).or_else(|_| err_at(s, "a hash has 32 bytes"))
 }
 
-fn items(s: &Sexp) -> Result<&[Sexp], DecodeError> {
+pub(crate) fn items(s: &Sexp) -> Result<&[Sexp], DecodeError> {
     s.as_list().ok_or_else(|| DecodeError(Fault::at(s, "expected a list")))
+}
+
+pub(crate) fn signature(s: &Sexp) -> Result<[u8; 64], DecodeError> {
+    <[u8; 64]>::try_from(bytes(s)?).or_else(|_| err_at(s, "a tag has 64 bytes"))
+}
+
+pub(crate) fn key_bytes(s: &Sexp) -> Result<[u8; 32], DecodeError> {
+    <[u8; 32]>::try_from(bytes(s)?).or_else(|_| err_at(s, "a key has 32 bytes"))
 }
 
 /// What a Job asks a Worker for.
@@ -97,20 +112,25 @@ pub enum JobKind {
     Certify,
 }
 
-/// One Job: one run of one prover on one Printed_Goal.
+/// One Job: one run of one prover on one Printed_Goal, which the Job names
+/// by its Task_Hash. The bytes are in the [`TaskBlob`] with that hash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Job {
     pub kind: JobKind,
     /// Names the Session and, within it, the Job.
     pub job_id: String,
+    /// The Goal_Version that it is for: the goal path, as text, and the
+    /// Goal_Hash (R1.7 criterion 9).
+    pub goal: String,
+    pub goal_hash: Hash,
     /// The prover, as the prover configuration names it (`name@version`).
     pub prover: String,
     /// The hashes of the prover's solver binary that the submitter's
     /// Lock_File lists, one for each platform: the Coordinator gives the Job
     /// only to a Worker that has one of them (R1.1 criteria 4 and 11).
     pub binaries: Vec<Hash>,
-    /// Identifies the Driver that printed the goal.
-    pub driver: Vec<u8>,
+    /// Names the Printed_Goal.
+    pub task_hash: Hash,
     /// Extension of the prover's input file, with its dot.
     pub extension: String,
     /// The reference time limit in microseconds.
@@ -119,18 +139,33 @@ pub struct Job {
     /// Worker's prover configuration. A number is all a Job can add to the
     /// command line that a Worker runs.
     pub seed: Option<u64>,
+}
+
+/// A Printed_Goal with what identifies the Driver that printed it: the
+/// arguments of its Task_Hash. The message does not state the hash, so
+/// nobody can send bytes under a hash that is not theirs; whoever receives
+/// a blob computes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskBlob {
+    pub driver: Vec<u8>,
     /// The Printed_Goal.
     pub goal: Vec<u8>,
 }
 
-fn optional(v: Option<u64>) -> Sexp {
+impl TaskBlob {
+    pub fn task_hash(&self) -> Hash {
+        hash::task_hash(&self.goal, &self.driver, b"")
+    }
+}
+
+pub(crate) fn optional(v: Option<u64>) -> Sexp {
     match v {
         Some(v) => Sexp::list([n(v)]),
         None => Sexp::list([]),
     }
 }
 
-fn optional_number(s: &Sexp) -> Result<Option<u64>, DecodeError> {
+pub(crate) fn optional_number(s: &Sexp) -> Result<Option<u64>, DecodeError> {
     match items(s)? {
         [] => Ok(None),
         [v] => Ok(Some(number(v)?)),
@@ -146,32 +181,34 @@ impl Job {
                 JobKind::Certify => "certify",
             }),
             a(&self.job_id),
+            a(&self.goal),
+            Sexp::atom(self.goal_hash.0),
             a(&self.prover),
             Sexp::list(self.binaries.iter().map(|h| Sexp::atom(h.0))),
-            Sexp::atom(&self.driver),
+            Sexp::atom(self.task_hash.0),
             a(&self.extension),
             n(self.micros),
             optional(self.seed),
-            Sexp::atom(&self.goal),
         ]
     }
 
     fn decode(fields: &[Sexp]) -> Result<Job, DecodeError> {
         match fields {
-            [kind, job_id, prover, binaries, driver, extension, micros, seed, goal] => Ok(Job {
+            [kind, job_id, goal, goal_hash, prover, binaries, task_hash, extension, micros, seed] => Ok(Job {
                 kind: match kind.as_str() {
                     Some("prove") => JobKind::Prove,
                     Some("certify") => JobKind::Certify,
                     _ => return err_at(kind, "job kind"),
                 },
                 job_id: text(job_id)?,
+                goal: text(goal)?,
+                goal_hash: hash(goal_hash)?,
                 prover: text(prover)?,
                 binaries: items(binaries)?.iter().map(hash).collect::<Result<_, _>>()?,
-                driver: bytes(driver)?,
+                task_hash: hash(task_hash)?,
                 extension: text(extension)?,
                 micros: number(micros)?,
                 seed: optional_number(seed)?,
-                goal: bytes(goal)?,
             }),
             _ => err("job"),
         }
@@ -181,7 +218,12 @@ impl Job {
 /// The fields of a Result that its Worker signs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResultFields {
+    /// Names this Result among all of its Worker's (R1.3 criterion 1):
+    /// `hash::result_id`.
+    pub result_id: Hash,
     pub job_id: String,
+    /// The goal path, as the Job named it.
+    pub goal: String,
     /// Task_Hash of the Printed_Goal that the solver ran on.
     pub task_hash: Hash,
     pub prover: String,
@@ -197,9 +239,13 @@ pub struct ResultFields {
     /// The start of the solver's output.
     pub output: Vec<u8>,
     pub elapsed_micros: u64,
-    /// The Worker's Calibration of the prover, in millionths, and the local
-    /// time limit that the run had (R1.4 criterion 2).
+    /// The Worker's Calibration of the prover, by its identifier
+    /// (`hash::calibration_id`) and its value in millionths, the reference
+    /// time limit of the Job, and the local time limit that the run had
+    /// (R1.4 criterion 2).
+    pub calibration_id: Hash,
     pub velocity: u64,
+    pub reference_micros: u64,
     pub local_micros: u64,
     /// The hash of the set of Lemmas and Instantiation_Hints that the run
     /// imported, the hash of the empty set when there were none (R1.3
@@ -212,7 +258,9 @@ pub struct ResultFields {
 impl ResultFields {
     fn encode(&self) -> Sexp {
         Sexp::list([
+            Sexp::atom(self.result_id.0),
             a(&self.job_id),
+            a(&self.goal),
             Sexp::atom(self.task_hash.0),
             a(&self.prover),
             optional(self.seed),
@@ -225,7 +273,9 @@ impl ResultFields {
             a(if self.timed_out { "timed-out" } else { "exited" }),
             Sexp::atom(&self.output),
             n(self.elapsed_micros),
+            Sexp::atom(self.calibration_id.0),
             n(self.velocity),
+            n(self.reference_micros),
             n(self.local_micros),
             Sexp::atom(self.imports_hash.0),
         ])
@@ -233,9 +283,11 @@ impl ResultFields {
 
     fn decode(s: &Sexp) -> Result<ResultFields, DecodeError> {
         match items(s)? {
-            [job_id, task_hash, prover, seed, binary_hash, worker, status, end, output, elapsed, velocity, local, imports] => {
+            [result_id, job_id, goal, task_hash, prover, seed, binary_hash, worker, status, end, output, elapsed, calibration, velocity, reference, local, imports] => {
                 Ok(ResultFields {
+                    result_id: hash(result_id)?,
                     job_id: text(job_id)?,
+                    goal: text(goal)?,
                     task_hash: hash(task_hash)?,
                     prover: text(prover)?,
                     seed: optional_number(seed)?,
@@ -253,7 +305,9 @@ impl ResultFields {
                     },
                     output: bytes(output)?,
                     elapsed_micros: number(elapsed)?,
+                    calibration_id: hash(calibration)?,
                     velocity: number(velocity)?,
+                    reference_micros: number(reference)?,
                     local_micros: number(local)?,
                     imports_hash: hash(imports)?,
                 })
@@ -295,26 +349,26 @@ impl SignedResult {
         match fields {
             [f, tag] => Ok(SignedResult {
                 fields: ResultFields::decode(f)?,
-                tag: <[u8; 64]>::try_from(bytes(tag)?).or_else(|_| err_at(tag, "a tag has 64 bytes"))?,
+                tag: signature(tag)?,
             }),
             _ => err("signed result"),
         }
     }
 }
 
-/// What the operator tells the Coordinator about a Worker (R1.7).
+/// What the operator tells the Coordinator about a Worker (R1.7). A
+/// revocation is no such command: it is signed with the operator signing
+/// key, as the registry is ([`Revocation`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
-    /// The Worker identity is registered again: it is not drained any more.
+    /// The Worker, whose identity the registry has, is taken into service
+    /// again: it is not drained any more.
     Register,
     /// The Worker gets no new Job until it is registered again; the one it
     /// runs ends normally.
     Drain,
     /// The Worker is disconnected; its Job goes to another Worker.
     Remove,
-    /// As Remove, and its Results are no longer accepted by anyone
-    /// (R1.7 criterion 6): Front_Ends are told.
-    Revoke,
 }
 
 impl Operation {
@@ -323,16 +377,17 @@ impl Operation {
             Operation::Register => "register",
             Operation::Drain => "drain",
             Operation::Remove => "remove",
-            Operation::Revoke => "revoke",
         }
     }
 
     pub fn parse(name: &str) -> Option<Operation> {
-        [Operation::Register, Operation::Drain, Operation::Remove, Operation::Revoke].into_iter().find(|o| o.name() == name)
+        [Operation::Register, Operation::Drain, Operation::Remove].into_iter().find(|o| o.name() == name)
     }
 }
 
-/// An operator command with the operator's signature. The serial number
+/// An operator command with a signature of the operator command key, which
+/// is online and is neither the operator signing key nor the key of a
+/// Worker (R1.7 criterion 11). The serial number
 /// orders the commands: the Coordinator takes a command only if its number
 /// is larger than every one it has taken, so a recorded command cannot be
 /// sent again.
@@ -375,7 +430,7 @@ impl SignedCommand {
             serial: number(serial)?,
             operation: operation.as_str().and_then(Operation::parse).ok_or_else(|| DecodeError(Fault::at(operation, "operation")))?,
             worker: text(worker)?,
-            tag: <[u8; 64]>::try_from(bytes(tag)?).or_else(|_| err_at(tag, "a tag has 64 bytes"))?,
+            tag: signature(tag)?,
         })
     }
 }
@@ -391,14 +446,52 @@ pub struct Offer {
     pub velocity: u64,
 }
 
-/// One Worker in a status report.
+impl Offer {
+    pub(crate) fn encode(&self) -> Sexp {
+        Sexp::list([a(&self.prover), Sexp::atom(self.binary.0), n(self.velocity)])
+    }
+
+    pub(crate) fn decode(s: &Sexp) -> Result<Offer, DecodeError> {
+        match items(s)? {
+            [prover, binary, velocity] => {
+                Ok(Offer { prover: text(prover)?, binary: hash(binary)?, velocity: number(velocity)? })
+            }
+            _ => err_at(s, "offer"),
+        }
+    }
+}
+
+/// What a Worker says when it joins: its identity and its offer, signed
+/// with its key over the challenge of this connection. The signature shows
+/// that the connection has the credential that the registry names for the
+/// identity (R1.7 criterion 7); one that was made for another connection is
+/// worth nothing on this one.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorkerStatus {
+pub struct WorkerHello {
     pub worker: String,
-    /// The name of the Job that it runs.
-    pub job: Option<String>,
-    pub draining: bool,
-    pub provers: Vec<String>,
+    pub offers: Vec<Offer>,
+    pub tag: [u8; 64],
+}
+
+impl WorkerHello {
+    fn offers(&self) -> Sexp {
+        Sexp::list(self.offers.iter().map(Offer::encode))
+    }
+
+    fn signed_bytes(&self, challenge: &Hash) -> Vec<u8> {
+        sexp::print(&Sexp::list([a(SIG_HELLO), Sexp::atom(challenge.0), a(&self.worker), self.offers()]))
+    }
+
+    pub fn sign(worker: &str, offers: Vec<Offer>, challenge: &Hash, key: &SigningKey) -> WorkerHello {
+        let mut hello = WorkerHello { worker: worker.to_string(), offers, tag: [0; 64] };
+        hello.tag = key.sign(&hello.signed_bytes(challenge)).to_bytes();
+        hello
+    }
+
+    /// The hello answers this challenge, under this key.
+    pub fn verifies(&self, challenge: &Hash, key: &VerifyingKey) -> bool {
+        key.verify_strict(&self.signed_bytes(challenge), &Signature::from_bytes(&self.tag)).is_ok()
+    }
 }
 
 /// A message of the cluster protocol.
@@ -406,11 +499,21 @@ pub struct WorkerStatus {
 pub enum Message {
     /// First message of a Front_End.
     FrontEndHello { session: String },
-    /// First message of a Worker: its identity and its offer (R1.1
+    /// Coordinator to whoever connected: what a Worker's hello has to sign.
+    /// It is new for every connection.
+    Challenge { nonce: Hash },
+    /// First message of a Worker, the answer to the challenge (R1.1
     /// criterion 3).
-    WorkerHello { worker: String, offers: Vec<Offer> },
-    /// Front_End to Coordinator.
+    WorkerHello(WorkerHello),
+    /// Front_End to Coordinator. The task blob goes before the first Job
+    /// that names it.
     Submit(Job),
+    /// A Printed_Goal: from the Front_End to the Coordinator, and from
+    /// there to the Workers that ask for it.
+    Blob(TaskBlob),
+    /// Worker to Coordinator, and Coordinator to Front_End: the sender
+    /// needs the Printed_Goal with this Task_Hash and does not have it.
+    BlobRequest { task_hash: Hash },
     /// Coordinator to Worker: the Job, the local time limit and the
     /// Calibration that the limit was scaled with.
     Assign { job: Job, local_micros: u64, velocity: u64 },
@@ -425,39 +528,83 @@ pub enum Message {
     Cancel { job_id: String },
     /// Worker to Coordinator, and Coordinator to Front_End, unchanged.
     Result(SignedResult),
-    /// The Job ended without a Result.
+    /// The Job ended without a Result: a Worker did not run it to its end,
+    /// or the Coordinator gave up after its last assignment failed.
     Failed { job_id: String, reason: String },
+    /// Worker to Coordinator, and Coordinator to Front_End: the Job was
+    /// stopped as the cancellation said (R1.5 criteria 5 and 15).
+    Cancelled { job_id: String },
+    /// Worker to Coordinator: the Job of a cancellation does not run here
+    /// (R1.5 criterion 6).
+    NotRunning { job_id: String },
     /// Coordinator to Front_End: no eligible Worker can run the Job, which
     /// stays in the queue (R1.1 criterion 7).
     NoEligibleWorker { job_id: String },
     /// Anyone to Coordinator: what is the state of the Cluster?
     StatusRequest,
-    /// The answer: the connected Workers, the number of queued Jobs and of
-    /// connected Front_Ends (R1.7 criterion 9). It is a report of an
+    /// The answer (R1.7 criteria 8, 9 and 12). It is a report of an
     /// untrusted component; nothing is decided from it.
-    Status { incarnation: u64, workers: Vec<WorkerStatus>, queued: u64, front_ends: u64 },
+    Status(StatusReport),
     /// Coordinator to a peer that joined: which start of the Coordinator
     /// this is. The number grows with every start, so a peer can tell a
     /// Coordinator that came back from the one it knew.
     Welcome { incarnation: u64 },
     /// Operator to Coordinator.
     Operator(SignedCommand),
-    /// Coordinator to operator: whether the command was taken.
-    OperatorResult { serial: u64, taken: bool },
-    /// Coordinator to Front_End: a revocation, as the operator signed it.
-    /// The Front_End checks the signature itself.
-    Revocation(SignedCommand),
+    /// Coordinator to operator: whether the command, the registry or the
+    /// revocation was taken, and if not, why.
+    OperatorResult { taken: bool, reason: String },
+    /// Operator to Coordinator, and Coordinator to Front_End: a Worker
+    /// registry, as the operator signed it. Everyone checks the signature.
+    Registry(SignedRegistry),
+    /// The same for the revocation of a Worker's credential.
+    Revocation(Revocation),
+}
+
+/// A message as it travels: with its identifier, the number that its sender
+/// gave it among the messages of the connection. Whoever receives an
+/// identifier twice discards the second message (R1.6 criteria 11 and 12).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Envelope {
+    pub id: u64,
+    pub message: Message,
+}
+
+impl Envelope {
+    pub fn encode(&self) -> Sexp {
+        Sexp::list([n(self.id), self.message.encode()])
+    }
+
+    /// Reads a message with its identifier; one that is not the canonical
+    /// print of what it reads as is discarded.
+    pub fn decode(s: &Sexp) -> Result<Envelope, DecodeError> {
+        let envelope = located(s, Envelope::decode_value(s))?;
+        crate::canonical_check::check(
+            crate::canonical_check::PROTOCOL_MESSAGE,
+            &sexp::print(s),
+            &sexp::print(&envelope.encode()),
+        )
+        .map_err(|e| DecodeError(e.into()))?;
+        Ok(envelope)
+    }
+
+    fn decode_value(s: &Sexp) -> Result<Envelope, DecodeError> {
+        let [id, message] = items(s)? else { return err_at(s, "message with its identifier") };
+        Ok(Envelope { id: number(id)?, message: Message::decode_value(message)? })
+    }
 }
 
 impl Message {
     pub fn encode(&self) -> Sexp {
         let (tag, fields) = match self {
             Message::FrontEndHello { session } => ("frontend-hello", vec![a(session)]),
-            Message::WorkerHello { worker, offers } => (
-                "worker-hello",
-                vec![a(worker), Sexp::list(offers.iter().map(|o| Sexp::list([a(&o.prover), Sexp::atom(o.binary.0), n(o.velocity)])))],
-            ),
+            Message::Challenge { nonce } => ("challenge", vec![Sexp::atom(nonce.0)]),
+            Message::WorkerHello(hello) => {
+                ("worker-hello", vec![a(&hello.worker), hello.offers(), Sexp::atom(hello.tag)])
+            }
             Message::Submit(job) => ("submit", job.encode()),
+            Message::Blob(blob) => ("blob", vec![Sexp::atom(&blob.driver), Sexp::atom(&blob.goal)]),
+            Message::BlobRequest { task_hash } => ("blob-request", vec![Sexp::atom(task_hash.0)]),
             Message::Assign { job, local_micros, velocity } => {
                 ("assign", vec![Sexp::List(job.encode()), n(*local_micros), n(*velocity)])
             }
@@ -468,32 +615,17 @@ impl Message {
             Message::Cancel { job_id } => ("cancel", vec![a(job_id)]),
             Message::Result(r) => ("result", r.encode()),
             Message::Failed { job_id, reason } => ("failed", vec![a(job_id), a(reason)]),
+            Message::Cancelled { job_id } => ("cancelled", vec![a(job_id)]),
+            Message::NotRunning { job_id } => ("not-running", vec![a(job_id)]),
             Message::StatusRequest => ("status-request", vec![]),
             Message::Welcome { incarnation } => ("welcome", vec![n(*incarnation)]),
-            Message::Status { incarnation, workers, queued, front_ends } => (
-                "status",
-                vec![
-                    n(*incarnation),
-                    Sexp::list(workers.iter().map(|w| {
-                        Sexp::list([
-                            a(&w.worker),
-                            match &w.job {
-                                Some(job) => Sexp::list([a(job)]),
-                                None => Sexp::list([]),
-                            },
-                            a(if w.draining { "draining" } else { "serving" }),
-                            Sexp::list(w.provers.iter().map(|p| a(p))),
-                        ])
-                    })),
-                    n(*queued),
-                    n(*front_ends),
-                ],
-            ),
+            Message::Status(report) => ("status", vec![report.encode()]),
             Message::Operator(command) => ("operator", command.encode()),
-            Message::OperatorResult { serial, taken } => {
-                ("operator-result", vec![n(*serial), a(if *taken { "taken" } else { "refused" })])
+            Message::OperatorResult { taken, reason } => {
+                ("operator-result", vec![a(if *taken { "taken" } else { "refused" }), a(reason)])
             }
-            Message::Revocation(command) => ("revocation", command.encode()),
+            Message::Registry(registry) => ("registry", registry.encode()),
+            Message::Revocation(revocation) => ("revocation", revocation.encode()),
         };
         Sexp::List(std::iter::once(a(tag)).chain(fields).collect())
     }
@@ -518,18 +650,16 @@ impl Message {
         };
         match (tag, &l[1..]) {
             ("frontend-hello", [session]) => Ok(Message::FrontEndHello { session: text(session)? }),
-            ("worker-hello", [worker, offers]) => Ok(Message::WorkerHello {
+            ("challenge", [nonce]) => Ok(Message::Challenge { nonce: hash(nonce)? }),
+            ("worker-hello", [worker, offers, tag]) => Ok(Message::WorkerHello(WorkerHello {
                 worker: text(worker)?,
-                offers: items(offers)?
-                    .iter()
-                    .map(|o| match items(o)? {
-                        [prover, binary, velocity] => {
-                            Ok(Offer { prover: text(prover)?, binary: hash(binary)?, velocity: number(velocity)? })
-                        }
-                        _ => err_at(o, "offer"),
-                    })
-                    .collect::<Result<_, _>>()?,
-            }),
+                offers: items(offers)?.iter().map(Offer::decode).collect::<Result<_, _>>()?,
+                tag: signature(tag)?,
+            })),
+            ("blob", [driver, goal]) => Ok(Message::Blob(TaskBlob { driver: bytes(driver)?, goal: bytes(goal)? })),
+            ("blob-request", [task_hash]) => Ok(Message::BlobRequest { task_hash: hash(task_hash)? }),
+            ("cancelled", [job_id]) => Ok(Message::Cancelled { job_id: text(job_id)? }),
+            ("not-running", [job_id]) => Ok(Message::NotRunning { job_id: text(job_id)? }),
             ("submit", fields) => Ok(Message::Submit(Job::decode(fields)?)),
             ("assign", [job, local, velocity]) => Ok(Message::Assign {
                 job: Job::decode(items(job)?)?,
@@ -547,114 +677,20 @@ impl Message {
             }
             ("status-request", []) => Ok(Message::StatusRequest),
             ("welcome", [incarnation]) => Ok(Message::Welcome { incarnation: number(incarnation)? }),
-            ("status", [incarnation, workers, queued, front_ends]) => Ok(Message::Status {
-                incarnation: number(incarnation)?,
-                workers: items(workers)?
-                    .iter()
-                    .map(|w| match items(w)? {
-                        [worker, job, state, provers] => Ok(WorkerStatus {
-                            worker: text(worker)?,
-                            job: match items(job)? {
-                                [] => None,
-                                [name] => Some(text(name)?),
-                                _ => return err_at(job, "job"),
-                            },
-                            draining: match state.as_str() {
-                                Some("draining") => true,
-                                Some("serving") => false,
-                                _ => return err_at(state, "worker state"),
-                            },
-                            provers: items(provers)?.iter().map(text).collect::<Result<_, _>>()?,
-                        }),
-                        _ => err_at(w, "worker status"),
-                    })
-                    .collect::<Result<_, _>>()?,
-                queued: number(queued)?,
-                front_ends: number(front_ends)?,
-            }),
+            ("status", [report]) => Ok(Message::Status(StatusReport::decode_value(report)?)),
             ("operator", fields) => Ok(Message::Operator(SignedCommand::decode(fields)?)),
-            ("operator-result", [serial, taken]) => Ok(Message::OperatorResult {
-                serial: number(serial)?,
+            ("operator-result", [taken, reason]) => Ok(Message::OperatorResult {
                 taken: match taken.as_str() {
                     Some("taken") => true,
                     Some("refused") => false,
                     _ => return err_at(taken, "operator result"),
                 },
+                reason: text(reason)?,
             }),
-            ("revocation", fields) => Ok(Message::Revocation(SignedCommand::decode(fields)?)),
+            ("registry", fields) => Ok(Message::Registry(SignedRegistry::decode(fields)?)),
+            ("revocation", fields) => Ok(Message::Revocation(Revocation::decode(fields)?)),
             _ => err_at(s, tag),
         }
-    }
-}
-
-/// The Worker registry: the registered Worker identities with their
-/// verification keys (R1.3 criterion 9).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Registry {
-    pub version: u64,
-    pub workers: Vec<(String, [u8; 32])>,
-}
-
-impl Registry {
-    fn encode(&self) -> Sexp {
-        Sexp::list([
-            n(self.version),
-            Sexp::list(self.workers.iter().map(|(id, key)| Sexp::list([a(id), Sexp::atom(key)]))),
-        ])
-    }
-
-    fn signed_bytes(&self) -> Vec<u8> {
-        sexp::print(&Sexp::list([a(SIG_REGISTRY), self.encode()]))
-    }
-
-    /// The registry file: the registry and the operator's signature.
-    pub fn sign(&self, operator: &SigningKey) -> Vec<u8> {
-        let tag = operator.sign(&self.signed_bytes()).to_bytes();
-        sexp::print(&Sexp::list([a("signed-registry"), self.encode(), Sexp::atom(tag)]))
-    }
-
-    /// Reads a registry file and accepts it only with a valid signature of
-    /// the operator signing key.
-    pub fn verify(file: &[u8], operator: &VerifyingKey, limit: usize) -> Result<Registry, DecodeError> {
-        let s = sexp::parse(file, limit).map_err(|e| DecodeError(e.into()))?;
-        located(&s, Registry::verify_value(&s, operator))
-    }
-
-    fn verify_value(s: &Sexp, operator: &VerifyingKey) -> Result<Registry, DecodeError> {
-        let [tag, registry, signature] = items(s)? else {
-            return err_at(s, "signed registry");
-        };
-        if tag.as_str() != Some("signed-registry") {
-            return err_at(tag, "signed registry");
-        }
-        let [version, workers] = items(registry)? else {
-            return err_at(registry, "registry");
-        };
-        let registry = Registry {
-            version: number(version)?,
-            workers: items(workers)?
-                .iter()
-                .map(|w| match items(w)? {
-                    [id, key] => Ok((
-                        text(id)?,
-                        <[u8; 32]>::try_from(bytes(key)?).or_else(|_| err_at(key, "a key has 32 bytes"))?,
-                    )),
-                    _ => err_at(w, "registry entry"),
-                })
-                .collect::<Result<_, _>>()?,
-        };
-        let tag = signature;
-        let signature = <[u8; 64]>::try_from(bytes(tag)?).or_else(|_| err_at(tag, "signature"))?;
-        operator
-            .verify_strict(&registry.signed_bytes(), &Signature::from_bytes(&signature))
-            .map_err(|_| DecodeError(Fault::at(tag, "the registry is not signed by the operator key")))?;
-        Ok(registry)
-    }
-
-    /// The verification key of a registered Worker.
-    pub fn key(&self, worker: &str) -> Option<VerifyingKey> {
-        let (_, key) = self.workers.iter().find(|(id, _)| id == worker)?;
-        VerifyingKey::from_bytes(key).ok()
     }
 }
 

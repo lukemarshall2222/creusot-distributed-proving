@@ -82,14 +82,19 @@ pub fn input() -> impl Strategy<Value = Input> {
         8 => (now.clone(), rid.clone(), seed.clone(), 1u64..3, evidence(),
               prop::bool::weighted(0.85), prop::bool::weighted(0.85), prop::bool::weighted(0.1),
               prop_oneof![4 => Just(1_000_000u64), 1 => Just(2_000_000u64)],
-              prop_oneof![3 => Just(5u64), 3 => Just(10u64), 1 => Just(20u64)], prop::bool::weighted(0.9))
-            .prop_map(|(now, rid, seed, prover, evidence, signature_valid, registered, revoked, velocity, local_micros, imports_consistent)| Input::RemoteResult {
-                now, rid, seed, prover, evidence, signature_valid, registered, revoked, velocity, local_micros, imports_consistent,
+              prop_oneof![
+                  3 => Just((5u64, 5u64)), 3 => Just((10, 10)), 1 => Just((10, 20)), 1 => Just((5, 10)),
+              ],
+              prop::bool::weighted(0.9))
+            .prop_map(|(now, rid, seed, prover, evidence, signature_valid, registered, revoked, velocity, (reference_micros, local_micros), imports_consistent)| Input::RemoteResult {
+                now, rid, seed, prover, evidence, signature_valid, registered, revoked, velocity, reference_micros, local_micros, imports_consistent,
             }),
         2 => (now.clone(), rid.clone(), seed, any::<bool>()).prop_map(|(now, rid, seed, queued)| {
             if queued { Input::NoEligibleWorker { now, rid, seed } } else { Input::JobNotRun { now, rid, seed } }
         }),
         2 => (now.clone(), rid).prop_map(|(now, rid)| Input::CancelCall { now, rid }),
+        1 => (now.clone(), 0u64..3, 0u64..3)
+            .prop_map(|(now, connection, incarnation)| Input::ClusterJoined { now, connection, incarnation }),
         1 => now.clone().prop_map(|now| Input::ClusterLost { now }),
         2 => now.clone().prop_map(|now| Input::Tick { now }),
         1 => now.prop_map(|now| Input::Why3findDone { now }),
@@ -159,7 +164,7 @@ pub fn full_input() -> impl Strategy<Value = Input> {
         3 => (now, 0u64..4, 1u64..3, evidence(), prop_oneof![Just(5u64), Just(10u64)]).prop_map(
             |(now, rid, prover, evidence, local_micros)| Input::RemoteResult {
                 now, rid, seed: 0, prover, evidence, signature_valid: true, registered: true, revoked: false,
-                velocity: 1_000_000, local_micros, imports_consistent: true,
+                velocity: 1_000_000, reference_micros: local_micros, local_micros, imports_consistent: true,
             }
         ),
     ]
@@ -192,7 +197,7 @@ fn episode() -> impl Strategy<Value = Vec<Input>> {
                         now, rid, seed, prover, evidence,
                         signature_valid: authentic, registered: true, revoked: false,
                         // The limit that the reference Calibration gives.
-                        velocity: 1_000_000, local_micros: micros, imports_consistent: true,
+                        velocity: 1_000_000, reference_micros: micros, local_micros: micros, imports_consistent: true,
                     },
                     _ => Input::JobNotRun { now, rid, seed },
                 });
@@ -289,7 +294,7 @@ fn strategy(goal: u64, first: u64) -> BoxedStrategy<Vec<Input>> {
                 out.push(Input::RemoteResult {
                     now, rid: first + 2, seed: 0, prover: 1, evidence,
                     signature_valid: true, registered: true, revoked: false,
-                    velocity: 1_000_000, local_micros: 10, imports_consistent: true,
+                    velocity: 1_000_000, reference_micros: 10, local_micros: 10, imports_consistent: true,
                 });
             }
             out

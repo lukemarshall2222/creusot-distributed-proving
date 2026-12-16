@@ -13,7 +13,8 @@ no Worker is eligible for a Job. Steps that change nothing in the model
 (heartbeats, ticks, discards) are left out. TLC then searches for a behaviour
 of Cluster.tla that takes exactly these actions; the invariants of Cluster.cfg
 are checked on the way. The trace must be that of a Coordinator that started
-without a state file, so that no Worker is drained at its start.
+without a state file, so that no Worker is drained at its start, and to which
+the operator sent no registry that leaves out a drained Worker.
 
 Exit status 0: the trace is a behaviour of the specification. 1: it is not
 (the step where it leaves the specification is printed). With --corrupt one

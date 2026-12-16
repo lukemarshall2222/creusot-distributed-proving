@@ -2,7 +2,7 @@
 //! single-field mutations (Properties 3 and 4).
 
 use dp_formats::{
-    cluster::{Operation, Registry, ResultFields, SignedCommand, SignedResult},
+    cluster::{Registry, ResultFields, Revocation, SignedResult},
     hash::{self, Hash},
 };
 use ed25519_dalek::SigningKey;
@@ -21,13 +21,16 @@ pub fn key() -> impl Strategy<Value = SigningKey> {
     any::<[u8; 32]>().prop_map(|bytes| SigningKey::from_bytes(&bytes))
 }
 
-/// The fields of a Result. The Calibration, the local limit and the
-/// import-set hash are fixed here; `mutate` changes each of them.
+/// The fields of a Result. The identifiers, the goal path, the Calibration,
+/// the limits and the import-set hash are fixed here; `mutate` changes each
+/// of them.
 pub fn fields() -> impl Strategy<Value = ResultFields> {
     (text(), any::<[u8; 32]>(), text(), any::<Option<u64>>(), any::<[u8; 32]>(), text(), any::<Option<u32>>(), any::<bool>(), blob(), any::<u64>())
         .prop_map(|(job_id, task_hash, prover, seed, binary_hash, worker, status, timed_out, output, elapsed_micros)| {
             ResultFields {
+                result_id: Hash([4; 32]),
                 job_id,
+                goal: "a:T.g".into(),
                 task_hash: Hash(task_hash),
                 prover,
                 seed,
@@ -37,7 +40,9 @@ pub fn fields() -> impl Strategy<Value = ResultFields> {
                 timed_out,
                 output,
                 elapsed_micros,
+                calibration_id: Hash([5; 32]),
                 velocity: 1_000_000,
+                reference_micros: 7,
                 local_micros: 7,
                 imports_hash: Hash([3; 32]),
             }
@@ -45,7 +50,7 @@ pub fn fields() -> impl Strategy<Value = ResultFields> {
 }
 
 /// The number of fields that `mutate` can change: every signed field.
-pub const FIELDS: u8 = 13;
+pub const FIELDS: u8 = 17;
 
 /// One field of a Result changed: the field `which % FIELDS`.
 pub fn mutate(f: &ResultFields, which: u8) -> ResultFields {
@@ -63,6 +68,10 @@ pub fn mutate(f: &ResultFields, which: u8) -> ResultFields {
         9 => g.seed = Some(g.seed.map_or(0, |s| s.wrapping_add(1))),
         10 => g.velocity += 1,
         11 => g.local_micros += 1,
+        12 => g.result_id.0[3] ^= 1,
+        13 => g.goal.push('x'),
+        14 => g.calibration_id.0[30] ^= 4,
+        15 => g.reference_micros += 1,
         _ => g.imports_hash.0[7] ^= 2,
     }
     g
@@ -111,8 +120,9 @@ pub struct Arrival {
     pub untouched: bool,
     /// The registries, with different versions, in the order of arrival.
     pub registries: Vec<ArrivedRegistry>,
-    /// Operator commands, and whether the operator signed each.
-    pub commands: Vec<(SignedCommand, bool)>,
+    /// Revocations: the Worker, the number of the key that is revoked, and
+    /// whether the operator signed it.
+    pub revocations: Vec<(Revocation, u8, bool)>,
     /// Number of tasks of the local print.
     pub task_count: u64,
 }
@@ -135,8 +145,10 @@ fn registry() -> impl Strategy<Value = (Vec<(String, u8)>, bool)> {
 /// most a few things wrong.
 pub fn arrival() -> impl Strategy<Value = Arrival> {
     let mostly = || prop::bool::weighted(0.93);
-    let fields = (0u8..3, mostly(), mostly(), mostly(), mostly(), mostly(), mostly(), prop::sample::select(vec![500_000u64, 1_000_000, 2_000_000]))
-        .prop_map(|(worker, job, task, prover, seed, limit, imports, velocity)| ResultFields {
+    let fields = (0u8..3, mostly(), mostly(), mostly(), mostly(), (mostly(), mostly()), mostly(), prop::sample::select(vec![500_000u64, 1_000_000, 2_000_000]))
+        .prop_map(|(worker, job, task, prover, seed, (limit, reference), imports, velocity)| ResultFields {
+            result_id: Hash([4; 32]),
+            goal: "a:T.g".into(),
             job_id: if job { JOB.into() } else { "s/8/0".into() },
             task_hash: if task { TASK } else { Hash([8; 32]) },
             prover: if prover { PROVER.into() } else { "cvc5@1.3".into() },
@@ -147,7 +159,9 @@ pub fn arrival() -> impl Strategy<Value = Arrival> {
             timed_out: false,
             output: b"unsat\n".to_vec(),
             elapsed_micros: 10,
+            calibration_id: Hash([5; 32]),
             velocity,
+            reference_micros: MICROS + u64::from(!reference),
             local_micros: MICROS * velocity / 1_000_000 + u64::from(!limit),
             imports_hash: if imports { hash::imports_hash(&[]) } else { Hash([3; 32]) },
         });
@@ -159,10 +173,10 @@ pub fn arrival() -> impl Strategy<Value = Arrival> {
         prop_oneof![12 => Just(None), 1 => (0u8..3).prop_map(Some)], // signed with the key of this Worker
         prop::option::weighted(0.1, 0..FIELDS),                      // one field changed after signing
         registries,
-        prop::collection::vec((0u8..3, any::<bool>(), prop::bool::weighted(0.6)), 0..2),
+        prop::collection::vec((0u8..3, any::<bool>(), prop::bool::weighted(0.7)), 0..2),
         prop_oneof![12 => Just(1u64), 1 => Just(0u64), 1 => Just(2u64)],
     )
-        .prop_map(|(fields, other_key, change, registries, commands, task_count)| {
+        .prop_map(|(fields, other_key, change, registries, revocations, task_count)| {
             let own = fields.worker.as_bytes()[1] - b'0';
             let signed_with = other_key.unwrap_or(own);
             let mut result = SignedResult::sign(fields, &worker_key(signed_with));
@@ -178,16 +192,16 @@ pub fn arrival() -> impl Strategy<Value = Arrival> {
                     ArrivedRegistry { file: Registry { version, workers }.sign(&key), version, keys, signed }
                 })
                 .collect();
-            let commands = commands
+            let revocations = revocations
                 .into_iter()
-                .zip(1u64..)
-                .map(|((worker, signed, revoke), serial)| {
-                    let operation = if revoke { Operation::Revoke } else { Operation::Drain };
+                .map(|(worker, signed, own)| {
+                    let revoked = if own { worker } else { (worker + 1) % 3 };
                     let key = if signed { operator() } else { stranger() };
-                    (SignedCommand::sign(serial, operation, &format!("w{worker}"), &key), signed)
+                    let credential = worker_key(revoked).verifying_key().to_bytes();
+                    (Revocation::sign(&format!("w{worker}"), credential, &key), revoked, signed)
                 })
                 .collect();
-            Arrival { result, signed_with, untouched: change.is_none(), registries, commands, task_count }
+            Arrival { result, signed_with, untouched: change.is_none(), registries, revocations, task_count }
         })
 }
 
@@ -198,7 +212,9 @@ mod tests {
     #[test]
     fn every_mutation_changes_exactly_one_thing() {
         let f = ResultFields {
+            result_id: Hash([4; 32]),
             job_id: "j".into(),
+            goal: "g".into(),
             task_hash: Hash([1; 32]),
             prover: "p".into(),
             seed: None,
@@ -208,7 +224,9 @@ mod tests {
             timed_out: false,
             output: Vec::new(),
             elapsed_micros: 0,
+            calibration_id: Hash([5; 32]),
             velocity: 1,
+            reference_micros: 1,
             local_micros: 1,
             imports_hash: Hash([3; 32]),
         };

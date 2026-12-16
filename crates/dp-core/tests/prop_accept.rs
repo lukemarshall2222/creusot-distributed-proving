@@ -7,8 +7,6 @@
 //! real Results, registries and revocations, and takes the facts from the
 //! Front_End's own `accept.rs`.
 
-use std::collections::BTreeSet;
-
 use dp_core::{
     calibration::limits_match,
     frontend::{decide, Decision, Evidence},
@@ -18,7 +16,7 @@ use dp_core::{
         RemoteFacts, ResultFields, UnpatchedSolver,
     },
 };
-use dp_formats::{cluster::Operation, hash::imports_hash};
+use dp_formats::hash::imports_hash;
 use dp_frontend::accept::{core_hash, result_facts, Authority};
 use dp_testkit::gen::result::{arrival, mutate, operator, Arrival, FIELDS, JOB, MICROS, PROVER, SEED, TASK};
 use proptest::{prelude::*, strategy::ValueTree};
@@ -210,13 +208,13 @@ fn decide_arrival(a: &Arrival) -> (Acceptance, RemoteFacts, Wanted) {
     for registry in &a.registries {
         authority.registry_arrived(&registry.file);
     }
-    for (command, _) in &a.commands {
-        authority.revocation_arrived(command);
+    for (revocation, _, _) in &a.revocations {
+        authority.revocation_arrived(revocation);
     }
     let f = &a.result.fields;
     let submitted = f.job_id == JOB && f.prover == PROVER && f.seed == SEED;
     let facts = RemoteFacts {
-        limits_consistent: limits_match(MICROS, MICROS, f.velocity, f.local_micros),
+        limits_consistent: limits_match(MICROS, f.reference_micros, f.velocity, f.local_micros),
         ..result_facts(&a.result, &authority, submitted)
     };
     let r = ResultFields {
@@ -243,18 +241,15 @@ fn decide_arrival(a: &Arrival) -> (Acceptance, RemoteFacts, Wanted) {
     // P1.3.9, P1.3.11: the newest registry with the operator's signature.
     let registry = a.registries.iter().filter(|r| r.signed).max_by_key(|r| r.version);
     let key = registry.and_then(|r| r.keys.iter().find(|(w, _)| *w == f.worker)).map(|(_, k)| *k);
-    let revoked: BTreeSet<&str> = a
-        .commands
-        .iter()
-        .filter(|(c, signed)| *signed && c.operation == Operation::Revoke)
-        .map(|(c, _)| c.worker.as_str())
-        .collect();
+    // P1.7.2: a revocation is of a credential, not of a name.
+    let revoked = a.revocations.iter().any(|(r, of, signed)| *signed && r.worker == f.worker && Some(*of) == key);
     let authentic = key == Some(a.signed_with) && a.untouched;
     let ends = authentic && submitted;
     let limits = u128::from(f.local_micros) == u128::from(MICROS) * u128::from(f.velocity) / 1_000_000;
     let accepted = ends
-        && !revoked.contains(f.worker.as_str())
+        && !revoked
         && limits
+        && f.reference_micros == MICROS
         && f.imports_hash == imports_hash(&[])
         && f.task_hash == TASK
         && a.task_count == 1;

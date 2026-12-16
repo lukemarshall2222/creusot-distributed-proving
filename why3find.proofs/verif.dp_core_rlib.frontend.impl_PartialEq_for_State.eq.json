@@ -3,10 +3,15 @@
   "proofs": {
     "Coma": {
       "vc_eq_Config": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_eq_Option_Joined": { "prover": "alt-ergo", "time": 0.014 },
       "vc_eq_Phase": { "prover": "alt-ergo", "time": 0.01 },
       "vc_eq_Routes": { "prover": "alt-ergo", "time": 0.012 },
       "vc_eq_State": { "prover": "z3", "time": 0.018 },
       "vc_eq_Vec_Call_Global": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_eq_Vec_GoalDeadline_Global": {
+        "prover": "alt-ergo",
+        "time": 0.011
+      },
       "vc_eq_Vec_u64_Global": { "prover": "alt-ergo", "time": 0.011 },
       "vc_eq_Verdicts": { "prover": "alt-ergo", "time": 0.013 }
     }

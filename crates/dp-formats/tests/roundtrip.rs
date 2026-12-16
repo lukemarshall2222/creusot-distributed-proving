@@ -5,7 +5,8 @@
 
 //! The laws of the Format_Codec, for every format of stage 1 in one place:
 //! the canonical S-expression, the protocol messages (the Result message
-//! and the status report among them), the Result_Cache entry, the
+//! among them) with their identifiers, the operator status report, the
+//! Worker registry and the revocations, the Result_Cache entry, the
 //! `proof.json` extension, the two directions of `dispatch`, the event
 //! trace record, the Lock_File, and the metadata and the exclusion list
 //! of a corpus release (P6.1.3).
@@ -27,17 +28,19 @@ use std::fmt::Debug;
 use dp_formats::{
     cache::Entry,
     cjson::{self, Json},
-    cluster::Message,
+    cluster::{Envelope, Message, Revocation, SignedRegistry},
     corpus::{Exclusions, Metadata},
     dispatch::{FromWhy3find, ToWhy3find},
     lockfile::LockFile,
     proofjson::DpEntry,
     sexp::{self, Sexp},
+    status::StatusReport,
     trace::Record,
 };
 use dp_testkit::gen;
 use proptest::prelude::*;
-use proptest::test_runner::TestCaseError;
+use proptest::strategy::ValueTree;
+use proptest::test_runner::{TestCaseError, TestRunner};
 
 const LIMIT: usize = 1 << 20;
 
@@ -60,6 +63,30 @@ const MESSAGE: Format<Message> = Format {
     name: "protocol-messages",
     print: |v| sexp::print(&v.encode()),
     parse: |b, l| through_sexp(b, l, |s| Message::decode(s).map_err(|e| e.to_string())),
+    limited: true,
+};
+const ENVELOPE: Format<Envelope> = Format {
+    name: "protocol-messages (with the identifier)",
+    print: |v| sexp::print(&v.encode()),
+    parse: |b, l| through_sexp(b, l, |s| Envelope::decode(s).map_err(|e| e.to_string())),
+    limited: true,
+};
+const STATUS: Format<StatusReport> = Format {
+    name: "status-report",
+    print: |v| v.print(),
+    parse: |b, l| StatusReport::parse(b, l).map_err(|e| e.to_string()),
+    limited: true,
+};
+const REGISTRY: Format<SignedRegistry> = Format {
+    name: "worker-registry",
+    print: |v| v.print(),
+    parse: |b, l| SignedRegistry::parse(b, l).map_err(|e| e.to_string()),
+    limited: true,
+};
+const REVOCATION: Format<Revocation> = Format {
+    name: "worker-registry (revocation)",
+    print: |v| v.print(),
+    parse: |b, l| Revocation::parse(b, l).map_err(|e| e.to_string()),
     limited: true,
 };
 const CACHE: Format<Entry> =
@@ -110,6 +137,22 @@ const CJSON: Format<Json> = Format {
     parse: |b, l| cjson::parse_canonical(b, l).map_err(|e| e.to_string()),
     limited: true,
 };
+
+/// The names of Coordinator states: the numbers themselves, and for a Job
+/// the one given, if any.
+struct Numbers(Option<dp_formats::cluster::Job>);
+
+impl dp_coordinator::status::Names for Numbers {
+    fn worker(&self, worker: u64) -> String {
+        format!("w{worker}")
+    }
+    fn prover(&self, prover: u64) -> String {
+        format!("prover-{prover}")
+    }
+    fn job(&self, _: u64) -> Option<&dp_formats::cluster::Job> {
+        self.0.as_ref()
+    }
+}
 
 /// The offset that an error names, if it names one.
 fn offset(error: &str) -> Option<usize> {
@@ -404,6 +447,84 @@ proptest! {
     }
 
     #[test]
+    fn protocol_messages_with_their_identifiers(v in gen::message::envelope(), c in change(), j in junk()) {
+        an_error_is_at_the_value(&ENVELOPE, &v, &c.0)?;
+        duplicated(&ENVELOPE, &v)?;
+        laws(&ENVELOPE, v, c, &j)?;
+    }
+
+    #[test]
+    fn status_report(v in gen::message::status_report(), c in change(), j in junk()) {
+        an_error_is_at_the_value(&STATUS, &v, &c.0)?;
+        duplicated(&STATUS, &v)?;
+        laws(&STATUS, v, c, &j)?;
+    }
+
+    // P-ID: P1.7.10: `parse(print(status(s))) = status(s)` for the states
+    // that the Coordinator machine goes through.
+    #[test]
+    fn the_status_of_every_coordinator_state(
+        moves in gen::coordinator_ops::moves(),
+        registry in any::<Option<u64>>(),
+        known in any::<bool>(),
+        c in change(),
+        j in junk(),
+    ) {
+        use dp_core::{coord, machine::Machine};
+        let mut state = coord::Coordinator::init(&coord::Config {
+            silence_limit: 50,
+            front_end_silence: 50,
+            beat_period: 10,
+            retries: 1,
+            serial: 0,
+            incarnation: 4,
+            registry: (0..3).map(|worker| coord::Entry { worker, drained: false, revoked: false }).collect(),
+        });
+        let names = Numbers(known.then(|| gen::message::job().new_tree(&mut TestRunner::deterministic()).unwrap().current()));
+        let mut player = gen::coordinator_ops::Player::default();
+        for m in moves {
+            let Some(input) = player.next(&state, m) else { continue };
+            state = coord::step(state, input).state;
+            let report = dp_coordinator::status::report(&state, registry, &names);
+            // R1.7 criteria 8 and 9: every registered Worker, and every Job
+            // that waits or runs.
+            let running = state.workers.iter().filter(|w| w.busy.is_some()).count();
+            prop_assert_eq!(report.workers.len(), state.registry.len());
+            prop_assert_eq!(report.jobs.len(), state.queue.len() + running);
+            prop_assert_eq!(report.workers.iter().map(|w| w.running).sum::<u64>(), running as u64);
+            let read = StatusReport::parse(&report.print(), LIMIT);
+            prop_assert_eq!(read.as_ref(), Ok(&report));
+        }
+        laws(&STATUS, dp_coordinator::status::report(&state, registry, &names), c, &j)?;
+    }
+
+    #[test]
+    fn worker_registry(v in (gen::message::registry(), gen::result::key()), c in change(), j in junk()) {
+        let v = v.0.signed(&v.1);
+        an_error_is_at_the_value(&REGISTRY, &v, &c.0)?;
+        duplicated(&REGISTRY, &v)?;
+        // An identity that is there twice, with the same key or another.
+        if let Some((name, key)) = v.registry.workers.first() {
+            for key in [*key, [7; 32]] {
+                let mut twice = v.clone();
+                twice.registry.workers.push((name.clone(), key));
+                refused(&REGISTRY, &twice.print(), "an identity that is there twice")?;
+            }
+        }
+        // Neither kind of file is read as the other.
+        refused(&REVOCATION, &v.print(), "a registry")?;
+        laws(&REGISTRY, v, c, &j)?;
+    }
+
+    #[test]
+    fn revocation(v in gen::message::revocation(), c in change(), j in junk()) {
+        an_error_is_at_the_value(&REVOCATION, &v, &c.0)?;
+        duplicated(&REVOCATION, &v)?;
+        refused(&REGISTRY, &v.print(), "a revocation")?;
+        laws(&REVOCATION, v, c, &j)?;
+    }
+
+    #[test]
     fn cache_entry(v in gen::cache_entry::entry(), c in change(), j in junk()) {
         an_error_is_at_the_value(&CACHE, &v, &c.0)?;
         duplicated(&CACHE, &v)?;
@@ -552,8 +673,7 @@ fn the_grammars_spell_their_atoms_with_the_right_lengths() {
         let atom = items[0].as_atom().unwrap();
         format!("%s\"{}:{}\"", atom.len(), String::from_utf8_lossy(atom))
     };
-    let mut runner = proptest::test_runner::TestRunner::deterministic();
-    use proptest::strategy::ValueTree;
+    let mut runner = TestRunner::deterministic();
     for _ in 0..400 {
         let message = gen::message::message().new_tree(&mut runner).unwrap().current();
         assert!(grammars["protocol-messages"].contains(&tag(sexp::print(&message.encode()))), "{message:?}");
@@ -561,6 +681,14 @@ fn the_grammars_spell_their_atoms_with_the_right_lengths() {
         assert!(grammars["dispatch"].contains(&tag(sexp::print(&from.encode()))), "{from:?}");
         let to = gen::dispatch::to_why3find().new_tree(&mut runner).unwrap().current();
         assert!(grammars["dispatch"].contains(&tag(sexp::print(&to.encode()))), "{to:?}");
+    }
+    let signed = gen::message::registry().new_tree(&mut runner).unwrap().current().signed(&ed25519_dalek::SigningKey::from_bytes(&[1; 32]));
+    assert!(grammars["worker-registry"].contains(&tag(signed.print())));
+    let revocation = gen::message::revocation().new_tree(&mut runner).unwrap().current();
+    assert!(grammars["worker-registry"].contains(&tag(revocation.print())));
+    let report = gen::message::status_report().new_tree(&mut runner).unwrap().current();
+    for grammar in ["status-report", "protocol-messages"] {
+        assert!(grammars[grammar].contains(&tag(report.print())));
     }
     let entry = gen::cache_entry::entry().new_tree(&mut runner).unwrap().current();
     assert!(grammars["cache-entry"].contains(&tag(entry.encode())));
@@ -583,10 +711,12 @@ fn a_decoder_names_the_byte_of_the_value_that_is_wrong() {
     assert_eq!(at(message(b"(4:idle1:x)")), Some(0));
     // The second offer of a Worker has one item; the binary of an offer is
     // no hash; its velocity is no number.
-    let offer = |rest: &[u8]| [b"(12:worker-hello1:w((1:p32:", &[7; 32][..], rest].concat();
-    assert_eq!(at(message(&offer(b"1:1)(1:q)))"))), Some(63));
-    assert_eq!(at(message(b"(12:worker-hello1:w((1:p1:x1:1)))")), Some(24));
-    assert_eq!(at(message(&offer(b"2:01)))"))), Some(59));
+    let hello = |offers: &[u8]| [b"(12:worker-hello1:w", offers, b"64:", &[9; 64], b")"].concat();
+    let offer = |rest: &[u8]| hello(&[b"((1:p32:", &[7; 32][..], rest].concat());
+    assert_eq!(at(message(&offer(b"1:1)(1:q))"))), Some(63));
+    assert_eq!(at(message(&hello(b"((1:p1:x1:1))"))), Some(24));
+    assert_eq!(at(message(&offer(b"2:01))"))), Some(59));
+    assert!(message(&offer(b"1:1))")).is_ok());
     let from = |b: &[u8]| through_sexp(b, LIMIT, |s| FromWhy3find::decode(s).map(|_| ()).map_err(|e| e.to_string()));
     assert_eq!(at(from(b"(5:hello2:01)")), Some(8));
     assert_eq!(at(from(b"(5:hello10:4294967296)")), Some(8));

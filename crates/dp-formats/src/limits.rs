@@ -17,8 +17,10 @@ pub const CERTIFICATE_MANIFEST: usize = 1 << 16;
 /// One message of the cluster protocol. A Result message is one of them,
 /// so this is not smaller than [`RESULT_MESSAGE`].
 pub const PROTOCOL_MESSAGES: usize = 1 << 28;
-/// One status report of a Worker.
+/// One operator status report of the Coordinator.
 pub const STATUS_REPORT: usize = 1 << 28;
+/// A signed Worker registry or a signed revocation.
+pub const WORKER_REGISTRY: usize = 1 << 20;
 /// The Lock_File.
 pub const LOCK_FILE: usize = 1 << 20;
 /// One message between why3find and the Front_End. It holds a whole
@@ -37,7 +39,7 @@ pub const CORPUS_METADATA: usize = 1 << 26;
 pub const CORPUS_EXCLUSIONS: usize = 1 << 26;
 
 /// The formats of the registry by name, with their limits.
-pub const REGISTERED: [(&str, usize); 12] = [
+pub const REGISTERED: [(&str, usize); 13] = [
     ("result-message", RESULT_MESSAGE),
     ("cache-entry", CACHE_ENTRY),
     ("proofjson-extension", PROOFJSON_EXTENSION),
@@ -50,13 +52,12 @@ pub const REGISTERED: [(&str, usize); 12] = [
     ("solver-configuration", SOLVER_CONFIGURATION),
     ("corpus-metadata", CORPUS_METADATA),
     ("corpus-exclusions", CORPUS_EXCLUSIONS),
+    ("worker-registry", WORKER_REGISTRY),
 ];
 
 // Formats that the registry lists as pending, and files that only the
 // program that wrote them reads.
 
-/// The signed Worker registry.
-pub const WORKER_REGISTRY: usize = 1 << 20;
 /// The TCB_Document.
 pub const TCB_DOCUMENT: usize = 1 << 20;
 /// The durable state of a Coordinator, and the revocation list that the

@@ -113,8 +113,9 @@ pub struct Call {
     /// The reference time limit.
     pub micros: u64,
     pub place: Place,
-    /// Seeds of the Jobs of its race that have not ended; 0 is the seed of
-    /// the prover configuration.
+    /// The numbers of the Jobs of its race that have not ended. Number `n`
+    /// is of the member `n % seeds`, and 0 is the seed of the prover
+    /// configuration.
     pub jobs: Vec<u64>,
     /// Outcomes of the Jobs of its race that ended without a proof label.
     pub lost: Vec<Outcome>,
@@ -140,6 +141,11 @@ pub struct Config {
     pub fast_remote: bool,
     /// How long, beyond twice its time limit, the Front_End waits for a race.
     pub job_margin: Time,
+    /// How long after a Goal became an Escalated_Goal it has its answer at
+    /// the latest (R1.5 criterion 9). Zero: no such bound. It holds in a
+    /// Session that uses the Cluster or has used it: without one nothing is
+    /// escalated to anywhere.
+    pub goal_limit: Time,
     /// A race on the Cluster has a local member: the call's own prover
     /// also runs on this machine when a solver slot is free, and whichever
     /// proves the Goal first wins.
@@ -187,6 +193,21 @@ impl Invariant for Routes {
     }
 }
 
+/// When an Escalated_Goal has its answer at the latest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, DeepModel)]
+pub struct GoalDeadline {
+    pub goal: GoalId,
+    pub at: Time,
+}
+
+/// The Coordinator as the Session knows it: on which of its connections, and
+/// which start of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, DeepModel)]
+pub struct Joined {
+    pub connection: u64,
+    pub incarnation: u64,
+}
+
 /// State of the Front_End machine. `goals` is strictly increasing, so it has
 /// one order whatever the order of the announcements.
 #[derive(Clone, Debug, PartialEq, Eq, DeepModel)]
@@ -199,10 +220,14 @@ pub struct State {
     pub fell_back: bool,
     pub goals: Vec<GoalId>,
     pub routes: Routes,
+    /// Of the Escalated_Goals, in the order of their escalation.
+    pub deadlines: Vec<GoalDeadline>,
     pub calls: Vec<Call>,
     /// Number of calls whose place is `Local`.
     pub local_running: u64,
     pub verdicts: Verdicts,
+    /// The Coordinator that holds the open Jobs, once it has said so.
+    pub joined: Option<Joined>,
     /// When the Coordinator was last heard from.
     pub heard: Time,
     /// When the last heartbeat was sent.
@@ -252,8 +277,10 @@ pub enum Input {
         signature_valid: bool,
         registered: bool,
         revoked: bool,
-        /// The Calibration and the local time limit that the Worker signed.
+        /// The Calibration, the reference time limit and the local one that
+        /// the Worker signed.
         velocity: u64,
+        reference_micros: u64,
         local_micros: u64,
         /// The import-set hash that the Worker signed is the hash of the
         /// imports that the Result lists (R1.3 criterion 7).
@@ -266,7 +293,11 @@ pub enum Input {
     NoEligibleWorker { now: Time, rid: CallId, seed: u64 },
     /// why3find withdrew a prover call.
     CancelCall { now: Time, rid: CallId },
-    /// The connection to the Coordinator is gone.
+    /// The Coordinator welcomed the Session on one of its connections, and
+    /// said which start of it this is. The first connection of the Session
+    /// is number 0. Every message that says so counts.
+    ClusterJoined { now: Time, connection: u64, incarnation: u64 },
+    /// The Coordinator is gone for good.
     ClusterLost { now: Time },
     /// A message arrived from the Coordinator.
     ClusterHeard { now: Time },
@@ -295,7 +326,8 @@ pub enum Effect {
     Print { rid: CallId },
     /// Start the call's solver on the local machine.
     StartLocal { rid: CallId },
-    /// Submit a Job of the call to the Cluster.
+    /// Submit a Job of the call to the Cluster. `seed` is its number in the
+    /// race: the member `seed % seeds` of the configuration.
     Submit { rid: CallId, seed: u64 },
     /// End the call's local solver process tree.
     CancelLocal { rid: CallId },
@@ -500,6 +532,7 @@ fn find_job(jobs: &Vec<u64>, seed: u64) -> Option<usize> {
 }
 
 /// `a + b`, or the largest time if that does not fit.
+#[ensures(result@ == if a@ + b@ <= u64::MAX@ { a@ + b@ } else { u64::MAX@ })]
 fn add(a: u64, b: u64) -> u64 {
     if a > u64::MAX - b {
         u64::MAX
@@ -613,15 +646,166 @@ fn fall_back(s: &mut State, effects: &mut Vec<Effect>) {
     start_queued(s, effects);
 }
 
+/// The deadline of `goal` is there and has passed.
+#[ensures(result == exists<i> 0 <= i && i < deadlines@.len() && deadlines[i].goal == goal && deadlines[i].at@ <= now@)]
+fn overdue(deadlines: &Vec<GoalDeadline>, goal: GoalId, now: Time) -> bool {
+    let mut k = 0;
+    #[invariant(k@ <= deadlines@.len())]
+    #[invariant(forall<i> 0 <= i && i < k@ ==> !(deadlines[i].goal == goal && deadlines[i].at@ <= now@))]
+    while k < deadlines.len() {
+        if deadlines[k].goal == goal && deadlines[k].at <= now {
+            return true;
+        }
+        k += 1;
+    }
+    false
+}
+
+/// The Goal is an Escalated_Goal at `now`: it has a deadline from the first
+/// time on that this is so, which nothing moves (R1.5 criterion 9).
+#[ensures(limit@ == 0 ==> result == deadlines)]
+#[ensures(limit@ > 0 ==> exists<i> 0 <= i && i < result@.len() && result[i].goal == goal)]
+#[ensures(result@.len() >= deadlines@.len())]
+#[ensures(forall<i> 0 <= i && i < deadlines@.len() ==> result[i] == deadlines[i])]
+fn with_deadline(deadlines: Vec<GoalDeadline>, goal: GoalId, now: Time, limit: Time) -> Vec<GoalDeadline> {
+    if limit == 0 {
+        return deadlines;
+    }
+    let mut k = 0;
+    #[invariant(k@ <= deadlines@.len())]
+    while k < deadlines.len() {
+        if deadlines[k].goal == goal {
+            return deadlines;
+        }
+        k += 1;
+    }
+    let _old = snapshot! { deadlines };
+    let mut deadlines = deadlines;
+    deadlines.push(GoalDeadline { goal, at: add(now, limit) });
+    proof_assert! { deadlines[_old@.len()].goal == goal };
+    deadlines
+}
+
+/// Every open call on a Goal whose deadline has passed is answered with the
+/// most informative outcome of what its race gave, and unresolved if it gave
+/// nothing (R1.5 criterion 9). Its Jobs are cancelled, and its solvers on
+/// this machine are stopped (criterion 17).
+#[ensures((^s).goals == s.goals && (^s).verdicts == s.verdicts && (^s).phase == s.phase)]
+#[ensures((^s).deadlines == s.deadlines)]
+#[ensures(forall<i> 0 <= i && i < (^s).calls@.len() ==> !(exists<d> 0 <= d && d < s.deadlines@.len()
+    && s.deadlines[d].goal == (^s).calls[i].goal && s.deadlines[d].at@ <= now@))]
+fn end_overdue(s: &mut State, now: Time, effects: &mut Vec<Effect>) {
+    let _old = snapshot! { *s };
+    let mut ended: u64 = 0;
+    let mut k = 0;
+    #[invariant(k@ <= s.calls@.len() && ended@ <= u64::MAX@)]
+    #[invariant(s.goals == _old.goals && s.verdicts == _old.verdicts && s.phase == _old.phase)]
+    #[invariant(s.deadlines == _old.deadlines)]
+    #[invariant(forall<i> 0 <= i && i < k@ ==> !(exists<d> 0 <= d && d < _old.deadlines@.len()
+        && _old.deadlines[d].goal == s.calls[i].goal && _old.deadlines[d].at@ <= now@))]
+    while k < s.calls.len() {
+        if overdue(&s.deadlines, s.calls[k].goal, now) {
+            let call = s.calls.remove(k);
+            match call.place {
+                Place::Local => {
+                    effects.push(Effect::CancelLocal { rid: call.rid });
+                    if s.local_running > 0 {
+                        s.local_running -= 1;
+                    }
+                }
+                Place::Remote => {
+                    cancel_jobs(&call, effects);
+                    if call.racer {
+                        effects.push(Effect::CancelLocal { rid: call.rid });
+                        if s.local_running > 0 {
+                            s.local_running -= 1;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            effects.push(Effect::Answer { rid: call.rid, reply: reply_of(most_informative(&call.lost)) });
+            ended = add(ended, 1);
+        } else {
+            k += 1;
+        }
+    }
+    if ended > 0 {
+        // Only now, so that no solver starts for a call that ends here.
+        start_queued(s, effects);
+    }
+}
+
+/// The numbers of the Jobs that replace these: the Job number `n` of a race
+/// of `seeds` members is of the member `n % seeds`, so a Job and its
+/// replacement are of one member, and no number comes twice.
+#[ensures(result@.len() == jobs@.len())]
+#[ensures(forall<i> 0 <= i && i < jobs@.len() && jobs[i]@ + seeds@ <= u64::MAX@ ==> result[i]@ == jobs[i]@ + seeds@)]
+fn replacements(jobs: &Vec<u64>, seeds: u64) -> Vec<u64> {
+    let mut all: Vec<u64> = Vec::new();
+    let mut k = 0;
+    #[invariant(k@ <= jobs@.len() && all@.len() == k@)]
+    #[invariant(forall<i> 0 <= i && i < k@ && jobs[i]@ + seeds@ <= u64::MAX@ ==> all[i]@ == jobs[i]@ + seeds@)]
+    while k < jobs.len() {
+        all.push(add(jobs[k], seeds));
+        k += 1;
+    }
+    all
+}
+
+/// The Coordinator welcomes the Session. If it is another start of it than
+/// the last one, or the Session is on another connection, nobody holds the
+/// open Jobs any more: each gets one replacement with a number of its own
+/// and the same Solver_Configuration (R1.6 criterion 9). The deadline of the
+/// race stays.
+#[ensures((^s).goals == s.goals && (^s).verdicts == s.verdicts && (^s).phase == s.phase)]
+#[ensures((^s).joined == Some(joined) && (^s).calls@.len() == s.calls@.len())]
+#[ensures(s.joined == Some(joined) || s.joined == None && joined.connection@ == 0
+    ==> (^s).calls == s.calls && ^effects == *effects)]
+fn rejoin(s: &mut State, joined: Joined, effects: &mut Vec<Effect>) {
+    let changed = match s.joined {
+        Some(before) => before.connection != joined.connection || before.incarnation != joined.incarnation,
+        // What was submitted before any welcome went out on connection 0.
+        None => joined.connection != 0,
+    };
+    s.joined = Some(joined);
+    if !changed {
+        return;
+    }
+    let _old = snapshot! { *s };
+    let mut k = 0;
+    #[invariant(k@ <= s.calls@.len() && s.calls@.len() == _old.calls@.len())]
+    #[invariant(s.goals == _old.goals && s.verdicts == _old.verdicts && s.phase == _old.phase)]
+    #[invariant(s.joined == _old.joined)]
+    while k < s.calls.len() {
+        if s.calls[k].place == Place::Remote {
+            let rid = s.calls[k].rid;
+            let jobs = replacements(&s.calls[k].jobs, s.config.seeds);
+            let mut j = 0;
+            #[invariant(j@ <= jobs@.len())]
+            while j < jobs.len() {
+                effects.push(Effect::Submit { rid, seed: jobs[j] });
+                j += 1;
+            }
+            s.calls[k].jobs = jobs;
+        }
+        k += 1;
+    }
+}
+
 /// Moves queued calls to free local solver slots, oldest first.
 #[ensures((^s).goals == s.goals && (^s).verdicts == s.verdicts && (^s).phase == s.phase)]
 #[ensures((^s).calls@.len() == s.calls@.len())]
+#[ensures((^s).deadlines == s.deadlines)]
+#[ensures(forall<i> 0 <= i && i < s.calls@.len() ==> (^s).calls[i].goal == s.calls[i].goal)]
 fn start_queued(s: &mut State, effects: &mut Vec<Effect>) {
     let _old = snapshot! { *s };
     let mut k = 0;
     #[invariant(k@ <= s.calls@.len())]
     #[invariant(s.calls@.len() == _old.calls@.len())]
     #[invariant(s.goals == _old.goals && s.verdicts == _old.verdicts && s.phase == _old.phase)]
+    #[invariant(s.deadlines == _old.deadlines)]
+    #[invariant(forall<i> 0 <= i && i < _old.calls@.len() ==> s.calls[i].goal == _old.calls[i].goal)]
     while k < s.calls.len() && s.local_running < s.config.local_jobs {
         if s.calls[k].place == Place::Queued {
             s.calls[k].place = Place::Local;
@@ -928,6 +1112,15 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
                 }
             };
             let remote = s.cluster && escalated;
+            if escalated && (s.cluster || s.fell_back) {
+                s.deadlines = with_deadline(s.deadlines, goal, now, s.config.goal_limit);
+                if overdue(&s.deadlines, goal, now) {
+                    // The Goal has its answer: no run changes it.
+                    s.calls.remove(k);
+                    effects.push(Effect::Answer { rid, reply: reply_of(Outcome::Unresolved) });
+                    return done(s, effects, TlaAction::PrintFacts);
+                }
+            }
             // A call that the lost Cluster would have answered, under the
             // fallback `unresolved` (R1.6 criterion 6): it is not run.
             if s.config.fallback_unresolved && s.fell_back && escalated {
@@ -1016,8 +1209,8 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
             conclude(s, k, evidence, None, member, TlaAction::LocalExit)
         }
         Input::RemoteResult {
-            rid, seed, prover, evidence, signature_valid, registered, revoked, velocity, local_micros,
-            imports_consistent, ..
+            rid, seed, prover, evidence, signature_valid, registered, revoked, velocity, reference_micros,
+            local_micros, imports_consistent, ..
         } => {
             let k = match find_call(&s.calls, rid) {
                 Some(k) => k,
@@ -1040,9 +1233,7 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
                 submitted: prover == s.calls[k].prover,
                 // The local time limit that the call's reference limit and
                 // the Worker's Calibration give (R1.4 criterion 6).
-                // A Result names no reference limit of its own, so the
-                // submitted one is the only one there is.
-                limits_consistent: limits_match(s.calls[k].micros, s.calls[k].micros, velocity, local_micros),
+                limits_consistent: limits_match(s.calls[k].micros, reference_micros, velocity, local_micros),
                 imports_consistent,
             };
             // Anyone on the path can send a Result that does not end its Job.
@@ -1077,6 +1268,14 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
             }
             effects.push(Effect::Answer { rid, reply: Reply::NoResult });
             done(s, effects, TlaAction::CancelCall)
+        }
+        Input::ClusterJoined { now, connection, incarnation } => {
+            if !s.cluster {
+                return discard(s);
+            }
+            s.heard = now;
+            rejoin(&mut s, Joined { connection, incarnation }, &mut effects);
+            done(s, effects, TlaAction::ClusterJoined)
         }
         Input::ClusterLost { .. } => {
             if !s.cluster {
@@ -1123,6 +1322,7 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
             done(s, effects, TlaAction::Heartbeat)
         }
         Input::Tick { now } => {
+            end_overdue(&mut s, now, &mut effects);
             if s.cluster {
                 // A silent Coordinator is a lost Cluster (R1.6 criterion 4).
                 let limit = s.config.silence_limit;
@@ -1177,6 +1377,8 @@ impl Machine for FrontEnd {
         State {
             config: cfg.clone(),
             phase: Phase::Idle,
+            joined: None,
+            deadlines: Vec::new(),
             cluster: false,
             fell_back: false,
             goals: Vec::new(),

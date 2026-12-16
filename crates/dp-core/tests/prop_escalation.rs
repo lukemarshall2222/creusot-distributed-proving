@@ -110,6 +110,7 @@ fn config(o: Options) -> Config {
         seeds: o.seeds,
         fast_remote: false,
         job_margin: 10,
+        goal_limit: 0,
         local_racer: o.local_racer,
         certify: o.certify,
         silence_limit: 0,

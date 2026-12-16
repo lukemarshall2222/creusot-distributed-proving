@@ -119,6 +119,11 @@ pub struct ClusterOptions {
     pub job_margin_seconds: Option<f64>,
     pub silence_seconds: Option<f64>,
     pub beat_seconds: Option<f64>,
+    /// How long the Front_End waits for a connection to the Coordinator.
+    pub connect_seconds: Option<f64>,
+    /// How long after its escalation a Goal has its answer at the latest;
+    /// zero: no such bound.
+    pub goal_seconds: Option<f64>,
     /// The fallback option; `local` when absent.
     pub fallback: Option<Fallback>,
 }
@@ -223,6 +228,8 @@ impl ProjectConfig {
         })?;
         for (name, value) in [
             ("cluster.job_margin_seconds", config.cluster.job_margin_seconds),
+            ("cluster.connect_seconds", config.cluster.connect_seconds),
+            ("cluster.goal_seconds", config.cluster.goal_seconds),
             ("cluster.silence_seconds", config.cluster.silence_seconds),
             ("cluster.beat_seconds", config.cluster.beat_seconds),
             ("local.fast_pass_seconds", config.local.fast_pass_seconds),

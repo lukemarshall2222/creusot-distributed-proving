@@ -97,7 +97,7 @@ struct Seen {
 /// from the offers and submissions that it was sent.
 fn check_run(inputs: &[Input]) -> Result<Seen, TestCaseError> {
     let mut state = Coordinator::init(&coord::Config {
-        silence_limit: 1_000_000, beat_period: 1_000_000, retries: 2, serial: 0, incarnation: 1, registry: Vec::new(),
+        silence_limit: 1_000_000, front_end_silence: 1_000_000, beat_period: 1_000_000, retries: 2, serial: 0, incarnation: 1, registry: Vec::new(),
     });
     let mut seen = Seen::default();
     // The last offer of each connection, and each Job as it was submitted.
@@ -208,7 +208,7 @@ proptest! {
     ) {
         let local_micros = wrong.unwrap_or(scale(micros, velocity));
         let mut state = FrontEnd::init(&frontend::Config {
-            local_jobs: 1, seeds: 1, fast_remote: false, job_margin: 10, local_racer: false, certify: false,
+            local_jobs: 1, seeds: 1, fast_remote: false, job_margin: 10, goal_limit: 0, local_racer: false, certify: false,
             silence_limit: 0, beat_period: u64::MAX, certify_all: false, fallback_unresolved: false,
             stop_on_invalid: false,
             unpatched: vec![dp_core::verdict::UnpatchedSolver { prover: 1, version: 1, binary_hash: h(1) }],
@@ -222,7 +222,7 @@ proptest! {
             frontend::Input::PrintFacts { now: 0, rid: 1, task_count: 1 },
             frontend::Input::RemoteResult {
                 now: 0, rid: 1, seed: 0, prover: 1, evidence: e, signature_valid: true, registered: true,
-                revoked: false, velocity, local_micros, imports_consistent: true,
+                revoked: false, velocity, reference_micros: micros, local_micros, imports_consistent: true,
             },
         ] {
             let out = frontend::step(state, input);

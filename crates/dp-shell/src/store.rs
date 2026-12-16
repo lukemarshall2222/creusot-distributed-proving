@@ -94,6 +94,15 @@ pub fn read_text(files: &mut dyn Files, path: &Path) -> io::Result<String> {
     String::from_utf8(files.read_file(path)?).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "the file is not text"))
 }
 
+/// Writes a new file that holds a secret key: only its owner can read it,
+/// and a file that is there already, which is somebody's key, stays.
+pub fn write_secret(path: &Path, text: &str) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
+}
+
 /// The file system, as a file store.
 pub struct OsFiles;
 
@@ -164,6 +173,18 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"two");
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_secret_is_its_owners_and_is_not_written_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("dp-store-secret-{}", std::process::id()));
+        let _ = fs::remove_file(&path);
+        write_secret(&path, "one").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(write_secret(&path, "two").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&path).unwrap(), b"one");
+        fs::remove_file(&path).unwrap();
     }
 
     /// P5.4.5: a writer that is ended at any step leaves the file as it

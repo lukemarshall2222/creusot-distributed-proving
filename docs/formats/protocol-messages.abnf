@@ -1,17 +1,25 @@
 ; The messages of the dp protocol (R1.1, R1.5 to R1.7): what the Front_End,
-; the Coordinator, the Workers and the operator's tool send each other,
-; one canonical S-expression after the other on a connection. Codec:
-; crates/dp-formats/src/cluster.rs (`Message`). A message that is not the
-; canonical print of the value that it reads as is discarded.
+; the Coordinator, the Workers and the operator's tool send each other.
+; Codec: crates/dp-formats/src/cluster.rs (`Envelope`, `Message`). Each
+; message goes with an identifier that no other message of its sender on
+; the connection has, so that a copy is recognized (R1.6 criterion 11). A
+; message that is not the canonical print of the value that it reads as is
+; discarded. A connection carries nothing but envelopes.
 
-message         = frontend-hello / worker-hello / submit / assign / heartbeat / idle / running / cancel
-                / result-message / failed / no-eligible-worker / status-request / welcome / status
-                / operator / operator-result / revocation
+envelope        = "(" number message ")"
+
+message         = frontend-hello / challenge / worker-hello / submit / blob / blob-request / assign
+                / heartbeat / idle / running / cancel / result-message / failed / cancelled / not-running
+                / no-eligible-worker / status-request / status / welcome
+                / operator / operator-result / registry-message / revocation
 
 frontend-hello  = "(" %s"14:frontend-hello" text ")"            ; the Session
-worker-hello    = "(" %s"12:worker-hello" text "(" *offer ")" ")"
+challenge       = "(" %s"9:challenge" hash ")"                  ; random bytes, new for every connection
+worker-hello    = "(" %s"12:worker-hello" text "(" *offer ")" signature ")" ; the Worker
 offer           = "(" text hash number ")"                      ; a prover, the hash of the Worker's binary for it and its Calibration
 submit          = "(" %s"6:submit" job ")"
+blob            = "(" %s"4:blob" bytes bytes ")"                ; what identifies the Driver, and the Printed_Goal
+blob-request    = "(" %s"12:blob-request" hash ")"              ; the Task_Hash of the blob
 assign          = "(" %s"6:assign" "(" job ")" number number ")" ; the local time limit and the Calibration it was scaled with
 heartbeat       = "(" %s"9:heartbeat" ")"
 idle            = "(" %s"4:idle" ")"
@@ -19,41 +27,68 @@ running         = "(" %s"7:running" text ")"                    ; the Job that t
 cancel          = "(" %s"6:cancel" text ")"                     ; the Job
 result-message  = "(" %s"6:result" result-fields signature ")"  ; result-message.abnf
 failed          = "(" %s"6:failed" text text ")"                ; the Job and the reason
+cancelled       = "(" %s"9:cancelled" text ")"                  ; the Job, which was stopped
+not-running     = "(" %s"11:not-running" text ")"               ; the Job of a cancellation, which does not run here
 no-eligible-worker = "(" %s"18:no-eligible-worker" text ")"      ; the Job, which stays in the queue
 status-request  = "(" %s"14:status-request" ")"
+status          = "(" %s"6:status" status-report ")"            ; status-report.abnf
 welcome         = "(" %s"7:welcome" number ")"                  ; the incarnation of the Coordinator
 operator        = "(" %s"8:operator" command signature ")"
-operator-result = "(" %s"15:operator-result" number (%s"5:taken" / %s"7:refused") ")"
-revocation      = "(" %s"10:revocation" command signature ")"   ; as the operator signed it
+operator-result = "(" %s"15:operator-result" (%s"5:taken" / %s"7:refused") text ")" ; why it was refused
+registry-message = "(" %s"8:registry" registry signature ")"    ; worker-registry.abnf
+revocation      = "(" %s"10:revocation" credential signature ")" ; worker-registry.abnf
+
+; The signatures are Ed25519. The Worker signs its hello over the print of
+; `("dp/sig/hello/v1" challenge-hash worker (offers))`, the operator a
+; command over the print of `("dp/sig/operator/v1" command)`.
 
 ; The fields of a Job, in a `submit` directly and in an `assign` as a list.
 job             = (%s"5:prove" / %s"7:certify")
                   text                 ; the Job: the Session and a number
+                  text hash            ; its goal path and its Goal_Hash
                   text                 ; the prover
                   "(" *hash ")"        ; the binaries of it that the Lock_File lists
-                  bytes                ; what identifies the Driver
+                  hash                 ; the Task_Hash, which names the blob
                   text                 ; the extension of the prover's input file
                   number               ; the reference time limit in microseconds
                   optional-number      ; the seed
-                  bytes                ; the Printed_Goal
 
-; An operator command (R1.7): serial number, operation, Worker. The
-; signature is Ed25519 over the print of `("dp/sig/operator/v1" command)`.
-command         = "(" number (%s"8:register" / %s"5:drain" / %s"6:remove" / %s"6:revoke") text ")"
+; An operator command (R1.7): serial number, operation, Worker.
+command         = "(" number (%s"8:register" / %s"5:drain" / %s"6:remove") text ")"
 
-status          = "(" %s"6:status"
+registry        = "(" number "(" *registered ")" ")"            ; the version and the Workers
+registered      = "(" text key ")"                              ; no identity is there twice
+credential      = "(" text key ")"                              ; the Worker and the key that is revoked
+key             = %s"32:" 32OCTET                               ; an Ed25519 verification key
+
+status-report   = "(" %s"13:status-report"
                       number               ; the incarnation of the Coordinator
-                      "(" *worker-status ")"
-                      number               ; Jobs that wait for a Worker
+                      optional-number      ; the version of the Worker registry in use
+                      "(" *worker-status ")"  ; every registered Worker
+                      "(" *job-status ")"  ; every queued and every running Job
                       number               ; Front_Ends that are connected
                   ")"
 worker-status   = "(" text                 ; the Worker
-                      "(" [text] ")"       ; the Job that it runs
-                      (%s"8:draining" / %s"7:serving")
-                      "(" *text ")"        ; its provers
+                      flag flag flag flag  ; connected, eligible, drained, revoked
+                      number               ; the number of Jobs that it runs
+                      "(" *offer ")"       ; what it offered when it joined
                   ")"
+job-status      = "(" text                 ; the Job
+                      text hash            ; its goal path and its Goal_Hash
+                      text                 ; the prover
+                      "(" *hash ")"        ; the binaries of it that the Lock_File lists
+                      optional-number      ; the seed
+                      number               ; the reference time limit in microseconds
+                      place
+                  ")"
+place           = "(" %s"6:queued" ")"
+                / "(" %s"18:no-eligible-worker" ")"  ; queued, and nobody can run it
+                / "(" %s"7:running" text ")"         ; the Worker
+flag            = %s"3:yes" / %s"2:no"
 
-result-fields   = "(" text            ; the Job
+result-fields   = "(" hash            ; the identifier of the Result
+                      text            ; the Job
+                      text            ; the goal path, as the Job named it
                       hash            ; the Task_Hash of the print that was run
                       text            ; the prover
                       optional-number ; the seed of a race member
@@ -63,13 +98,15 @@ result-fields   = "(" text            ; the Job
                       end
                       bytes           ; what the solver printed
                       number          ; elapsed microseconds
-                      number          ; the Worker's Calibration
+                      hash            ; the identifier of the Worker's Calibration
+                      number          ; the Worker's Calibration in millionths
+                      number          ; the reference time limit in microseconds
                       number          ; the local time limit in microseconds
                       hash            ; the hash of the import set
                   ")"
 optional-number = "(" [number] ")"
 end             = %s"9:timed-out" / %s"6:exited"
-signature       = %s"64:" 64OCTET     ; Ed25519, over the print of result-fields
+signature       = %s"64:" 64OCTET     ; Ed25519
 
 ; Shared rules. Every value is a canonical S-expression
 ; (canonical-sexp.abnf): an atom is its length in decimal, a colon and

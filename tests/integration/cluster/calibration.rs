@@ -11,14 +11,7 @@ fn calibrated_workers_run_with_scaled_limits() {
     let s = setup(&e, "calibrated");
     sign_registry(&e, &s, &[("w1", &s.worker_keys[0]), ("w2", &s.worker_keys[1])]);
     let port = free_port();
-    let coordinator = Command::new(e.bin.join("dp-coordinator"))
-        .args(["--listen", &format!("127.0.0.1:{port}"), "--with-parent", "yes"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _guard = Guard(vec![coordinator]);
-    wait_for_port(port);
+    let _guard = start_coordinator(&e, &s, port);
     let (_workers, offers) = start_workers_with(&e, &s, port, true);
     // Both provers were calibrated: the offer states a speed for each.
     for line in &offers {

@@ -1,20 +1,35 @@
 ; The operator status report (R1.7 criteria 8, 9 and 12; design decision
-; D-20): the Coordinator's answer to a status request, one message of the
-; dp protocol. Codec: crates/dp-formats/src/cluster.rs (`Message::Status`,
-; `WorkerStatus`). The operator's tool prints it as text; the text is not
-; read back.
+; D-20): the state of the Cluster as the Coordinator gives it, in answer to
+; a status request (protocol-messages.abnf). Codec:
+; crates/dp-formats/src/status.rs (`StatusReport`). The text rendering that
+; the operator's tool prints has every value of it and is not read back.
 
-status          = "(" %s"6:status"
+status-report   = "(" %s"13:status-report"
                       number               ; the incarnation of the Coordinator
-                      "(" *worker-status ")"
-                      number               ; Jobs that wait for a Worker
+                      optional-number      ; the version of the Worker registry in use
+                      "(" *worker-status ")"  ; every registered Worker
+                      "(" *job-status ")"  ; every queued and every running Job
                       number               ; Front_Ends that are connected
                   ")"
 worker-status   = "(" text                 ; the Worker
-                      "(" [text] ")"       ; the Job that it runs
-                      (%s"8:draining" / %s"7:serving")
-                      "(" *text ")"        ; its provers
+                      flag flag flag flag  ; connected, eligible, drained, revoked
+                      number               ; the number of Jobs that it runs
+                      "(" *offer ")"       ; what it offered when it joined
                   ")"
+job-status      = "(" text                 ; the Job
+                      text hash            ; its goal path and its Goal_Hash
+                      text                 ; the prover
+                      "(" *hash ")"        ; the binaries of it that the Lock_File lists
+                      optional-number      ; the seed
+                      number               ; the reference time limit in microseconds
+                      place
+                  ")"
+place           = "(" %s"6:queued" ")"
+                / "(" %s"18:no-eligible-worker" ")"  ; queued, and nobody can run it
+                / "(" %s"7:running" text ")"         ; the Worker
+flag            = %s"3:yes" / %s"2:no"
+offer           = "(" text hash number ")"                      ; a prover, the hash of the Worker's binary for it and its Calibration
+optional-number = "(" [number] ")"
 
 ; Shared rules. Every value is a canonical S-expression
 ; (canonical-sexp.abnf): an atom is its length in decimal, a colon and

@@ -101,3 +101,24 @@ path = "../corpus_metadata/fuzz_target.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "protocol_message"
+path = "../protocol_message/fuzz_target.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "status_report"
+path = "../status_report/fuzz_target.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "worker_registry"
+path = "../worker_registry/fuzz_target.rs"
+test = false
+doc = false
+bench = false

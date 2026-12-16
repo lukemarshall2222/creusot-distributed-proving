@@ -15,7 +15,10 @@ use std::{
     time::Duration,
 };
 
-use dp_formats::{cluster::Message, sexp};
+use dp_formats::{
+    cluster::{Envelope, Message},
+    sexp,
+};
 use dp_shell::net::{Connection, Event};
 
 /// The peer: a DEALER socket that sends the frames it is given, one
@@ -71,8 +74,14 @@ fn messages() -> Vec<Message> {
     ]
 }
 
+/// The messages as they travel, with the identifiers that the first end to
+/// send them on a connection gives them.
+fn envelopes() -> Vec<Envelope> {
+    messages().into_iter().enumerate().map(|(id, message)| Envelope { id: id as u64, message }).collect()
+}
+
 fn exchange(mut connection: Connection, mut peer: std::process::Child) {
-    let sent = messages();
+    let sent = envelopes();
     let printed: Vec<Vec<u8>> = sent.iter().map(|m| sexp::print(&m.encode())).collect();
     // Peer to us.
     let mut stdin = peer.stdin.take().unwrap();
@@ -82,14 +91,14 @@ fn exchange(mut connection: Connection, mut peer: std::process::Child) {
     drop(stdin);
     for msg in &sent {
         match connection.poll(Duration::from_secs(20)) {
-            Event::Message(got) => assert_eq!(format!("{got:?}"), format!("{msg:?}")),
+            Event::Message(got) => assert_eq!(got, *msg),
             other => panic!("{other:?}"),
         }
     }
     // Us to the peer: it sees each message as one frame with the
     // canonical S-expression, and nothing else.
     for msg in &sent {
-        connection.send(msg).unwrap();
+        connection.send(&msg.message).unwrap();
     }
     let out = peer.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -139,7 +148,7 @@ fn a_zeromq_dealer_that_listens_is_a_peer() {
         text
     });
     exchange_listening(connection, child);
-    let printed: Vec<String> = messages().iter().map(|m| hex(&sexp::print(&m.encode()))).collect();
+    let printed: Vec<String> = envelopes().iter().map(|m| hex(&sexp::print(&m.encode()))).collect();
     let text = rest.join().unwrap();
     assert_eq!(text.lines().collect::<Vec<_>>(), printed);
 }
@@ -148,7 +157,7 @@ fn a_zeromq_dealer_that_listens_is_a_peer() {
 /// checks what arrives here, and that the peer ends well, which it does
 /// only after it received as many messages as were sent.
 fn exchange_listening(mut connection: Connection, mut peer: std::process::Child) {
-    let sent = messages();
+    let sent = envelopes();
     let mut stdin = peer.stdin.take().unwrap();
     for msg in &sent {
         writeln!(stdin, "{}", hex(&sexp::print(&msg.encode()))).unwrap();
@@ -156,12 +165,12 @@ fn exchange_listening(mut connection: Connection, mut peer: std::process::Child)
     drop(stdin);
     for msg in &sent {
         match connection.poll(Duration::from_secs(20)) {
-            Event::Message(got) => assert_eq!(format!("{got:?}"), format!("{msg:?}")),
+            Event::Message(got) => assert_eq!(got, *msg),
             other => panic!("{other:?}"),
         }
     }
     for msg in &sent {
-        connection.send(msg).unwrap();
+        connection.send(&msg.message).unwrap();
     }
     // The peer exits with success only after it received as many
     // messages as were sent.

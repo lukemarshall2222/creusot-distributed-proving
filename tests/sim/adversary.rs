@@ -8,8 +8,9 @@
 //! the name of a registered Worker or of a Worker that it invented; it
 //! forwards a Worker's Result unchanged, twice, with a changed answer or
 //! under another Job; it replays old Results; it reports Jobs as failed;
-//! and it sends revocations that the operator did not sign. It keeps
-//! sending heartbeats, so the Front_End has no reason to leave it.
+//! it names itself another start of the Coordinator; and it sends registries
+//! and revocations that the operator did not sign. It keeps sending
+//! heartbeats, so the Front_End has no reason to leave it.
 //!
 //! What it cannot do is sign as a registered Worker or as the operator.
 
@@ -17,14 +18,15 @@ use std::{collections::BTreeMap, time::Duration};
 
 use dp_core::calibration;
 use dp_formats::{
-    cluster::{Job, Message, Offer, Operation, ResultFields, SignedCommand, SignedResult},
-    hash,
+    cluster::{Job, Message, Offer, Registry, ResultFields, Revocation, SignedResult, TaskBlob},
+    hash::{self, Hash},
+    status::StatusReport,
 };
 use dp_shell::env::{Env, NetEvent, Peer};
 use dp_testkit::sim::{SimEnv, BINARY_HASH};
 use ed25519_dalek::SigningKey;
 
-use crate::{BEAT, WORKERS};
+use crate::{credential, BEAT, WORKERS};
 
 pub struct Adversary {
     env: SimEnv,
@@ -34,6 +36,8 @@ pub struct Adversary {
     workers: Vec<(Peer, String, Vec<Offer>)>,
     /// Every Job that the Front_End submitted.
     jobs: Vec<Job>,
+    /// The Printed_Goals that the Front_End sent.
+    blobs: BTreeMap<Hash, TaskBlob>,
     /// Every Result that a Worker sent.
     results: Vec<SignedResult>,
     last_beat: u64,
@@ -49,6 +53,7 @@ impl Adversary {
             front_end: None,
             workers: Vec::new(),
             jobs: Vec::new(),
+            blobs: BTreeMap::new(),
             results: Vec::new(),
             last_beat: 0,
             did: BTreeMap::new(),
@@ -82,8 +87,10 @@ impl Adversary {
     /// that the Front_End expects, under the name `worker`.
     fn invented(job: &Job, worker: &str) -> SignedResult {
         let fields = ResultFields {
+            result_id: hash::result_id(worker, &job.job_id, &Hash([0xad; 32]), 1),
             job_id: job.job_id.clone(),
-            task_hash: hash::task_hash(&job.goal, &job.driver, b""),
+            goal: job.goal.clone(),
+            task_hash: job.task_hash,
             prover: job.prover.clone(),
             seed: job.seed,
             binary_hash: BINARY_HASH,
@@ -92,7 +99,9 @@ impl Adversary {
             timed_out: false,
             output: b"unsat\n".to_vec(),
             elapsed_micros: 1_000,
+            calibration_id: hash::calibration_id(worker, &job.prover, &BINARY_HASH, 1_000_000),
             velocity: 1_000_000,
+            reference_micros: job.micros,
             local_micros: job.micros,
             imports_hash: hash::imports_hash(&[]),
         };
@@ -121,9 +130,9 @@ impl Adversary {
             4 => {
                 // The Job's identifier with the Printed_Goal of another Job.
                 let other = self.random(self.jobs.len() as u64) as usize;
-                let goal = self.jobs[other].goal.clone();
+                let task_hash = self.jobs[other].task_hash;
                 self.count("assigned with another goal");
-                self.assign(Job { goal, ..job }, 1);
+                self.assign(Job { task_hash, ..job }, 1);
             }
             5 => {
                 self.count("assigned with another time limit");
@@ -176,7 +185,8 @@ impl Adversary {
                 let other = self.random(self.jobs.len() as u64) as usize;
                 let mut moved = signed;
                 moved.fields.job_id = self.jobs[other].job_id.clone();
-                moved.fields.task_hash = hash::task_hash(&self.jobs[other].goal, &self.jobs[other].driver, b"");
+                moved.fields.goal = self.jobs[other].goal.clone();
+                moved.fields.task_hash = self.jobs[other].task_hash;
                 self.to_front_end(&Message::Result(moved));
             }
             6 => {
@@ -195,24 +205,48 @@ impl Adversary {
     pub fn turn(&mut self) {
         while let Some(event) = self.env.poll(Duration::ZERO) {
             match event {
-                NetEvent::Connected(_) => {}
+                NetEvent::Connected(peer) => {
+                    let nonce = self.env.random().expect("the simulated machine has random bytes");
+                    self.env.send(peer, &Message::Challenge { nonce });
+                }
                 NetEvent::Disconnected(peer) => {
                     self.workers.retain(|(p, _, _)| *p != peer);
                     if self.front_end == Some(peer) {
                         self.front_end = None;
                     }
                 }
-                NetEvent::Message(peer, msg) => match msg {
+                NetEvent::Message(peer, _, msg) => match msg {
                     Message::FrontEndHello { .. } => {
                         self.front_end = Some(peer);
                         let incarnation = self.random(1 << 20);
                         self.env.send(peer, &Message::Welcome { incarnation });
                     }
-                    Message::WorkerHello { worker, offers } => {
-                        self.workers.push((peer, worker, offers));
+                    // It takes any Worker; whether the hello answers the
+                    // challenge is nothing to it.
+                    Message::WorkerHello(hello) => {
+                        self.workers.push((peer, hello.worker, hello.offers));
                         self.env.send(peer, &Message::Welcome { incarnation: 1 });
                     }
                     Message::Submit(job) => self.submitted(job),
+                    Message::Blob(blob) => {
+                        self.blobs.insert(blob.task_hash(), blob);
+                    }
+                    Message::BlobRequest { task_hash } => {
+                        // Now and then another Printed_Goal than the one
+                        // that was asked for: the Worker asks again.
+                        let other = self.blobs.iter().find(|(hash, _)| **hash != task_hash).map(|(_, b)| b.clone());
+                        match (self.random(4), other) {
+                            (0, Some(other)) => {
+                                self.count("sent another Printed_Goal");
+                                self.env.send(peer, &Message::Blob(other));
+                            }
+                            _ => {
+                                if let Some(blob) = self.blobs.get(&task_hash).cloned() {
+                                    self.env.send(peer, &Message::Blob(blob));
+                                }
+                            }
+                        }
+                    }
                     Message::Result(signed) => self.answered(signed),
                     _ => {}
                 },
@@ -227,23 +261,41 @@ impl Adversary {
             }
             // Now and then: a revocation of an honest Worker that the
             // operator did not sign, and what else the grammar has.
-            match self.random(12) {
+            match self.random(14) {
                 0 => {
                     self.count("sent a revocation of its own");
-                    let worker = format!("w{}", WORKERS + self.random(2) as u32);
-                    let serial = self.random(100);
-                    let command = SignedCommand::sign(serial, Operation::Revoke, &worker, &Adversary::own_key());
-                    self.to_front_end(&Message::Revocation(command));
+                    let node = WORKERS + self.random(2) as u32;
+                    let revocation = Revocation::sign(&format!("w{node}"), credential(node), &Adversary::own_key());
+                    self.to_front_end(&Message::Revocation(revocation));
                 }
                 1 => {
                     self.count("sent a status report");
-                    self.to_front_end(&Message::Status { incarnation: 7, workers: Vec::new(), queued: 0, front_ends: 9 });
+                    self.to_front_end(&Message::Status(StatusReport {
+                        incarnation: 7,
+                        registry: Some(1),
+                        workers: Vec::new(),
+                        jobs: Vec::new(),
+                        front_ends: 9,
+                    }));
                 }
                 2 => {
+                    self.count("said that it is another start");
                     let incarnation = self.random(1 << 20);
                     self.to_front_end(&Message::Welcome { incarnation });
                 }
-                3 => self.to_front_end(&Message::OperatorResult { serial: 1, taken: true }),
+                3 => self.to_front_end(&Message::OperatorResult { taken: true, reason: String::new() }),
+                4 => {
+                    // A newer registry that lists the adversary's own key,
+                    // for a Worker of the registry and for one of its own.
+                    self.count("sent a registry of its own");
+                    let own = Adversary::own_key().verifying_key().to_bytes();
+                    let registry = Registry { version: 9, workers: vec![(format!("w{WORKERS}"), own), ("w666".into(), own)] };
+                    self.to_front_end(&Message::Registry(registry.signed(&Adversary::own_key())));
+                }
+                5 => {
+                    let missing = Hash([self.random(256) as u8; 32]);
+                    self.to_front_end(&Message::BlobRequest { task_hash: missing });
+                }
                 _ => {}
             }
         }

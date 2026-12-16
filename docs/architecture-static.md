@@ -15,8 +15,9 @@ Mermaid preview extension.
 
 ## 1. The programs and what surrounds them
 
-Four programs are built from this repository. Everything else in the
-picture is an external tool that the Lock_File pins.
+Five programs are built from this repository, those whose names start with
+`dp-`. Everything else in the picture is an external tool that the
+Lock_File pins.
 
 ```mermaid
 flowchart LR
@@ -31,6 +32,7 @@ flowchart LR
     end
     subgraph cluster["Cluster (optional)"]
         coord["dp-coordinator"]
+        oper["dp-operator<br/>(the operator's tool)"]
         worker["dp-worker (many)"]
         solversW["Solvers"]
     end
@@ -43,6 +45,7 @@ flowchart LR
     fe <--> files
     fe <-->|"dp protocol, TCP"| coord
     coord <-->|"dp protocol, TCP"| worker
+    oper -->|"signed registry,<br/>revocations, commands"| coord
     worker --> solversW
     replay --> files
     replay --> w3f
@@ -202,6 +205,8 @@ flowchart LR
         dispatch["dispatch<br/>frontend <-> why3find"]
         proto["protocol messages<br/>frontend, coordinator, worker"]
         result["Result message<br/>signed by the Worker"]
+        registry["Worker registry and revocations<br/>signed by the operator"]
+        status["status report<br/>coordinator -> operator"]
     end
     subgraph disk["On disk, in the project"]
         proofjson["proof.json<br/>+ dp extension per goal"]
@@ -218,6 +223,8 @@ flowchart LR
     dispatch --> sexp
     proto --> sexp
     result --> sexp
+    registry --> sexp
+    status --> sexp
     proofjson --> sexp
     cache --> sexp
     certs --> sexp

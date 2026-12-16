@@ -9,13 +9,14 @@ use std::{
     time::Duration,
 };
 
-use dp_coordinator::shell::Shell as CoordinatorShell;
+use dp_coordinator::shell::{Operator, Shell as CoordinatorShell};
 use dp_core::{coord, worker};
 use dp_formats::{
-    cluster::{Message, Operation, Registry, SignedCommand},
+    cluster::{Message, Operation, Registry, Revocation, SignedCommand},
     dispatch::{DriverAnswer, FromWhy3find, ProverInfo, ProverResult, StrategyStep, ToWhy3find},
     hash,
     lockfile::{current_platform, LockFile},
+    status::StatusReport,
 };
 use dp_frontend::session::{self, Session};
 use dp_shell::{
@@ -39,6 +40,9 @@ pub const OTHER_PROVER: &str = "cvc5@";
 pub const BEAT: u64 = 20_000;
 pub const SILENCE: u64 = 100_000;
 pub const MARGIN: u64 = 50_000;
+/// How long a Goal may take in all, unless a `Setup` says otherwise: far
+/// more than any script needs.
+pub const GOAL_LIMIT: u64 = 60_000_000;
 
 /// The record file of the Front_End, below the directory of the Session.
 pub const RECORD: &str = "record.jsonl";
@@ -292,6 +296,8 @@ pub struct Setup {
     pub stop_on_invalid: bool,
     /// The Local_Fast_Pass time budget in microseconds.
     pub fast_budget: Option<u64>,
+    /// The per-Goal time limit in microseconds (R1.5 criterion 10).
+    pub goal_limit: u64,
 }
 
 impl Setup {
@@ -308,6 +314,7 @@ impl Setup {
             fallback_unresolved: false,
             stop_on_invalid: false,
             fast_budget: None,
+            goal_limit: GOAL_LIMIT,
         }
     }
 }
@@ -321,6 +328,9 @@ pub struct Cluster {
     pub workers: BTreeMap<Node, WorkerShell<SimEnv>>,
     pub front_end: Session<SimEnv, Scripted>,
     keys: BTreeMap<Node, SigningKey>,
+    /// The Worker registry that the operator gives the Coordinator when it
+    /// starts.
+    pub registry: Registry,
     speeds: Speeds,
     /// The project directory of the simulated Session.
     pub dir: std::path::PathBuf,
@@ -362,22 +372,62 @@ fn scripted(
     }
 }
 
+fn coordinator_config() -> coord::Config {
+    coord::Config {
+        silence_limit: SILENCE,
+        front_end_silence: SILENCE,
+        beat_period: BEAT,
+        retries: 2,
+        serial: 0,
+        incarnation: 0,
+        registry: Vec::new(),
+    }
+}
+
+/// What the operator gives a Coordinator that starts.
+fn operator(registry: &Registry) -> Operator {
+    Operator {
+        signing: Some(operator_key().verifying_key()),
+        command: Some(command_key().verifying_key()),
+        registry: Some(registry.signed(&operator_key())),
+    }
+}
+
 /// A Coordinator that keeps its state in `state`, if one is given.
-fn coordinator_shell(world: &Rc<RefCell<World>>, state: Option<std::path::PathBuf>) -> CoordinatorShell<SimEnv> {
-    let config = coord::Config { silence_limit: SILENCE, beat_period: BEAT, retries: 2, serial: 0, incarnation: 0, registry: Vec::new() };
+fn coordinator_shell(
+    world: &Rc<RefCell<World>>,
+    registry: &Registry,
+    state: Option<std::path::PathBuf>,
+) -> CoordinatorShell<SimEnv> {
     CoordinatorShell::with_state(
         SimEnv::new(world, COORDINATOR),
-        config,
+        coordinator_config(),
         TraceWriter::in_memory("coordinator", 200),
-        Some(operator_key().verifying_key()),
+        operator(registry),
         state,
     )
     .expect("the Coordinator's state file is readable")
 }
 
-/// The operator's signing key of every simulated Cluster.
+/// The operator signing key of every simulated Cluster: it signs the Worker
+/// registry and the revocations.
 pub fn operator_key() -> SigningKey {
     SigningKey::from_bytes(&[7; 32])
+}
+
+/// The operator command key: it signs the other commands.
+pub fn command_key() -> SigningKey {
+    SigningKey::from_bytes(&[8; 32])
+}
+
+/// The revocation of the credential that a Worker is registered with.
+pub fn revocation(node: Node, signer: &SigningKey) -> Revocation {
+    Revocation::sign(&format!("w{node}"), credential(node), signer)
+}
+
+/// The verification key that the registry lists for a Worker.
+pub fn credential(node: Node) -> [u8; 32] {
+    key(node, 1).verifying_key().to_bytes()
 }
 
 /// The signing key of a registered Worker, for a test that has it lie.
@@ -411,9 +461,22 @@ impl Cluster {
     }
 
     pub fn with(seed: u64, faults: Faults, workers: u32, strangers: u32, script: Vec<Call>, setup: Setup) -> Cluster {
+        let mut cluster = Cluster::build(seed, faults, workers, strangers, script, setup);
+        // The Workers join before the Session makes its first call, as in a
+        // Cluster that was there before it. (With longer delays than those
+        // of `Faults::none`, they join during the Session.)
+        for _ in 0..4 {
+            cluster.settle(false);
+            cluster.world.borrow_mut().advance(Faults::none().max_delay);
+        }
+        cluster
+    }
+
+    /// The machines, before any of them took a turn.
+    fn build(seed: u64, faults: Faults, workers: u32, strangers: u32, script: Vec<Call>, setup: Setup) -> Cluster {
         let Setup {
             seeds, speeds, portfolio, first_pass_on_cluster, other_prints, certify, local_member, cache,
-            fallback_unresolved, stop_on_invalid, fast_budget,
+            fallback_unresolved, stop_on_invalid, fast_budget, goal_limit,
         } = setup;
         let world = World::new(seed, faults);
         world.borrow_mut().listen(COORDINATOR, ADDRESS);
@@ -421,7 +484,7 @@ impl Cluster {
         let nodes: Vec<Node> = (0..workers).map(|i| WORKERS + i).collect();
         let registry = Registry {
             version: 1,
-            workers: nodes.iter().map(|n| (format!("w{n}"), key(*n, 1).verifying_key().to_bytes())).collect(),
+            workers: nodes.iter().map(|n| (format!("w{n}"), credential(*n))).collect(),
         };
         let keys: BTreeMap<Node, SigningKey> = nodes
             .iter()
@@ -434,7 +497,7 @@ impl Cluster {
             std::process::id(),
             NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
         ));
-        let coordinator = Some(coordinator_shell(&world, Some(dir.join("coordinator.state"))));
+        let coordinator = Some(coordinator_shell(&world, &registry, Some(dir.join("coordinator.state"))));
         let (lock, lock_hash) = lock(certify);
         let config = session::Config {
             why3find: Default::default(),
@@ -445,11 +508,13 @@ impl Cluster {
             jobs: 2,
             cluster: Some(session::Cluster {
                 address: ADDRESS.into(),
-                registry,
+                registry: registry.clone(),
                 operator: operator_key().verifying_key(),
             }),
             job_margin: Duration::from_micros(MARGIN),
             silence_limit: Duration::from_micros(SILENCE),
+            connect_limit: Duration::from_micros(SILENCE),
+            goal_limit: Duration::from_micros(goal_limit),
             beat_period: Duration::from_micros(BEAT),
             // Every Session of the simulation records its runs, as a
             // measurement run does.
@@ -500,6 +565,7 @@ impl Cluster {
             workers: BTreeMap::new(),
             front_end,
             keys,
+            registry,
             speeds,
             dir,
             session_config: config,
@@ -517,7 +583,7 @@ impl Cluster {
     /// A Cluster whose Coordinator is an adversary (`adversary.rs`), with
     /// `workers` honest Workers.
     pub fn adversarial(seed: u64, workers: u32, script: Vec<Call>) -> Cluster {
-        let mut cluster = Cluster::new(seed, Faults::none(), workers, 0, script, 1);
+        let mut cluster = Cluster::build(seed, Faults::none(), workers, 0, script, Setup::plain());
         // The Coordinator has not taken a turn: what the others sent to
         // its node is read by the adversary.
         cluster.coordinator = None;
@@ -545,7 +611,7 @@ impl Cluster {
 
     pub fn start_coordinator(&mut self) {
         self.world.borrow_mut().restart(COORDINATOR);
-        self.coordinator = Some(coordinator_shell(&self.world, Some(self.dir.join("coordinator.state"))));
+        self.coordinator = Some(coordinator_shell(&self.world, &self.registry, Some(self.dir.join("coordinator.state"))));
     }
 
     pub fn start_worker(&mut self, node: Node) {
@@ -571,16 +637,12 @@ impl Cluster {
     /// Starts the Coordinator again, from an empty state, with a complete
     /// trace of its steps in the file `path` of its simulated machine.
     pub fn trace_coordinator(&mut self, path: &str) {
-        let config = coord::Config { silence_limit: SILENCE, beat_period: BEAT, retries: 2, serial: 0, incarnation: 0, registry: Vec::new() };
         let mut env = SimEnv::new(&self.world, COORDINATOR);
         let trace = TraceWriter::to_file(&mut env, "coordinator", path.into(), dp_shell::trace::Retention::Complete)
             .expect("the trace file can be written");
-        self.coordinator = Some(CoordinatorShell::new(
-            env,
-            config,
-            trace,
-            Some(operator_key().verifying_key()),
-        ));
+        self.coordinator = Some(
+            CoordinatorShell::new(env, coordinator_config(), trace, operator(&self.registry)).expect("no state file"),
+        );
     }
 
     /// The node stops. Its shell and everything it knew are gone.
@@ -595,6 +657,12 @@ impl Cluster {
 
     /// Lets every node take its turns at the current time.
     fn turns(&mut self) {
+        self.settle(true);
+    }
+
+    /// `session`: the Front_End takes turns too.
+    fn settle(&mut self, session: bool) {
+        let front_end = session && !self.front_end_down;
         loop {
             if let Some(coordinator) = &mut self.coordinator {
                 coordinator.turn(Duration::ZERO).expect("simulated turn");
@@ -605,14 +673,14 @@ impl Cluster {
             for worker in self.workers.values_mut() {
                 worker.turn(Duration::ZERO).expect("simulated turn");
             }
-            if !self.front_end_down {
+            if front_end {
                 self.front_end.turn(Duration::ZERO).expect("simulated turn");
             }
-            let waiting = (!self.front_end_down && self.front_end.bridge.pending()) || {
+            let waiting = (front_end && self.front_end.bridge.pending()) || {
                 let world = self.world.borrow();
                 ((self.coordinator.is_some() || self.adversary.is_some()) && world.pending(COORDINATOR))
                     || self.workers.keys().any(|n| world.pending(*n))
-                    || (!self.front_end_down && world.pending(FRONT_END))
+                    || (front_end && world.pending(FRONT_END))
             };
             if !waiting {
                 return;
@@ -630,40 +698,54 @@ impl Cluster {
         self.turns();
     }
 
-    /// Sends an operator command about a Worker, signed with `key`, and
-    /// runs the Cluster for a moment. Returns whether the Coordinator took
-    /// the command.
-    pub fn operate(&mut self, serial: u64, operation: Operation, worker: Node, key: &SigningKey) -> bool {
+    /// Sends a message from the operator's machine, runs the Cluster for a
+    /// moment, and returns what the Coordinator answered.
+    pub fn ask(&mut self, msg: &Message) -> Vec<Message> {
         let mut env = SimEnv::new(&self.world, OPERATOR);
-        let peer = env.connect(ADDRESS).expect("the Coordinator listens");
-        env.send(peer, &Message::Operator(SignedCommand::sign(serial, operation, &format!("w{worker}"), key)));
+        let peer = env.connect(ADDRESS, Duration::ZERO).expect("the Coordinator listens");
+        env.send(peer, msg);
         let until = self.now() + 2_000;
         self.run_until(until);
-        let mut taken = false;
+        let mut answers = Vec::new();
         while let Some(event) = env.poll(Duration::ZERO) {
-            if let NetEvent::Message(_, Message::OperatorResult { taken: t, .. }) = event {
-                taken = t;
+            match event {
+                NetEvent::Message(_, _, Message::Challenge { .. }) => {}
+                NetEvent::Message(_, _, msg) => answers.push(msg),
+                _ => {}
             }
         }
         env.close(peer);
-        taken
+        answers
+    }
+
+    fn taken(&mut self, msg: &Message) -> bool {
+        self.ask(msg).iter().any(|answer| matches!(answer, Message::OperatorResult { taken: true, .. }))
+    }
+
+    /// Sends an operator command about a Worker, signed with `key`. Returns
+    /// whether the Coordinator took it.
+    pub fn operate(&mut self, serial: u64, operation: Operation, worker: Node, key: &SigningKey) -> bool {
+        self.taken(&Message::Operator(SignedCommand::sign(serial, operation, &format!("w{worker}"), key)))
+    }
+
+    /// Revokes the credential of a Worker, signed with `key`. Returns
+    /// whether the Coordinator took the revocation.
+    pub fn revoke(&mut self, worker: Node, key: &SigningKey) -> bool {
+        self.taken(&Message::Revocation(revocation(worker, key)))
+    }
+
+    /// Gives the Coordinator another registry, signed with `key`. Returns
+    /// whether it took the registry.
+    pub fn publish(&mut self, registry: &Registry, key: &SigningKey) -> bool {
+        self.taken(&Message::Registry(registry.signed(key)))
     }
 
     /// Asks the Coordinator for its status report.
-    pub fn status(&mut self) -> Option<Message> {
-        let mut env = SimEnv::new(&self.world, OPERATOR);
-        let peer = env.connect(ADDRESS).expect("the Coordinator listens");
-        env.send(peer, &Message::StatusRequest);
-        let until = self.now() + 2_000;
-        self.run_until(until);
-        let mut report = None;
-        while let Some(event) = env.poll(Duration::ZERO) {
-            if let NetEvent::Message(_, status @ Message::Status { .. }) = event {
-                report = Some(status);
-            }
-        }
-        env.close(peer);
-        report
+    pub fn status(&mut self) -> Option<StatusReport> {
+        self.ask(&Message::StatusRequest).into_iter().find_map(|answer| match answer {
+            Message::Status(report) => Some(report),
+            _ => None,
+        })
     }
 
     /// A file of a node's simulated store.

@@ -1,5 +1,6 @@
-//! The messages of the cluster protocol, the Result message among them
-//! (R1.3 criterion 8): everything that arrives from the Coordinator.
+//! The Result message (R1.3 criterion 8): what a Worker signed, and the
+//! Coordinator passed on. The other messages have a target of their own
+//! (`protocol_message`).
 //!
 //! - The S-expression parser is strict: what it accepts is exactly the
 //!   canonical print of the value.
@@ -17,9 +18,7 @@ use dp_core::{
     verdict::{self, accept_remote, Acceptance, Context, RemoteFacts},
 };
 use dp_formats::{
-    cluster::{
-        Job, JobKind, Message, Offer, Operation, Registry, ResultFields, SignedCommand, SignedResult, WorkerStatus,
-    },
+    cluster::{Message, Registry, ResultFields, SignedResult},
     hash::{imports_hash, Hash},
     sexp,
 };
@@ -46,7 +45,7 @@ fn accept(signed: &SignedResult) -> (Acceptance, RemoteFacts) {
     let f = &signed.fields;
     let submitted = f.job_id == "s1/7/0" && f.prover == "z3@4.13" && f.seed == Some(3);
     let facts = RemoteFacts {
-        limits_consistent: limits_match(MICROS, MICROS, f.velocity, f.local_micros),
+        limits_consistent: limits_match(MICROS, f.reference_micros, f.velocity, f.local_micros),
         ..result_facts(signed, authority, submitted)
     };
     let fields = verdict::ResultFields {
@@ -90,6 +89,7 @@ pub fn run(data: &[u8]) {
         // A registered Worker that signs whatever it likes.
         let f = &signed.fields;
         let limits = f.velocity > 0
+            && f.reference_micros == MICROS
             && u128::from(f.local_micros)
                 == (u128::from(MICROS) * u128::from(f.velocity) / 1_000_000).min(u128::from(u64::MAX));
         let bound = f.worker == "w1"
@@ -104,7 +104,9 @@ pub fn run(data: &[u8]) {
 
 fn result() -> SignedResult {
     let fields = ResultFields {
+        result_id: Hash([3; 32]),
         job_id: "s1/7/0".into(),
+        goal: "a.mlw/T/g".into(),
         task_hash: Hash([1; 32]),
         prover: "z3@4.13".into(),
         seed: Some(3),
@@ -114,7 +116,9 @@ fn result() -> SignedResult {
         timed_out: false,
         output: b"unsat\n".to_vec(),
         elapsed_micros: 1234,
+        calibration_id: Hash([4; 32]),
         velocity: 1_000_000,
+        reference_micros: MICROS,
         local_micros: MICROS,
         imports_hash: imports_hash(&[]),
     };
@@ -122,41 +126,5 @@ fn result() -> SignedResult {
 }
 
 pub fn seeds() -> Vec<Vec<u8>> {
-    let job = Job {
-        kind: JobKind::Prove,
-        job_id: "s1/7/0".into(),
-        prover: "z3@4.13".into(),
-        binaries: vec![Hash([2; 32]), Hash([4; 32])],
-        driver: b"driver".to_vec(),
-        extension: ".smt2".into(),
-        micros: 5_000_000,
-        seed: None,
-        goal: b"(assert false)\n(check-sat)\n".to_vec(),
-    };
-    let command = SignedCommand::sign(4, Operation::Revoke, "w1", &key());
-    let messages = vec![
-        Message::Result(result()),
-        Message::FrontEndHello { session: "s1".into() },
-        Message::WorkerHello { worker: "w1".into(), offers: vec![Offer { prover: "z3@4.13".into(), binary: Hash([2; 32]), velocity: 1_000_000 }] },
-        Message::Submit(job.clone()),
-        Message::Assign { job: Job { kind: JobKind::Certify, seed: Some(1), ..job }, local_micros: 9, velocity: 2 },
-        Message::Heartbeat,
-        Message::Idle,
-        Message::Running { job_id: "s1/7/0".into() },
-        Message::NoEligibleWorker { job_id: "s1/7/0".into() },
-        Message::Cancel { job_id: "s1/7/0".into() },
-        Message::Failed { job_id: "s1/7/0".into(), reason: "not run".into() },
-        Message::StatusRequest,
-        Message::Status {
-            incarnation: 2,
-            workers: vec![WorkerStatus { worker: "w1".into(), job: Some("j".into()), draining: true, provers: vec!["z3@".into()] }],
-            queued: 1,
-            front_ends: 1,
-        },
-        Message::Welcome { incarnation: 2 },
-        Message::Operator(command.clone()),
-        Message::OperatorResult { serial: 4, taken: true },
-        Message::Revocation(command),
-    ];
-    messages.iter().map(|m| sexp::print(&m.encode())).collect()
+    vec![sexp::print(&Message::Result(result()).encode())]
 }

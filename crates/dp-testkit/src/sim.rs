@@ -79,6 +79,9 @@ pub const SCRIPTED_RULE: &str = "scripted";
 struct Connection {
     /// The two ends: node and the peer number that the node knows it by.
     ends: [(Node, Peer); 2],
+    /// The number of messages that each end has sent: the identifier of the
+    /// next one. Copies that the network makes have the same one.
+    sent: [u64; 2],
     open: bool,
 }
 
@@ -272,18 +275,16 @@ impl Env for SimEnv {
 
     fn send(&mut self, peer: Peer, msg: &Message) {
         let mut w = self.world.borrow_mut();
-        let Some((other, other_peer)) = w
-            .connections
-            .iter()
-            .filter(|c| c.open)
-            .find_map(|c| match c.ends {
-                [(n, p), other] if n == self.node && p == peer => Some(other),
-                [other, (n, p)] if n == self.node && p == peer => Some(other),
-                _ => None,
-            })
-        else {
+        let mine = (self.node, peer);
+        let Some((connection, end)) = w.connections.iter_mut().filter(|c| c.open).find_map(|c| {
+            let end = c.ends.iter().position(|end| *end == mine)?;
+            Some((c, end))
+        }) else {
             return;
         };
+        let id = connection.sent[end];
+        connection.sent[end] += 1;
+        let (other, other_peer) = connection.ends[1 - end];
         w.sent += 1;
         let Faults { loss, duplicate, .. } = w.faults;
         if w.cut(self.node, other) || w.chance(loss) {
@@ -308,7 +309,7 @@ impl Env for SimEnv {
         let copies = if w.chance(duplicate) { 2 } else { 1 };
         for _ in 0..copies {
             let at = w.now + w.delay();
-            w.deliver(other, NetEvent::Message(other_peer, msg.clone()), at);
+            w.deliver(other, NetEvent::Message(other_peer, id, msg.clone()), at);
         }
     }
 
@@ -329,7 +330,7 @@ impl Env for SimEnv {
         }
     }
 
-    fn connect(&mut self, address: &str) -> io::Result<Peer> {
+    fn connect(&mut self, address: &str, _wait: Duration) -> io::Result<Peer> {
         let mut w = self.world.borrow_mut();
         let refused = || io::Error::new(io::ErrorKind::ConnectionRefused, "no such listener");
         let listener = *w.listeners.get(address).ok_or_else(refused)?;
@@ -338,10 +339,19 @@ impl Env for SimEnv {
         }
         w.next_peer += 2;
         let (mine, theirs) = (w.next_peer - 1, w.next_peer);
-        w.connections.push(Connection { ends: [(self.node, mine), (listener, theirs)], open: true });
+        w.connections.push(Connection { ends: [(self.node, mine), (listener, theirs)], sent: [0; 2], open: true });
         let at = w.now + w.delay();
         w.deliver(listener, NetEvent::Connected(theirs), at);
         Ok(mine)
+    }
+
+    fn random(&mut self) -> io::Result<Hash> {
+        let mut w = self.world.borrow_mut();
+        let mut bytes = [0; 32];
+        for word in bytes.chunks_exact_mut(8) {
+            word.copy_from_slice(&w.random().to_le_bytes());
+        }
+        Ok(Hash(bytes))
     }
 
     fn solver_binary(&mut self, program: &str) -> io::Result<(PathBuf, Hash)> {

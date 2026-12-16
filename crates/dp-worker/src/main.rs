@@ -11,7 +11,7 @@ use dp_formats::{
 };
 use dp_shell::{
     env::OsEnv,
-    store::{read_text, Files, OsFiles},
+    store::{read_text, write_secret, OsFiles},
 };
 use dp_worker::shell::{Config, Shell};
 use ed25519_dalek::SigningKey;
@@ -29,7 +29,7 @@ fn keygen(path: &str) -> Result<(), String> {
     let mut random = fs::File::open("/dev/urandom").map_err(|e| e.to_string())?;
     std::io::Read::read_exact(&mut random, &mut secret).map_err(|e| e.to_string())?;
     let key = SigningKey::from_bytes(&secret);
-    OsFiles.write_file(Path::new(path), (to_hex(&secret) + "\n").as_bytes()).map_err(|e| format!("{path}: {e}"))?;
+    write_secret(Path::new(path), &(to_hex(&secret) + "\n")).map_err(|e| format!("{path}: {e}"))?;
     println!("{}", to_hex(key.verifying_key().as_bytes()));
     Ok(())
 }

@@ -84,6 +84,8 @@ fn main() -> ExitCode {
         job_margin: options.job_margin,
         silence_limit: options.silence_limit,
         beat_period: options.beat_period,
+        connect_limit: options.connect_limit,
+        goal_limit: options.goal_limit,
         // Raw measurements for the evaluation (R6.3); not project options.
         record: std::env::var_os("DP_RECORD").map(PathBuf::from),
         portfolio_seeds: options.portfolio_seeds,

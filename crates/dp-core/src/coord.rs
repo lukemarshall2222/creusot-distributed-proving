@@ -110,6 +110,16 @@ pub struct FrontEnd {
     pub seen: Seen,
 }
 
+/// A credential that a Worker registry lists, with whether the operator
+/// revoked it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, DeepModel)]
+pub struct Listed {
+    pub worker: WorkerId,
+    pub revoked: bool,
+    /// The identity was drained while it had another credential.
+    pub drained: bool,
+}
+
 /// A registered Worker identity, connected or not.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, DeepModel)]
 pub struct Entry {
@@ -123,8 +133,11 @@ pub struct Entry {
 
 #[derive(Clone, Debug, PartialEq, Eq, DeepModel)]
 pub struct Config {
-    /// A peer that is silent for longer than this is lost (R1.6).
+    /// A Worker that is silent for longer than this is lost (R1.6 criterion
+    /// 1), and a Front_End that is silent for longer than the second (R1.6
+    /// criterion 16).
     pub silence_limit: Time,
+    pub front_end_silence: Time,
     /// How often the Coordinator sends a heartbeat to every peer.
     pub beat_period: Time,
     /// How many times a Job is given to a Worker again after an assignment
@@ -137,8 +150,9 @@ pub struct Config {
     /// peer can tell that what it submitted before is gone (R1.6 criterion
     /// 9).
     pub incarnation: u64,
-    /// What an earlier start knew of the Workers: without it a restart
-    /// would end a drain and forget a revocation.
+    /// The Workers of the registry that is held at the start, with what an
+    /// earlier start knew of them: without it a restart would end a drain
+    /// and forget a revocation.
     pub registry: Vec<Entry>,
 }
 
@@ -164,9 +178,10 @@ pub enum Input {
     /// `registered`: the identity is registered, and the credential of the
     /// connection is the registered one.
     WorkerHello { now: Time, peer: Peer, msg: MessageId, worker: WorkerId, offers: Vec<Offer>, registered: bool },
-    /// A command with the operator's name on it. `authentic`: it carries
-    /// the operator's signature. `registered`: the identity that it names
-    /// is registered, as far as the shell can tell.
+    /// A command with the operator's name on it, or a revocation.
+    /// `authentic`: it carries the signature of the key that such a command
+    /// needs. `registered`: the identity that it names is registered, for a
+    /// revocation with the credential that it names.
     Operator {
         now: Time,
         peer: Peer,
@@ -176,6 +191,9 @@ pub enum Input {
         worker: WorkerId,
         registered: bool,
     },
+    /// A Worker registry that the operator signed is in use from now on: the
+    /// credentials that it lists (R1.7 criterion 1).
+    Registry { now: Time, listed: Vec<Listed> },
     /// Someone asks for the state of the Cluster.
     Status { now: Time, peer: Peer },
     Submit { now: Time, peer: Peer, msg: MessageId, job: JobId, prover: ProverId, listed: Vec<Hash>, micros: u64 },
@@ -197,11 +215,14 @@ pub enum Input {
 /// What the operator tells the Coordinator about a Worker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, DeepModel)]
 pub enum Operation {
-    /// Registers the identity again, which ends its drain (OQ-N32). It does
-    /// not lift a revocation, which is of a credential.
+    /// Takes the registered identity into service again, which ends its
+    /// drain (OQ-N32). It does not lift a revocation, which is of a
+    /// credential.
     Register,
     Drain,
     Remove,
+    /// The revocation of a credential. It is signed for itself and holds for
+    /// ever, so it has no serial number.
     Revoke,
 }
 
@@ -774,15 +795,16 @@ fn commanded(registry: Vec<Entry>, operation: Operation, worker: WorkerId) -> Ve
 }
 
 /// An operator command (R1.7 criteria 3 to 5, 10 and 11). It is taken only
-/// with the operator's signature, with a serial number above every one taken
-/// so far, and for a registered Worker, unless it registers that Worker; any
-/// other command changes nothing. Returns whether it was taken.
+/// with the operator's signature, for a registered Worker, and with a serial
+/// number above every one taken so far, unless it is a revocation, which
+/// changes nothing when it comes again; any other command changes nothing.
+/// Returns whether it was taken.
 ///
 /// A drained Worker keeps the Job that it runs. A removed Worker loses its
 /// connection, and may connect again; a revoked one may not.
-#[ensures(result == (authentic && serial@ > s.serial@ && (registered || operation == Operation::Register)))]
+#[ensures(result == (authentic && registered && (serial@ > s.serial@ || operation == Operation::Revoke)))]
 #[ensures(!result ==> ^s == *s)]
-#[ensures(result ==> (^s).serial == serial)]
+#[ensures(result ==> (^s).serial == if operation == Operation::Revoke { s.serial } else { serial })]
 #[ensures(result && (operation == Operation::Drain || operation == Operation::Revoke)
     ==> !in_service((^s).registry@, worker))]
 #[ensures(forall<other> other != worker
@@ -797,14 +819,16 @@ pub fn apply_operator(
     registered: bool,
     effects: &mut Vec<Effect>,
 ) -> bool {
-    let registers = match operation {
-        Operation::Register => true,
+    let revokes = match operation {
+        Operation::Revoke => true,
         _ => false,
     };
-    if !authentic || serial <= s.serial || !(registered || registers) {
+    if !authentic || !registered || !(serial > s.serial || revokes) {
         return false;
     }
-    s.serial = serial;
+    if !revokes {
+        s.serial = serial;
+    }
     let registry = core::mem::replace(&mut s.registry, Vec::new());
     s.registry = commanded(registry, operation, worker);
     let reason = match operation {
@@ -820,6 +844,67 @@ pub fn apply_operator(
         None => {}
     }
     true
+}
+
+/// The registry has an entry of the Worker that is not revoked: it may be
+/// connected.
+#[logic(open)]
+pub fn admitted(registry: Seq<Entry>, worker: WorkerId) -> bool {
+    pearlite! { exists<i> 0 <= i && i < registry.len() && registry[i].worker == worker && !registry[i].revoked }
+}
+
+/// The Workers that a registry lists, with the drains that hold for them. A
+/// Worker that it does not list is forgotten, and with it its drain.
+#[ensures(result@.len() == listed@.len())]
+#[ensures(forall<i> 0 <= i && i < listed@.len() ==> result[i].worker == listed[i].worker
+    && result[i].revoked == listed[i].revoked)]
+fn entries(registry: &Vec<Entry>, listed: &Vec<Listed>) -> Vec<Entry> {
+    let mut all: Vec<Entry> = Vec::new();
+    let mut k = 0;
+    #[invariant(k@ <= listed@.len() && all@.len() == k@)]
+    #[invariant(forall<i> 0 <= i && i < k@ ==> all[i].worker == listed[i].worker
+        && all[i].revoked == listed[i].revoked)]
+    while k < listed.len() {
+        let Listed { worker, revoked, drained } = listed[k];
+        let drained = match find_entry(registry, worker) {
+            Some(e) => registry[e].drained,
+            None => drained,
+        };
+        all.push(Entry { worker, drained, revoked });
+        k += 1;
+    }
+    all
+}
+
+/// Another Worker registry is in use (R1.7 criteria 1, 2 and 7). A connected
+/// Worker that it does not list, or whose credential is revoked, loses its
+/// connection; a drain of a listed Worker holds on.
+#[ensures((^s).registry@.len() == listed@.len())]
+#[ensures(forall<i> 0 <= i && i < listed@.len() ==> (^s).registry[i].worker == listed[i].worker
+    && (^s).registry[i].revoked == listed[i].revoked)]
+#[ensures(forall<w> 0 <= w && w < (^s).workers@.len() ==> admitted((^s).registry@, (^s).workers[w].id))]
+#[ensures((^s).front_ends == s.front_ends && (^s).config == s.config && (^s).serial == s.serial)]
+fn on_registry(s: &mut State, listed: &Vec<Listed>, effects: &mut Vec<Effect>) {
+    s.registry = entries(&s.registry, listed);
+    let _old = snapshot! { *s };
+    let mut w = 0;
+    #[invariant(w@ <= s.workers@.len())]
+    #[invariant(s.registry == _old.registry && s.front_ends == _old.front_ends)]
+    #[invariant(s.config == _old.config && s.serial == _old.serial)]
+    #[invariant(forall<i> 0 <= i && i < w@ ==> admitted(s.registry@, s.workers[i].id))]
+    while w < s.workers.len() {
+        let reason = match find_entry(&s.registry, s.workers[w].id) {
+            Some(k) => if s.registry[k].revoked { Some(Failure::Revoked) } else { None },
+            None => Some(Failure::Removed),
+        };
+        match reason {
+            Some(reason) => {
+                effects.push(Effect::Drop { peer: s.workers[w].peer });
+                lose_worker(s, w, reason, effects);
+            }
+            None => w += 1,
+        }
+    }
 }
 
 /// One Worker identity in a status report (R1.7 criterion 8).
@@ -851,7 +936,7 @@ pub struct JobReport {
 #[derive(Clone, Debug, PartialEq, Eq, DeepModel)]
 pub struct Report {
     pub incarnation: u64,
-    /// Every registered Worker that the Coordinator has met.
+    /// Every registered Worker.
     pub workers: Vec<WorkerReport>,
     /// The queued Jobs, oldest first, and then the running ones.
     pub jobs: Vec<JobReport>,
@@ -1076,10 +1161,18 @@ pub fn step(state: State, input: Input) -> Step<State, Effect> {
     let mut effects = Vec::new();
     let action = match input {
         Input::FrontEndHello { now, peer, msg } => {
-            if find_front_end(&s.front_ends, peer).is_some() || find_worker(&s.workers, peer).is_some() {
-                // It joined already. The message is processed all the same.
+            if find_worker(&s.workers, peer).is_some() {
+                // The message is processed all the same.
                 received(&mut s, peer, msg, now);
                 return discard(s);
+            }
+            if find_front_end(&s.front_ends, peer).is_some() {
+                // It joined already, and has not heard of it.
+                if !received(&mut s, peer, msg, now) {
+                    return discard(s);
+                }
+                effects.push(Effect::Welcome { peer, incarnation: s.config.incarnation });
+                return done(s, effects, TlaAction::Heartbeat);
             }
             s.front_ends.push(FrontEnd { peer, heard: now, seen: see(nothing_seen(), msg) });
             effects.push(Effect::Welcome { peer, incarnation: s.config.incarnation });
@@ -1205,6 +1298,10 @@ pub fn step(state: State, input: Input) -> Step<State, Effect> {
             }
             TlaAction::Heartbeat
         }
+        Input::Registry { listed, .. } => {
+            on_registry(&mut s, &listed, &mut effects);
+            TlaAction::Registry
+        }
         Input::Status { peer, .. } => {
             effects.push(Effect::Report { peer });
             return done(s, effects, TlaAction::Heartbeat);
@@ -1262,6 +1359,7 @@ pub fn step(state: State, input: Input) -> Step<State, Effect> {
 #[ensures(true)]
 fn tick(s: &mut State, now: Time, effects: &mut Vec<Effect>) {
     let limit = s.config.silence_limit;
+    let front_end_limit = s.config.front_end_silence;
     let mut w = 0;
     #[invariant(w@ <= s.workers@.len())]
     while w < s.workers.len() {
@@ -1274,7 +1372,7 @@ fn tick(s: &mut State, now: Time, effects: &mut Vec<Effect>) {
     let mut f = 0;
     #[invariant(f@ <= s.front_ends@.len())]
     while f < s.front_ends.len() {
-        if silent(limit, s.front_ends[f].heard, now) {
+        if silent(front_end_limit, s.front_ends[f].heard, now) {
             effects.push(Effect::Drop { peer: s.front_ends[f].peer });
             drop_session(s, f, effects);
         } else {

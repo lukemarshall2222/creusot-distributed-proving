@@ -21,6 +21,7 @@ pub enum TlaAction {
     RemoteResult,
     JobNotRun,
     CancelCall,
+    ClusterJoined,
     ClusterLost,
     Tick,
     FinalWrite,
@@ -35,13 +36,14 @@ pub enum TlaAction {
     Heartbeat,
     PeerLost,
     Operator,
+    Registry,
     /// The input changed nothing.
     Discard,
 }
 
 impl TlaAction {
     /// Every action, in the order of `verification/tla/actions.toml`.
-    pub const ALL: [TlaAction; 23] = [
+    pub const ALL: [TlaAction; 25] = [
         TlaAction::SessionStart,
         TlaAction::GoalAnnounced,
         TlaAction::ProverCall,
@@ -51,6 +53,7 @@ impl TlaAction {
         TlaAction::RemoteResult,
         TlaAction::JobNotRun,
         TlaAction::CancelCall,
+        TlaAction::ClusterJoined,
         TlaAction::ClusterLost,
         TlaAction::Tick,
         TlaAction::FinalWrite,
@@ -64,6 +67,7 @@ impl TlaAction {
         TlaAction::Heartbeat,
         TlaAction::PeerLost,
         TlaAction::Operator,
+        TlaAction::Registry,
         TlaAction::Discard,
     ];
 
@@ -79,6 +83,7 @@ impl TlaAction {
             TlaAction::RemoteResult => "RemoteResult",
             TlaAction::JobNotRun => "JobNotRun",
             TlaAction::CancelCall => "CancelCall",
+            TlaAction::ClusterJoined => "ClusterJoined",
             TlaAction::ClusterLost => "ClusterLost",
             TlaAction::Tick => "Tick",
             TlaAction::FinalWrite => "FinalWrite",
@@ -92,6 +97,7 @@ impl TlaAction {
             TlaAction::Heartbeat => "Heartbeat",
             TlaAction::PeerLost => "PeerLost",
             TlaAction::Operator => "Operator",
+            TlaAction::Registry => "Registry",
             TlaAction::Discard => "Discard",
         }
     }
@@ -99,10 +105,11 @@ impl TlaAction {
     /// The action of `Cluster.tla` that a step with this name is, and the
     /// empty text for a step that is none: a step of the Front_End or of a
     /// Worker, which the specification does not model, and a step of the
-    /// Coordinator that leaves the specification's state as it is. An
-    /// operator command is the action of its operation, `Drain`, `Register`
-    /// or `Revoke`, after the loss of a removed or revoked Worker; the table
-    /// names the first.
+    /// Coordinator that leaves the specification's state as it is. A Worker
+    /// registry is none: it shows as the losses of the Workers that it does
+    /// not list. An operator command is the action of its operation, `Drain`,
+    /// `Register` or `Revoke`, after the loss of a removed or revoked Worker;
+    /// the table names the first.
     pub fn spec(self) -> &'static str {
         match self {
             TlaAction::FrontEndJoined => "FrontEndJoined",
@@ -121,12 +128,14 @@ impl TlaAction {
             | TlaAction::CacheHit
             | TlaAction::LocalExit
             | TlaAction::RemoteResult
+            | TlaAction::ClusterJoined
             | TlaAction::ClusterLost
             | TlaAction::Tick
             | TlaAction::FinalWrite
             | TlaAction::Certificate
             | TlaAction::ForwardCancelled
             | TlaAction::Heartbeat
+            | TlaAction::Registry
             | TlaAction::Discard => "",
         }
     }

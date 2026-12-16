@@ -5,8 +5,8 @@
 // dp-core Front_End machine, on a simulated network. Every test is
 // deterministic in its seed.
 
-use dp_formats::cluster::{Message, Operation};
-use dp_sim::{operator_key, truth, Call, Cluster, Reply, Setup, Speeds, COORDINATOR, MARGIN, OTHER_PROVER, PROVER, SILENCE, WORKERS};
+use dp_formats::cluster::{Message, Operation, Registry};
+use dp_sim::{command_key, credential, operator_key, revocation, truth, Call, Cluster, Reply, Setup, Speeds, COORDINATOR, MARGIN, OTHER_PROVER, PROVER, SILENCE, WORKERS};
 use dp_testkit::sim::Faults;
 use proptest::prelude::*;
 
@@ -147,11 +147,18 @@ fn a_forging_coordinator_proves_nothing() {
 
 #[test]
 fn unregistered_workers_prove_nothing() {
+    // Both Workers hold other keys than those that the registry lists for
+    // them: the Coordinator refuses their hellos, however often they try.
     let script = mixed();
     let mut cluster = Cluster::new(8, Faults::none(), 2, 2, script.clone(), 1);
     cluster.run_until(horizon(&script));
-    for rid in 0..script.len() {
-        assert!(cluster.answer(rid).is_some_and(|(reply, _)| reply != Reply::Valid), "call {rid}");
+    assert!(cluster.workers.values().all(|w| w.connections > 2));
+    assert!(!cluster.runners().iter().any(|node| *node >= WORKERS), "{:?}", cluster.runners());
+    let report = cluster.status().expect("a status report");
+    assert!(report.workers.iter().all(|w| !w.connected && !w.eligible), "{report:?}");
+    // With no eligible Worker the calls run on the Front_End's machine.
+    for (rid, call) in script.iter().enumerate() {
+        assert_eq!(cluster.answer(rid).unwrap().0, truth(call), "call {rid}");
     }
 }
 
@@ -401,7 +408,7 @@ fn a_drained_worker_ends_its_job_and_gets_no_other() {
     let script = steady(10);
     let mut cluster = Cluster::new(20, Faults::none(), 2, 0, script.clone(), 1);
     cluster.run_until(45_000);
-    assert!(cluster.operate(1, Operation::Drain, WORKERS, &operator_key()));
+    assert!(cluster.operate(1, Operation::Drain, WORKERS, &command_key()));
     let drained_at = cluster.now();
     cluster.run_until(horizon(&script));
     // Every call is proved, on the Cluster, and nothing was lost.
@@ -415,10 +422,11 @@ fn a_drained_worker_ends_its_job_and_gets_no_other() {
     assert!(world.started.iter().all(|(node, at, _)| *node != WORKERS || *at <= drained_at), "{:?}", world.started);
     drop(world);
     // The report says so.
-    let Some(Message::Status { workers, queued, front_ends, .. }) = cluster.status() else { panic!("no status") };
-    assert_eq!((queued, front_ends), (0, 1));
-    let state: Vec<_> = workers.iter().map(|w| (w.worker.as_str(), w.draining, w.job.is_some())).collect();
-    assert_eq!(state, vec![("w10", true, false), ("w11", false, false)]);
+    let report = cluster.status().expect("a status report");
+    assert_eq!((report.jobs.len(), report.front_ends, report.registry), (0, 1, Some(1)));
+    let state: Vec<_> =
+        report.workers.iter().map(|w| (w.worker.as_str(), w.connected, w.eligible, w.drained, w.running)).collect();
+    assert_eq!(state, vec![("w10", true, false, true, 0), ("w11", true, true, false, 0)]);
 }
 
 // P-ID: P1.7.5
@@ -431,13 +439,19 @@ fn only_the_operator_commands_and_each_command_once() {
     let stranger = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
     assert!(!cluster.operate(1, Operation::Remove, WORKERS, &stranger));
     assert_eq!(cluster.coordinator.as_ref().unwrap().state().workers.len(), 2);
+    // The signing key signs no commands, and the command key no revocation
+    // and no registry.
+    assert!(!cluster.operate(1, Operation::Remove, WORKERS, &operator_key()));
+    assert!(!cluster.revoke(WORKERS, &command_key()));
+    assert!(!cluster.publish(&Registry { version: 2, workers: vec![] }, &command_key()));
+    assert_eq!(cluster.coordinator.as_ref().unwrap().state().workers.len(), 2);
     // The operator's command is taken once; the same serial number again,
     // or a smaller one, is not: a recorded command cannot be replayed.
-    assert!(cluster.operate(5, Operation::Drain, WORKERS, &operator_key()));
-    assert!(!cluster.operate(5, Operation::Remove, WORKERS, &operator_key()));
-    assert!(!cluster.operate(4, Operation::Remove, WORKERS, &operator_key()));
+    assert!(cluster.operate(5, Operation::Drain, WORKERS, &command_key()));
+    assert!(!cluster.operate(5, Operation::Remove, WORKERS, &command_key()));
+    assert!(!cluster.operate(4, Operation::Remove, WORKERS, &command_key()));
     assert_eq!(cluster.coordinator.as_ref().unwrap().state().workers.len(), 2);
-    assert!(cluster.operate(6, Operation::Remove, WORKERS + 1, &operator_key()));
+    assert!(cluster.operate(6, Operation::Remove, WORKERS + 1, &command_key()));
     cluster.run_until(horizon(&script));
     for rid in 0..script.len() {
         assert_eq!(cluster.answer(rid).unwrap().0, Reply::Valid, "call {rid}");
@@ -450,7 +464,7 @@ fn a_revoked_worker_is_removed_and_its_results_count_for_nothing() {
     let script = steady(8);
     let mut cluster = Cluster::new(22, Faults::none(), 2, 0, script.clone(), 1);
     cluster.run_until(45_000);
-    assert!(cluster.operate(1, Operation::Revoke, WORKERS, &operator_key()));
+    assert!(cluster.revoke(WORKERS, &operator_key()));
     let revoked_at = cluster.now();
     // The Front_End has the revocation, with the operator's signature.
     assert!(cluster.front_end.revoked().contains("w10"));
@@ -460,8 +474,9 @@ fn a_revoked_worker_is_removed_and_its_results_count_for_nothing() {
     }
     // The revoked Worker keeps trying to join and is turned away: it is
     // not among the Workers, and it ran nothing after the revocation.
-    let Some(Message::Status { workers, .. }) = cluster.status() else { panic!("no status") };
-    assert_eq!(workers.iter().map(|w| w.worker.as_str()).collect::<Vec<_>>(), vec!["w11"]);
+    let report = cluster.status().expect("a status report");
+    let state: Vec<_> = report.workers.iter().map(|w| (w.worker.as_str(), w.connected, w.eligible, w.revoked)).collect();
+    assert_eq!(state, vec![("w10", false, false, true), ("w11", true, true, false)]);
     assert!(cluster.workers[&WORKERS].connections > 1);
     let world = cluster.world.borrow();
     assert!(world.started.iter().all(|(node, at, _)| *node != WORKERS || *at <= revoked_at));
@@ -483,7 +498,6 @@ fn a_revoked_worker_is_removed_and_its_results_count_for_nothing() {
 // P-ID: P1.7.6, P1.3.9
 #[test]
 fn the_front_end_enforces_a_revocation_by_itself() {
-    use dp_formats::cluster::SignedCommand;
     use dp_shell::env::Env;
     use dp_testkit::sim::SimEnv;
     for (signer, proved) in [(operator_key(), false), (ed25519_dalek::SigningKey::from_bytes(&[9; 32]), true)] {
@@ -493,8 +507,7 @@ fn the_front_end_enforces_a_revocation_by_itself() {
         // The revocation arrives on the Front_End's connection, as if the
         // Coordinator passed it on without acting on it.
         let front_end = cluster.coordinator.as_ref().unwrap().state().front_ends[0].peer;
-        let command = SignedCommand::sign(1, Operation::Revoke, "w10", &signer);
-        SimEnv::new(&cluster.world, COORDINATOR).send(front_end, &Message::Revocation(command));
+        SimEnv::new(&cluster.world, COORDINATOR).send(front_end, &Message::Revocation(revocation(WORKERS, &signer)));
         cluster.run_until(horizon(&script));
         assert_eq!(cluster.front_end.revoked().contains("w10"), !proved);
         for rid in 0..script.len() {
@@ -614,21 +627,24 @@ fn a_restarted_coordinator_remembers_revocations_and_serial_numbers() {
     let mut cluster = Cluster::new(50, Faults::none(), 2, 0, vec![], 1);
     cluster.run_until(10_000);
     assert_eq!(cluster.front_end.incarnation(), Some(1));
-    assert!(cluster.operate(3, Operation::Revoke, WORKERS, &operator_key()));
+    assert!(cluster.revoke(WORKERS, &operator_key()));
+    assert!(cluster.operate(2, Operation::Drain, WORKERS + 1, &command_key()));
+    assert!(cluster.operate(3, Operation::Register, WORKERS + 1, &command_key()));
     cluster.crash(COORDINATOR, true);
     cluster.run_until(10_000 + SILENCE);
     cluster.start_coordinator();
     cluster.run_until(10_000 + 4 * SILENCE);
     // It is another start of the Coordinator, and it says so.
-    let Some(Message::Status { incarnation, workers, .. }) = cluster.status() else { panic!("no status") };
-    assert_eq!(incarnation, 2);
+    let report = cluster.status().expect("a status report");
+    assert_eq!(report.incarnation, 2);
     // The revoked Worker is still turned away; the other one joined again.
-    assert_eq!(workers.iter().map(|w| w.worker.as_str()).collect::<Vec<_>>(), vec!["w11"]);
+    let state: Vec<_> = report.workers.iter().map(|w| (w.worker.as_str(), w.connected, w.revoked)).collect();
+    assert_eq!(state, vec![("w10", false, true), ("w11", true, false)]);
     // A command that the first start took, or an older one, is not taken
     // again by the second.
-    assert!(!cluster.operate(3, Operation::Remove, WORKERS + 1, &operator_key()));
-    assert!(!cluster.operate(2, Operation::Remove, WORKERS + 1, &operator_key()));
-    assert!(cluster.operate(4, Operation::Drain, WORKERS + 1, &operator_key()));
+    assert!(!cluster.operate(3, Operation::Remove, WORKERS + 1, &command_key()));
+    assert!(!cluster.operate(2, Operation::Remove, WORKERS + 1, &command_key()));
+    assert!(cluster.operate(4, Operation::Drain, WORKERS + 1, &command_key()));
     // The Front_End's project remembers the revocation too.
     let stored = dp_frontend::revocations::load(&mut dp_testkit::sim::SimEnv::new(&cluster.world, dp_sim::FRONT_END), &cluster.dir);
     assert!(stored.iter().any(|c| c.worker == "w10" && c.verifies(&operator_key().verifying_key())), "{stored:?}");
@@ -724,7 +740,7 @@ fn what_the_shells_store_is_in_the_simulated_file_store() {
     let setup = Setup { cache: true, ..Setup::plain() };
     let mut cluster = Cluster::with(22, Faults::none(), 2, 0, script.clone(), setup);
     cluster.run_until(horizon(&script));
-    assert!(cluster.operate(1, Operation::Revoke, WORKERS, &operator_key()));
+    assert!(cluster.revoke(WORKERS, &operator_key()));
     let world = cluster.world.borrow();
     let of = |node: u32| -> Vec<String> {
         world.files.keys().filter(|(n, _)| *n == node).map(|(_, p)| p.display().to_string()).collect()
@@ -1029,4 +1045,127 @@ fn the_heartbeat_margin_of_the_simulated_cluster_holds() {
     // And it is a configuration that the programs accept: two heartbeats
     // fit into the silence limit.
     assert!(2 * dp_sim::BEAT <= SILENCE);
+}
+
+// P-ID: P1.6.7
+//
+// R1.6 criterion 9: the Front_End notices that the Coordinator is
+// gone, connects again when it is back, learns that it is another start of
+// the Coordinator, and submits the Jobs that it still needs once more.
+#[test]
+fn a_front_end_joins_a_restarted_coordinator_again() {
+    let script = numbered(vec![call(0, "unsat 150000", 400_000), call(500_000, "unsat 20000", 100_000)]);
+    let mut cluster = Cluster::new(60, Faults::none(), 1, 0, script.clone(), 1);
+    cluster.run_until(40_000);
+    assert_eq!(cluster.front_end.incarnation(), Some(1));
+    cluster.crash(COORDINATOR, true);
+    cluster.run_until(60_000);
+    cluster.start_coordinator();
+    cluster.run_until(60_000 + SILENCE);
+    assert_eq!(cluster.front_end.incarnation(), Some(2));
+    assert!(cluster.front_end.state().cluster);
+    assert_eq!(cluster.coordinator.as_ref().unwrap().state().front_ends.len(), 1);
+    cluster.run_until(horizon(&script));
+    for rid in 0..script.len() {
+        assert_eq!(cluster.answer(rid).unwrap().0, Reply::Valid, "call {rid}");
+    }
+    // The call that comes after the restart runs on the Cluster.
+    assert_eq!(*cluster.runners().last().unwrap(), WORKERS);
+    assert_eq!(cluster.coordinator.as_ref().unwrap().held(), 0);
+}
+
+// P-ID: P1.5.8
+//
+// R1.5 criteria 9 and 17: the per-Goal time limit. The call would have its
+// answer long after it; at the limit it is answered, as unresolved because nothing
+// is known, and its Job is cancelled.
+#[test]
+fn a_goal_is_answered_at_its_time_limit() {
+    let script = numbered(vec![call(0, "hang", 2_000_000), call(1_000, "unsat 20000", 100_000)]);
+    let setup = Setup { goal_limit: 300_000, ..Setup::plain() };
+    let mut cluster = Cluster::with(61, Faults::none(), 2, 0, script.clone(), setup);
+    cluster.run_until(290_000);
+    assert!(cluster.answer(0).is_none());
+    cluster.run_until(350_000);
+    let (reply, at) = cluster.answer(0).expect("an answer at the limit");
+    assert_eq!(reply, Reply::Unknown);
+    assert!((300_000..350_000).contains(&at), "answered at {at}");
+    assert_eq!(cluster.answer(1).unwrap().0, Reply::Valid);
+    assert!(cluster.workers.values().all(|w| w.state().running.is_none()));
+}
+
+// P-ID: P1.1.10
+//
+// R1.1 criterion 10: the Jobs name the Printed_Goal by its Task_Hash, and
+// the Coordinator holds it once for all the Jobs that name it, for as long
+// as one of them is held.
+#[test]
+fn the_coordinator_holds_a_printed_goal_once_and_not_longer_than_its_jobs() {
+    let script = vec![call(0, "unknown 100000", 400_000)];
+    let mut cluster = Cluster::new(62, Faults::none(), 1, 0, script.clone(), 3);
+    cluster.run_until(50_000);
+    let coordinator = cluster.coordinator.as_ref().unwrap();
+    assert_eq!((coordinator.held(), coordinator.blobs()), (3, 1));
+    cluster.run_until(horizon(&script));
+    assert_eq!(cluster.answer(0).unwrap().0, Reply::Unknown);
+    let coordinator = cluster.coordinator.as_ref().unwrap();
+    assert_eq!((coordinator.held(), coordinator.blobs()), (0, 0));
+}
+
+/// A Printed_Goal that the network lost is asked for again: with every
+/// fourth message lost, calls are still answered by runs on Workers.
+// P-ID: P1.1.10
+#[test]
+fn a_lost_printed_goal_is_asked_for_again() {
+    let faults = Faults { loss: 250_000, duplicate: 0, min_delay: 50, max_delay: 1_000 };
+    let mut on_workers = 0;
+    for seed in 0..10 {
+        let script = steady(4);
+        let mut cluster = Cluster::new(seed, faults.clone(), 2, 0, script.clone(), 1);
+        cluster.run_until(horizon(&script));
+        for (rid, call) in script.iter().enumerate() {
+            let reply = cluster.answer(rid).unwrap_or_else(|| panic!("seed {seed}: call {rid} has no answer")).0;
+            assert!(reply == truth(call) || reply == Reply::Timeout, "seed {seed}: call {rid}: {reply:?}");
+        }
+        on_workers += cluster.runners().iter().filter(|node| **node >= WORKERS).count();
+    }
+    assert!(on_workers >= 20, "{on_workers} runs on Workers");
+}
+
+// P-ID: P1.7.1, P1.7.6
+//
+// R1.7 criteria 1, 4 and 7: a newer registry replaces the one in use, at
+// the Coordinator and at the Front_End, and the connections of Workers
+// that it does not list end. An older one, or one that another key signed,
+// changes nothing, and a Coordinator that starts again has the newest.
+#[test]
+fn a_newer_registry_replaces_the_one_in_use() {
+    let script = numbered((0..3).map(|i| call(200_000 * (i + 1), "unsat 30000", 100_000)).collect());
+    let mut cluster = Cluster::new(63, Faults::none(), 2, 0, script.clone(), 1);
+    cluster.run_until(20_000);
+    let only = |version, node: u32| Registry { version, workers: vec![(format!("w{node}"), credential(node))] };
+    let stranger = ed25519_dalek::SigningKey::from_bytes(&[9; 32]);
+    assert!(!cluster.publish(&only(2, WORKERS + 1), &stranger));
+    assert!(!cluster.publish(&only(1, WORKERS + 1), &operator_key()));
+    assert_eq!(cluster.status().unwrap().workers.len(), 2);
+    assert!(cluster.publish(&only(2, WORKERS + 1), &operator_key()));
+    assert_eq!(cluster.front_end.registry(), Some(2));
+    let names = |cluster: &mut Cluster| -> (Option<u64>, Vec<(String, bool)>) {
+        let report = cluster.status().expect("a status report");
+        (report.registry, report.workers.into_iter().map(|w| (w.worker, w.connected)).collect())
+    };
+    assert_eq!(names(&mut cluster), (Some(2), vec![("w11".to_string(), true)]));
+    // The operator starts the Coordinator again with the old file: what it
+    // kept is newer.
+    cluster.crash(COORDINATOR, true);
+    cluster.run_until(80_000);
+    cluster.start_coordinator();
+    cluster.run_until(80_000 + SILENCE);
+    assert_eq!(names(&mut cluster), (Some(2), vec![("w11".to_string(), true)]));
+    cluster.run_until(horizon(&script));
+    for rid in 0..script.len() {
+        assert_eq!(cluster.answer(rid).unwrap().0, Reply::Valid, "call {rid}");
+    }
+    // Only the Worker that the new registry lists ran them.
+    assert!(cluster.runners().iter().all(|node| *node == WORKERS + 1), "{:?}", cluster.runners());
 }

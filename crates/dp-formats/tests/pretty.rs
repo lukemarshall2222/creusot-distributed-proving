@@ -10,12 +10,15 @@ use std::path::PathBuf;
 
 use dp_formats::{
     cache::{Atom, Entry, Origin},
-    cluster::{Job, JobKind, Message, Operation, ResultFields, SignedCommand, SignedResult, WorkerStatus},
+    cluster::{
+        Job, JobKind, Message, Offer, Operation, Registry, ResultFields, Revocation, SignedCommand, SignedRegistry, SignedResult,
+    },
     dispatch::{DriverAnswer, FromWhy3find, PathStep, ProverInfo, ProverResult, StrategyStep, ToWhy3find},
     hash::Hash,
     lockfile::LockFile,
     proofjson::{DpEntry, InvalidEntry, Place, ReplayFields},
     sexp::{self, parse_pretty, pretty, Sexp},
+    status::{JobPlace, JobStatus, StatusReport, WorkerStatus},
     trace::Record,
 };
 use dp_testkit::gen;
@@ -122,7 +125,9 @@ fn snapshot(name: &str, text: &str) {
 fn result() -> SignedResult {
     SignedResult::sign(
         ResultFields {
+            result_id: Hash([0x81; 32]),
             job_id: "session-1/4".into(),
+            goal: "arith.mlw/Arith/Easy".into(),
             task_hash: Hash([0x91; 32]),
             prover: "alt-ergo@2.6.4".into(),
             seed: Some(7),
@@ -132,12 +137,121 @@ fn result() -> SignedResult {
             timed_out: false,
             output: b"unsat\n".to_vec(),
             elapsed_micros: 31_000,
+            calibration_id: Hash([0x82; 32]),
             velocity: 1_250_000,
+            reference_micros: 5_000_000,
             local_micros: 6_250_000,
             imports_hash: Hash([0xb3; 32]),
         },
         &SigningKey::from_bytes(&[5; 32]),
     )
+}
+
+/// A report with a Worker and a Job of every kind.
+fn status_report() -> StatusReport {
+    let worker = |name: &str, connected, eligible, drained, revoked, running, offers: &[(&str, u8, u64)]| WorkerStatus {
+        worker: name.into(),
+        connected,
+        eligible,
+        drained,
+        revoked,
+        running,
+        offers: offers
+            .iter()
+            .map(|(prover, binary, velocity)| Offer { prover: prover.to_string(), binary: Hash([*binary; 32]), velocity: *velocity })
+            .collect(),
+    };
+    let job = |n: u64, place| JobStatus {
+        job_id: format!("session-1/{n}"),
+        goal: "arith.mlw/Arith/Easy".into(),
+        goal_hash: Hash([0x92; 32]),
+        prover: "alt-ergo@2.6.4".into(),
+        binaries: if n == 6 { vec![] } else { vec![Hash([0xa2; 32]), Hash([0xa3; 32])] },
+        seed: (n == 4).then_some(7),
+        micros: 5_000_000 + n,
+        place,
+    };
+    StatusReport {
+        incarnation: 3,
+        registry: Some(12),
+        workers: vec![
+            worker("w10", true, true, false, false, 1, &[("alt-ergo@2.6.4", 0xa2, 1_250_000), ("z3@5.3.2", 0xa4, 990_000)]),
+            worker("w11", true, false, true, false, 0, &[("alt-ergo@2.6.4", 0xa2, 1_000_000)]),
+            worker("w12", false, false, false, true, 0, &[]),
+        ],
+        jobs: vec![job(4, JobPlace::Running("w10".into())), job(5, JobPlace::Queued), job(6, JobPlace::NoEligibleWorker)],
+        front_ends: 1,
+    }
+}
+
+// P-ID: P1.7.10 (R1.7 criterion 12: the text rendering)
+//
+// The rendering that the operator's tool prints: a line for the Cluster,
+// one for every registered Worker and one for every queued or running Job,
+// each with every value that the canonical report has for it.
+#[test]
+fn the_text_of_a_status_report_has_every_worker_and_every_job() {
+    let report = status_report();
+    let text = report.render();
+    snapshot("status-report-text", text.trim_end_matches('\n'));
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 1 + report.workers.len() + report.jobs.len());
+    for part in ["incarnation 3", "registry version 12", "1 Front_Ends", "3 Workers", "2 queued Jobs", "1 running Jobs"] {
+        assert!(lines[0].contains(part), "{part}: {}", lines[0]);
+    }
+    for (w, line) in report.workers.iter().zip(&lines[1..]) {
+        assert!(line.starts_with(&format!("worker {}: ", w.worker)), "{line}");
+        for (yes, name) in [(w.connected, "connected"), (w.eligible, "eligible"), (w.drained, "drained"), (w.revoked, "revoked")] {
+            assert_eq!(line.contains(&format!("not {name}")), !yes, "{name}: {line}");
+            assert!(line.contains(name), "{name}: {line}");
+        }
+        assert!(line.contains(&format!("runs {} Jobs", w.running)), "{line}");
+        assert_eq!(line.ends_with("offers nothing"), w.offers.is_empty(), "{line}");
+        for o in &w.offers {
+            let calibration = format!("{}.{:06}", o.velocity / 1_000_000, o.velocity % 1_000_000);
+            assert!(line.contains(&format!("{} (binary {}, Calibration {calibration})", o.prover, o.binary.to_hex())), "{line}");
+        }
+    }
+    for (j, line) in report.jobs.iter().zip(&lines[1 + report.workers.len()..]) {
+        let place = match &j.place {
+            JobPlace::Queued => "queued,".to_string(),
+            JobPlace::NoEligibleWorker => "queued, no eligible Worker,".to_string(),
+            JobPlace::Running(worker) => format!("running on {worker},"),
+        };
+        assert!(line.starts_with(&format!("job {}: {place}", j.job_id)), "{line}");
+        assert_eq!(line.contains("no eligible Worker"), j.place == JobPlace::NoEligibleWorker, "{line}");
+        for part in [&j.goal, &j.goal_hash.to_hex(), &j.prover, &format!("limit 5.{:06} s", j.micros % 1_000_000)] {
+            assert!(line.contains(part.as_str()), "{part}: {line}");
+        }
+        assert_eq!(line.contains("seed 7"), j.seed == Some(7), "{line}");
+        assert!(j.binaries.iter().all(|h| line.contains(&h.to_hex())), "{line}");
+    }
+    // Without a registry it says so, and an empty Cluster is one line.
+    let empty = StatusReport { incarnation: 1, registry: None, workers: vec![], jobs: vec![], front_ends: 0 };
+    assert_eq!(empty.render(), "incarnation 1, no registry: 0 Front_Ends, 0 Workers, 0 queued Jobs, 0 running Jobs\n");
+}
+
+proptest! {
+    #![proptest_config(dp_testkit::config::cases("pretty", 200))]
+
+    // Any report, also with names that hold line feeds: one line for each
+    // Worker and each Job, in the order of the report, so that no name can
+    // look like a line of its own. Two reports have two texts unless only
+    // such names differ.
+    #[test]
+    fn the_text_of_any_status_report_has_one_line_for_each_worker_and_job(report in gen::message::status_report()) {
+        let text = report.render();
+        let lines: Vec<&str> = text.split('\n').collect();
+        prop_assert_eq!(lines.len(), 2 + report.workers.len() + report.jobs.len());
+        prop_assert_eq!(*lines.last().unwrap(), "");
+        prop_assert!(!text.chars().any(|c| c.is_control() && c != '\n'));
+        for (w, line) in report.workers.iter().zip(&lines[1..]) {
+            prop_assert!(line.starts_with("worker ") && line.contains(&format!("runs {} Jobs", w.running)), "{}", line);
+        }
+        for (j, line) in report.jobs.iter().zip(&lines[1 + report.workers.len()..]) {
+            prop_assert!(line.starts_with("job ") && line.contains(&j.goal_hash.to_hex()), "{}", line);
+        }
+    }
 }
 
 // One value of each format of stage 1: its rendering is the snapshot, and
@@ -147,36 +261,41 @@ fn the_snapshots_of_the_formats_read_back() {
     let job = Job {
         kind: JobKind::Prove,
         job_id: "session-1/4".into(),
+        goal: "arith.mlw/Arith/Easy".into(),
+        goal_hash: Hash([0x92; 32]),
         prover: "alt-ergo@2.6.4".into(),
         binaries: vec![Hash([0xa2; 32])],
-        driver: b"alt_ergo".to_vec(),
+        task_hash: Hash([0x91; 32]),
         extension: ".ae".into(),
         micros: 5_000_000,
         seed: None,
-        goal: b"goal g: forall x: int. x + 0 = x\n".to_vec(),
     };
     let messages = [
         ("result-message", Message::Result(result())),
         ("message-assign", Message::Assign { job, local_micros: 6_250_000, velocity: 1_250_000 }),
-        (
-            "status-report",
-            Message::Status {
-                incarnation: 3,
-                workers: vec![
-                    WorkerStatus { worker: "w10".into(), job: Some("session-1/4".into()), draining: false, provers: vec!["alt-ergo@2.6.4".into(), "z3@5.3.2".into()] },
-                    WorkerStatus { worker: "w11".into(), job: None, draining: true, provers: vec![] },
-                ],
-                queued: 2,
-                front_ends: 1,
-            },
-        ),
-        ("message-operator", Message::Operator(SignedCommand::sign(4, Operation::Revoke, "w11", &SigningKey::from_bytes(&[6; 32])))),
+        ("message-status", Message::Status(status_report())),
+        ("message-operator", Message::Operator(SignedCommand::sign(4, Operation::Drain, "w11", &SigningKey::from_bytes(&[6; 32])))),
     ];
     for (name, message) in messages {
         let text = pretty(&message.encode());
         snapshot(name, &text);
         assert_eq!(Message::decode(&parse_pretty(&text).unwrap()), Ok(message), "{name}");
     }
+    let report = status_report();
+    let text = pretty(&report.encode());
+    snapshot("status-report", &text);
+    assert_eq!(StatusReport::parse(&sexp::print(&parse_pretty(&text).unwrap()), LIMIT), Ok(report));
+
+    // The files that the operator signs.
+    let operator = SigningKey::from_bytes(&[6; 32]);
+    let registry = Registry { version: 3, workers: vec![("w10".into(), [0xd1; 32]), ("w11".into(), [0xd2; 32])] }.signed(&operator);
+    let text = pretty(&sexp::parse(&registry.print(), LIMIT).unwrap());
+    snapshot("worker-registry", &text);
+    assert_eq!(SignedRegistry::parse(&sexp::print(&parse_pretty(&text).unwrap()), LIMIT), Ok(registry));
+    let revocation = Revocation::sign("w11", [0xd2; 32], &operator);
+    let text = pretty(&sexp::parse(&revocation.print(), LIMIT).unwrap());
+    snapshot("worker-revocation", &text);
+    assert_eq!(Revocation::parse(&sexp::print(&parse_pretty(&text).unwrap()), LIMIT), Ok(revocation));
 
     let entry = Entry {
         lookup: vec![Atom::Bytes(b"arith.mlw/Arith/Easy".to_vec()), Atom::Num(5_000_000), Atom::Bytes(Vec::new())],

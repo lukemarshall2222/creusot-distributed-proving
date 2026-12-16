@@ -122,11 +122,11 @@ pub fn project_config() -> impl Strategy<Value = ProjectConfig> {
         prop::option::of("[0-9a-f]{64}"),
         prop::option::of(0u64..100),
         prop::option::of(seconds()),
-        prop::option::of(seconds()),
-        prop::option::of(seconds()),
+        (prop::option::of(seconds()), prop::option::of(seconds())),
+        (prop::option::of(seconds()), prop::option::of(seconds())),
         prop::option::of(prop_oneof![Just(Fallback::Local), Just(Fallback::Unresolved)]),
     )
-        .prop_map(|(address, registry, operator_key, portfolio_seeds, job_margin_seconds, silence_seconds, beat_seconds, fallback)| {
+        .prop_map(|(address, registry, operator_key, portfolio_seeds, job_margin_seconds, (silence_seconds, beat_seconds), (connect_seconds, goal_seconds), fallback)| {
             ClusterOptions {
                 address,
                 registry,
@@ -135,6 +135,8 @@ pub fn project_config() -> impl Strategy<Value = ProjectConfig> {
                 job_margin_seconds,
                 silence_seconds,
                 beat_seconds,
+                connect_seconds,
+                goal_seconds,
                 fallback,
             }
         });
@@ -216,6 +218,8 @@ pub fn print(config: &ProjectConfig) -> String {
             c.job_margin_seconds.map(|v| ("job_margin_seconds", time(v))),
             c.silence_seconds.map(|v| ("silence_seconds", time(v))),
             c.beat_seconds.map(|v| ("beat_seconds", time(v))),
+            c.connect_seconds.map(|v| ("connect_seconds", time(v))),
+            c.goal_seconds.map(|v| ("goal_seconds", time(v))),
             c.fallback.map(|v| ("fallback", quoted(if v == Fallback::Local { "local" } else { "unresolved" }))),
         ],
     );

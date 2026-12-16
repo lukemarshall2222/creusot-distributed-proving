@@ -1,0 +1,7 @@
+incarnation 3, registry version 12: 1 Front_Ends, 3 Workers, 2 queued Jobs, 1 running Jobs
+worker w10: connected, eligible, not drained, not revoked, runs 1 Jobs, offers alt-ergo@2.6.4 (binary a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2, Calibration 1.250000) z3@5.3.2 (binary a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4a4, Calibration 0.990000)
+worker w11: connected, not eligible, drained, not revoked, runs 0 Jobs, offers alt-ergo@2.6.4 (binary a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2, Calibration 1.000000)
+worker w12: not connected, not eligible, not drained, revoked, runs 0 Jobs, offers nothing
+job session-1/4: running on w10, goal arith.mlw/Arith/Easy (hash 9292929292929292929292929292929292929292929292929292929292929292), prover alt-ergo@2.6.4, seed 7, limit 5.000004 s, binaries a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2 a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3
+job session-1/5: queued, goal arith.mlw/Arith/Easy (hash 9292929292929292929292929292929292929292929292929292929292929292), prover alt-ergo@2.6.4, seed of the prover configuration, limit 5.000005 s, binaries a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2 a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3
+job session-1/6: queued, no eligible Worker, goal arith.mlw/Arith/Easy (hash 9292929292929292929292929292929292929292929292929292929292929292), prover alt-ergo@2.6.4, seed of the prover configuration, limit 5.000006 s, binaries none

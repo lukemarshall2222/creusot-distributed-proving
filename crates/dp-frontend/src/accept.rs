@@ -16,7 +16,7 @@ use dp_core::{
 };
 use dp_formats::{
     cache::Entry,
-    cluster::{Operation, Registry, SignedCommand, SignedResult},
+    cluster::{Registry, Revocation, SignedRegistry, SignedResult},
     dispatch::DriverAnswer,
     hash::{self, Hash},
 };
@@ -56,7 +56,7 @@ pub fn driver_answer(answer: ProverAnswer) -> DriverAnswer {
 }
 
 /// What the Front_End holds of the operator's word (R1.3 criterion 9): the
-/// Worker registry in use and the Workers that were revoked. Both change
+/// Worker registry in use and the credentials that were revoked. Both change
 /// only with a valid signature by the operator signing key, whatever channel
 /// brought them.
 #[derive(Clone, Debug, Default)]
@@ -64,7 +64,8 @@ pub struct Authority {
     /// `None`: no cluster option is set, and no signature is valid.
     operator: Option<VerifyingKey>,
     registry: Option<Registry>,
-    revoked: BTreeSet<String>,
+    /// Worker and verification key.
+    revoked: BTreeSet<(String, [u8; 32])>,
 }
 
 impl Authority {
@@ -76,11 +77,12 @@ impl Authority {
     /// the operator signed is in use, in whatever order they arrive (R1.3
     /// criterion 11). Returns whether it is this one now.
     pub fn registry_arrived(&mut self, file: &[u8]) -> bool {
-        let Some(operator) = &self.operator else { return false };
-        match Registry::verify(file, operator, dp_formats::limits::WORKER_REGISTRY) {
-            Ok(registry) => self.hold(registry),
-            Err(_) => false,
-        }
+        SignedRegistry::parse(file, dp_formats::limits::WORKER_REGISTRY).is_ok_and(|signed| self.signed_registry_arrived(&signed))
+    }
+
+    /// As `registry_arrived`, for a registry that was read.
+    pub fn signed_registry_arrived(&mut self, signed: &SignedRegistry) -> bool {
+        self.operator.as_ref().is_some_and(|key| signed.verifies(key)) && self.hold(signed.registry.clone())
     }
 
     /// As `registry_arrived`, for a registry whose signature was verified
@@ -96,25 +98,31 @@ impl Authority {
     }
 
     /// A revocation arrived. Returns whether it counts.
-    pub fn revocation_arrived(&mut self, command: &SignedCommand) -> bool {
-        let signed = self.operator.as_ref().is_some_and(|key| command.verifies(key));
-        let counts = signed && command.operation == Operation::Revoke;
+    pub fn revocation_arrived(&mut self, revocation: &Revocation) -> bool {
+        let counts = self.operator.as_ref().is_some_and(|key| revocation.verifies(key));
         if counts {
-            self.revoked.insert(command.worker.clone());
+            self.revoked.insert((revocation.worker.clone(), revocation.key));
         }
         counts
     }
 
-    pub fn revoked(&self) -> &BTreeSet<String> {
+    /// The revoked credentials, also those that no registry lists any more.
+    pub fn revoked(&self) -> &BTreeSet<(String, [u8; 32])> {
         &self.revoked
     }
 
-    /// Whether the Worker that the Result names is registered, whether it
-    /// is revoked, and whether the tag verifies under its registered key.
+    /// The version of the registry in use.
+    pub fn version(&self) -> Option<u64> {
+        self.registry.as_ref().map(|registry| registry.version)
+    }
+
+    /// Whether the Worker that the Result names is registered, whether its
+    /// registered credential is revoked, and whether the tag verifies under its registered key.
     fn signer(&self, signed: &SignedResult) -> (bool, bool, bool) {
         let worker = &signed.fields.worker;
         let key = self.registry.as_ref().and_then(|registry| registry.key(worker));
-        (key.is_some(), self.revoked.contains(worker), key.is_some_and(|k| signed.verifies(&k)))
+        let revoked = key.is_some_and(|k| self.revoked.contains(&(worker.clone(), k.to_bytes())));
+        (key.is_some(), revoked, key.is_some_and(|k| signed.verifies(&k)))
     }
 }
 
@@ -142,7 +150,8 @@ pub fn result_facts(signed: &SignedResult, authority: &Authority, submitted: boo
 }
 
 /// The facts of a Worker's Result that a Result_Cache entry holds, for a
-/// lookup of the run of `prover` with `seed`. The Result is checked again
+/// lookup of the run of `prover` with `seed` and the reference time limit
+/// `micros`. The Result is checked again
 /// with the registry and the revocations of this Session (R7.5 criterion
 /// 4): the store is not trusted.
 pub fn stored_result_facts(
@@ -150,6 +159,7 @@ pub fn stored_result_facts(
     authority: &Authority,
     prover: &str,
     seed: Option<u64>,
+    micros: u64,
     entry: &Entry,
 ) -> RemoteFacts {
     let (registered, revoked, signature_valid) = authority.signer(signed);
@@ -164,7 +174,8 @@ pub fn stored_result_facts(
             && signed.fields.binary_hash == entry.binary_hash,
         // The entry's own time limits were validated; the signed ones
         // must be the same.
-        limits_consistent: signed.fields.velocity == entry.velocity
+        limits_consistent: signed.fields.reference_micros == micros
+            && signed.fields.velocity == entry.velocity
             && signed.fields.local_micros == entry.local_micros,
         imports_consistent: imports_consistent(signed),
     }
@@ -186,7 +197,9 @@ mod tests {
 
     fn fields() -> ResultFields {
         ResultFields {
+            result_id: Hash([4; 32]),
             job_id: "s/1/0".into(),
+            goal: "a:T.g".into(),
             task_hash: Hash([1; 32]),
             prover: "z3@".into(),
             seed: None,
@@ -196,7 +209,9 @@ mod tests {
             timed_out: false,
             output: b"unsat\n".to_vec(),
             elapsed_micros: 10,
+            calibration_id: Hash([5; 32]),
             velocity: 1_000_000,
+            reference_micros: 5,
             local_micros: 5,
             imports_hash: hash::imports_hash(&[]),
         }
@@ -214,9 +229,13 @@ mod tests {
         authority
     }
 
+    fn revocation(worker: &str, n: u8, operator: u8) -> Revocation {
+        Revocation::sign(worker, key(n).verifying_key().to_bytes(), &key(operator))
+    }
+
     fn revoking(worker: &str) -> Authority {
         let mut authority = authority();
-        assert!(authority.revocation_arrived(&SignedCommand::sign(1, Operation::Revoke, worker, &key(50))));
+        assert!(authority.revocation_arrived(&revocation(worker, 1, 50)));
         authority
     }
 
@@ -280,6 +299,11 @@ mod tests {
         // A revoked Worker, with a valid tag.
         let facts = result_facts(&honest, &revoking("w1"), true);
         assert!(facts.revoked && facts.signature_valid && !accepted(facts));
+        // Another credential of the same name was revoked, not this one.
+        let mut other = Authority::new(Some(key(50).verifying_key()));
+        assert!(other.registry_arrived(&registry(1, "w1", 1).sign(&key(50))));
+        assert!(other.revocation_arrived(&revocation("w1", 2, 50)));
+        assert!(accepted(result_facts(&honest, &other, true)));
         assert!(verdict::ends_job(facts), "nobody else runs the Job of a Worker that was revoked");
         // For no open Job, or for one with another Solver_Configuration.
         let facts = result_facts(&honest, &authority, false);
@@ -307,7 +331,7 @@ mod tests {
             origin: Origin::Worker(signed.clone()),
         };
         let facts = |prover: &str, seed: Option<u64>, entry: &Entry| {
-            stored_result_facts(&signed, &authority, prover, seed, entry)
+            stored_result_facts(&signed, &authority, prover, seed, 5, entry)
         };
         assert!(all(facts("z3@", None, &entry)) && accepted(facts("z3@", None, &entry)));
         // Another prover, another seed, another binary: not this run.
@@ -320,8 +344,10 @@ mod tests {
         assert!(!facts("z3@", None, &other_limit).limits_consistent && !accepted(facts("z3@", None, &other_limit)));
         let other_velocity = Entry { velocity: 2_000_000, ..entry.clone() };
         assert!(!facts("z3@", None, &other_velocity).limits_consistent);
+        // Another reference time limit than the signed one.
+        assert!(!stored_result_facts(&signed, &authority, "z3@", None, 6, &entry).limits_consistent);
         // A Worker revoked since the entry was stored.
-        assert!(stored_result_facts(&signed, &revoking("w1"), "z3@", None, &entry).revoked);
+        assert!(stored_result_facts(&signed, &revoking("w1"), "z3@", None, 5, &entry).revoked);
     }
     // P-ID: P1.3.9, P1.3.11
     #[test]
@@ -345,9 +371,8 @@ mod tests {
         // Without the operator's key nothing counts.
         let mut nobody = Authority::new(None);
         assert!(!nobody.registry_arrived(&old) && !registered(&nobody));
-        // Nor does a revocation of somebody else, or another command.
-        assert!(!a.revocation_arrived(&SignedCommand::sign(1, Operation::Revoke, "w1", &key(51))));
-        assert!(!a.revocation_arrived(&SignedCommand::sign(1, Operation::Drain, "w1", &key(50))));
+        // Nor does a revocation that somebody else signed.
+        assert!(!a.revocation_arrived(&revocation("w1", 1, 51)));
         assert!(a.revoked().is_empty());
     }
 }

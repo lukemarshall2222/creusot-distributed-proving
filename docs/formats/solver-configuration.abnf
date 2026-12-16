@@ -21,6 +21,8 @@ cluster-key    = "address" "=" string                 ; cluster-address.abnf; DP
                / "job_margin_seconds" "=" time        ; DP_JOB_MARGIN_SECONDS
                / "silence_seconds" "=" time           ; DP_SILENCE_SECONDS
                / "beat_seconds" "=" time              ; at most half of silence_seconds; DP_BEAT_SECONDS
+               / "connect_seconds" "=" time           ; positive; DP_CONNECT_SECONDS
+               / "goal_seconds" "=" time              ; 0: no per-goal deadline; DP_GOAL_SECONDS
                / "fallback" "=" ( %s"\"local\"" / %s"\"unresolved\"" )   ; DP_FALLBACK
 
 local          = "[local]" *local-key

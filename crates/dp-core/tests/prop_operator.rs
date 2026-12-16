@@ -6,13 +6,17 @@
 //!
 //! - a command is taken exactly when it carries the operator's signature
 //!   and a serial number larger than every one taken before, and names a
-//!   registered Worker or registers one; the reply says which;
+//!   registered Worker; a revocation needs no serial number; the reply
+//!   says which;
 //! - a command that is not taken changes nothing;
 //! - a drained Worker gets no new Job until it is registered again, also
 //!   when it connects again;
 //! - a removed or revoked Worker is gone, its connection is closed, and a
 //!   revocation is announced to every Front_End;
 //! - a Worker that is revoked or not registered does not join;
+//! - another Worker registry disconnects exactly the Workers that it does
+//!   not list and those whose credential is revoked, and ends no drain of
+//!   a Worker that it lists;
 //! - the status report is the state.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +30,7 @@ use dp_testkit::gen::coordinator_ops::run;
 use proptest::prelude::*;
 
 fn config(serial: u64) -> Config {
-    Config { silence_limit: 1_000_000, beat_period: 1_000_000, retries: 2, serial, incarnation: 4, registry: Vec::new() }
+    Config { silence_limit: 1_000_000, front_end_silence: 1_000_000, beat_period: 1_000_000, retries: 2, serial, incarnation: 4, registry: Vec::new() }
 }
 
 proptest! {
@@ -50,7 +54,7 @@ proptest! {
             let identity = |peer: u64| state.workers.iter().find(|w| w.peer == peer).map(|w| w.id);
 
             if let Input::Operator { peer, authentic, serial, operation, worker, registered, .. } = input {
-                let taken = authentic && serial > before.serial && (registered || operation == Operation::Register);
+                let taken = authentic && registered && (serial > before.serial || operation == Operation::Revoke);
                 let replies: Vec<Effect> =
                     out.effects.iter().filter(|e| matches!(e, Effect::OperatorReply { .. })).cloned().collect();
                 prop_assert_eq!(replies, vec![Effect::OperatorReply { peer, serial, taken }]);
@@ -61,7 +65,7 @@ proptest! {
                     prop_assert_eq!(out.action, TlaAction::Discard);
                     continue;
                 }
-                prop_assert_eq!(state.serial, serial);
+                prop_assert_eq!(state.serial, if operation == Operation::Revoke { before.serial } else { serial });
                 let old = before.workers.iter().find(|w| w.id == worker);
                 match operation {
                     Operation::Register => {
@@ -97,6 +101,26 @@ proptest! {
                     .collect();
                 let front_ends: Vec<u64> = before.front_ends.iter().map(|f| f.peer).collect();
                 prop_assert_eq!(announced, if operation == Operation::Revoke { front_ends } else { Vec::new() });
+            } else if let Input::Registry { listed, .. } = &input {
+                prop_assert_eq!(state.serial, before.serial);
+                drained.retain(|w, _| listed.iter().any(|l| l.worker == *w));
+                // A Worker that is new here may have been drained under
+                // another credential.
+                for l in listed.iter().filter(|l| l.drained && !before.registry.iter().any(|e| e.worker == l.worker)) {
+                    drained.insert(l.worker, None);
+                }
+                revoked = listed.iter().filter(|l| l.revoked).map(|l| l.worker).collect();
+                let known: Vec<(u64, bool)> = state.registry.iter().map(|e| (e.worker, e.revoked)).collect();
+                prop_assert_eq!(known, listed.iter().map(|l| (l.worker, l.revoked)).collect::<Vec<_>>());
+                let stays = |w: u64| listed.iter().any(|l| l.worker == w && !l.revoked);
+                for w in &before.workers {
+                    let here = state.workers.iter().any(|k| k.peer == w.peer);
+                    prop_assert_eq!(here, stays(w.id), "Worker {}", w.id);
+                    let closed = out.effects.contains(&Effect::Drop { peer: w.peer });
+                    prop_assert_eq!(closed, !here);
+                }
+                let commands = out.effects.iter().any(|e| matches!(e, Effect::Announce { .. } | Effect::OperatorReply { .. }));
+                prop_assert!(!commands);
             } else {
                 // No other input takes a command or announces one, nor does
                 // it change who is drained or revoked.
@@ -165,7 +189,8 @@ proptest! {
         }
     }
 
-    /// P1.7.8: a command that is delivered twice does what it does once.
+    /// P1.7.8: a command that is delivered twice does what it does once. A
+    /// revocation is taken again, and changes nothing more.
     #[test]
     fn a_command_is_idempotent(
         inputs in run(),
@@ -181,7 +206,10 @@ proptest! {
         prop_assert!(apply_operator(&mut state, true, serial, operation, worker, true, &mut effects));
         let once = state.clone();
         effects.clear();
-        prop_assert!(!apply_operator(&mut state, true, serial, operation, worker, true, &mut effects));
+        prop_assert_eq!(
+            apply_operator(&mut state, true, serial, operation, worker, true, &mut effects),
+            operation == Operation::Revoke,
+        );
         prop_assert!(state == once && effects.is_empty());
         // Nor does the same command with a new number change more.
         prop_assert!(apply_operator(&mut state, true, once.serial + 1, operation, worker, true, &mut effects));
@@ -200,7 +228,7 @@ fn a_restart_keeps_what_the_operator_said() {
     cfg.registry = vec![Entry { worker: 1, drained: true, revoked: false }, Entry { worker: 2, drained: false, revoked: true }];
     let state: State = Coordinator::init(&cfg);
     let command = |serial| Input::Operator {
-        now: 1, peer: 99, authentic: true, serial, operation: Operation::Revoke, worker: 3, registered: true,
+        now: 1, peer: 99, authentic: true, serial, operation: Operation::Drain, worker: 3, registered: true,
     };
     for serial in [0, 6, 7] {
         let out = step(state.clone(), command(serial));

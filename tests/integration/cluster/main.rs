@@ -15,7 +15,7 @@ use std::{
     time::Duration,
 };
 
-use dp_coordinator::shell::Shell;
+use dp_coordinator::shell::{Operator, Shell, VerifyingKey};
 use dp_formats::cluster::Message;
 use dp_shell::{
     env::{Env as EnvTrait, NetEvent, OsEnv, Peer},
@@ -50,7 +50,8 @@ fn env() -> Option<Env> {
     let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/debug");
     match (var("DP_WHY3FIND"), var("DP_LOCK"), var("DP_CREUSOT_HOME")) {
         (Some(why3find), Some(lock), Some(home))
-            if bin.join("dp-coordinator").exists() && bin.join("dp-worker").exists() && frontend().exists() =>
+            if ["dp-coordinator", "dp-operator"].iter().all(|p| bin.join(p).exists())
+                && bin.join("dp-worker").exists() && frontend().exists() =>
         {
             Some(Env { why3find, lock, why3_conf: home.join("creusot_why3.conf"), bin })
         }
@@ -100,7 +101,10 @@ fn run(program: &Path, args: &[&str]) -> String {
 
 struct Setup {
     dir: PathBuf,
+    /// Verification keys of the operator signing key (`operator.key`) and
+    /// of the operator command key (`command.key`).
     operator_key: String,
+    command_key: String,
     /// Verification keys of the Workers `w1` and `w2`.
     worker_keys: Vec<String>,
 }
@@ -118,21 +122,39 @@ fn setup(e: &Env, name: &str) -> Setup {
     )
     .unwrap();
     let key = |file: &str| dir.join(file).display().to_string();
-    let operator_key = run(&e.bin.join("dp-coordinator"), &["operator-keygen", &key("operator.key")]);
+    let keygen = |file: &str| run(&e.bin.join("dp-operator"), &["keygen", &key(file)]);
+    let (operator_key, command_key) = (keygen("operator.key"), keygen("command.key"));
     let worker_keys = ["w1", "w2"]
         .iter()
         .map(|w| run(&e.bin.join("dp-worker"), &["keygen", &key(&format!("{w}.key"))]))
         .collect();
-    Setup { dir, operator_key, worker_keys }
+    Setup { dir, operator_key, command_key, worker_keys }
 }
 
 fn sign_registry(e: &Env, s: &Setup, workers: &[(&str, &str)]) {
     let entries: Vec<String> = workers.iter().map(|(id, key)| format!("{id}={key}")).collect();
     let mut args = vec!["sign-registry".to_string(), s.dir.join("operator.key").display().to_string(), "1".to_string()];
     args.extend(entries);
-    let out = Command::new(e.bin.join("dp-coordinator")).args(&args).output().unwrap();
+    let out = Command::new(e.bin.join("dp-operator")).args(&args).output().unwrap();
     assert!(out.status.success());
     fs::write(s.dir.join("registry"), out.stdout).unwrap();
+}
+
+/// Starts a Coordinator with the registry that the operator signed, and
+/// waits until it listens.
+fn start_coordinator(e: &Env, s: &Setup, port: u16) -> Guard {
+    let coordinator = Command::new(e.bin.join("dp-coordinator"))
+        .args(["--listen", &format!("127.0.0.1:{port}"), "--with-parent", "yes"])
+        .args(["--operator-key", &s.operator_key, "--command-key", &s.command_key])
+        .arg("--registry")
+        .arg(s.dir.join("registry"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let guard = Guard(vec![coordinator]);
+    wait_for_port(port);
+    guard
 }
 
 /// Starts the Workers `w1` and `w2` and waits until both have connected.
@@ -229,14 +251,7 @@ fn workers_prove_what_the_provers_prove() {
     let s = setup(&e, "honest");
     sign_registry(&e, &s, &[("w1", &s.worker_keys[0]), ("w2", &s.worker_keys[1])]);
     let port = free_port();
-    let coordinator = Command::new(e.bin.join("dp-coordinator"))
-        .args(["--listen", &format!("127.0.0.1:{port}"), "--with-parent", "yes"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _guard = Guard(vec![coordinator]);
-    wait_for_port(port);
+    let _guard = start_coordinator(&e, &s, port);
     let _workers = start_workers(&e, &s, port);
     thread::sleep(Duration::from_millis(300));
     let out = prove(&e, &s, port);
@@ -279,14 +294,7 @@ fn workers_produce_certificates_that_the_front_end_checks() {
     fs::write(&lock_path, lock).unwrap();
     sign_registry(&e, &s, &[("w1", &s.worker_keys[0]), ("w2", &s.worker_keys[1])]);
     let port = free_port();
-    let coordinator = Command::new(e.bin.join("dp-coordinator"))
-        .args(["--listen", &format!("127.0.0.1:{port}"), "--with-parent", "yes"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _guard = Guard(vec![coordinator]);
-    wait_for_port(port);
+    let _guard = start_coordinator(&e, &s, port);
     let _workers = start_workers(&e, &s, port);
     let out = Command::new(frontend())
         .args(["prove", "--no-autodetect", "--no-autoload", "-f", "arith.mlw"])

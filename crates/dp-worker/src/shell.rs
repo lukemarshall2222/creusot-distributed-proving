@@ -1,6 +1,9 @@
 //! The Worker's shell (design C6): it turns what arrives into inputs of the
 //! dp-core Worker machine and carries out the effects. It runs only
 //! commands of its own prover table and signs what its solver printed.
+//!
+//! A Job names its Printed_Goal by Task_Hash. A Worker that does not have the
+//! bytes asks for them, and runs only bytes that have this hash.
 
 use std::{collections::BTreeMap, io, time::Duration};
 
@@ -10,7 +13,7 @@ use dp_core::{
     worker::{self, Effect, Input, JobId, State},
 };
 use dp_formats::{
-    cluster::{Job, JobKind, Message, Offer, ResultFields, SignedResult},
+    cluster::{Job, JobKind, Message, Offer, ResultFields, SignedResult, TaskBlob, WorkerHello},
     hash::{self, Hash},
 };
 use dp_shell::{
@@ -36,6 +39,21 @@ pub struct Config {
     pub reconnect_micros: u64,
 }
 
+/// How long an attempt to connect may take. A Worker without a connection
+/// has nothing else to do.
+const CONNECT_LIMIT: Duration = Duration::from_secs(10);
+
+/// How many Printed_Goals a Worker keeps: the Jobs of a race that runs here
+/// one after the other have the same one.
+const BLOBS: usize = 8;
+
+/// An assignment whose Printed_Goal is not here yet.
+struct Pending {
+    id: JobId,
+    /// Without it by then the Job is not run.
+    by: u64,
+}
+
 /// The Job that the machine runs, with what its Result needs.
 struct Current {
     id: JobId,
@@ -51,15 +69,21 @@ pub struct Shell<E: Env> {
     state: Option<State>,
     peer: Option<Peer>,
     connect_at: u64,
+    /// The Worker waits for the challenge of this connection, until then.
+    challenge_by: Option<u64>,
     /// The last assignment: the machine's identifier and the Job.
     assigned: Option<(JobId, Job)>,
+    pending: Option<Pending>,
     current: Option<Current>,
+    /// The last Printed_Goals that were fetched, with their Task_Hash.
+    blobs: Vec<(Hash, TaskBlob)>,
     next_job: JobId,
     /// The Job that the Coordinator cancelled last, as it named it.
     cancelled: String,
-    /// How many messages arrived on this connection. They have no
-    /// identifiers on the wire yet, so the machine gets their order.
-    received: u64,
+    /// Of this start of the Worker, and the number of Results since: the
+    /// Results of two starts have different identifiers.
+    start_nonce: Option<Hash>,
+    results: u64,
     /// How often a connection was made.
     pub connections: u64,
 }
@@ -72,11 +96,15 @@ impl<E: Env> Shell<E> {
             config,
             peer: None,
             connect_at: 0,
+            challenge_by: None,
             assigned: None,
+            pending: None,
             current: None,
+            blobs: Vec::new(),
             next_job: 0,
             cancelled: String::new(),
-            received: 0,
+            start_nonce: None,
+            results: 0,
             connections: 0,
         }
     }
@@ -109,9 +137,55 @@ impl<E: Env> Shell<E> {
         offers
     }
 
-    /// Starts the solver of the assigned Job, or says why not.
+    /// A time that is the silence limit away; without a limit it never comes.
+    fn after_silence(&self) -> u64 {
+        match self.config.machine.silence_limit {
+            0 => u64::MAX,
+            limit => self.env.now().saturating_add(limit),
+        }
+    }
+
+    fn ask_for_blob(&mut self) {
+        if let (Some(_), Some((_, job))) = (&self.pending, &self.assigned) {
+            let msg = Message::BlobRequest { task_hash: job.task_hash };
+            self.send(&msg);
+        }
+    }
+
+    /// A Printed_Goal arrived. It counts under the hash of its own bytes, and
+    /// only if the assigned Job waits for it.
+    fn blob_arrived(&mut self, blob: TaskBlob) {
+        let hash = blob.task_hash();
+        let Some((id, _)) = self.assigned.as_ref().filter(|(_, job)| job.task_hash == hash) else { return };
+        let id = *id;
+        if self.pending.take_if(|p| p.id == id).is_none() {
+            return;
+        }
+        if self.blobs.len() >= BLOBS {
+            self.blobs.remove(0);
+        }
+        self.blobs.push((hash, blob));
+        self.start_or_fail(id);
+    }
+
+    /// Starts the solver of a Job, once its Printed_Goal is here.
+    fn start_or_fail(&mut self, id: JobId) {
+        if let Err(reason) = self.start(id) {
+            eprintln!("dp-worker: {}: not run: {reason}", self.config.id);
+            let now = self.env.now();
+            self.step(Input::StartFailed { now, job: id }, None);
+        }
+    }
+
+    /// Starts the solver of the assigned Job, asks for its Printed_Goal, or
+    /// says why it does neither.
     fn start(&mut self, id: JobId) -> Result<(), String> {
         let (_, job) = self.assigned.clone().filter(|(assigned, _)| *assigned == id).ok_or("no such assignment")?;
+        let Some(goal) = self.blobs.iter().find(|(hash, _)| *hash == job.task_hash).map(|(_, b)| b.goal.clone()) else {
+            self.pending = Some(Pending { id, by: self.after_silence() });
+            self.ask_for_blob();
+            return Ok(());
+        };
         let command = self.config.commands.get(&job.prover).ok_or("prover not configured")?.clone();
         let program = solver::words(&command).into_iter().next().ok_or("empty prover command")?;
         // The binary is hashed just before it starts and checked against
@@ -138,7 +212,7 @@ impl<E: Env> Shell<E> {
         // recomputes it from the signed Result.
         let velocity = self.config.velocities.get(&job.prover).copied().unwrap_or(1_000_000);
         let local_micros = calibration::scale(job.micros, velocity);
-        let mut spec = RunSpec::solver(command, job.goal.clone(), job.extension.clone(), local_micros);
+        let mut spec = RunSpec::solver(command, goal, job.extension.clone(), local_micros);
         if job.kind == JobKind::Certify {
             spec.output_limit = dp_cert::PROOF_LIMIT as usize;
         }
@@ -153,14 +227,9 @@ impl<E: Env> Shell<E> {
         self.state = Some(out.state);
         for effect in out.effects {
             match effect {
-                Effect::Start { job } => {
-                    if let Err(reason) = self.start(job) {
-                        eprintln!("dp-worker: {}: not run: {reason}", self.config.id);
-                        let now = self.env.now();
-                        self.step(Input::StartFailed { now, job }, None);
-                    }
-                }
+                Effect::Start { job } => self.start_or_fail(job),
                 Effect::Kill { job } => {
+                    self.pending.take_if(|p| p.id == job);
                     self.env.kill(job);
                     if self.current.as_ref().is_some_and(|c| c.id == job) {
                         self.current = None;
@@ -171,9 +240,22 @@ impl<E: Env> Shell<E> {
                     if current.id != job {
                         continue;
                     }
+                    self.results += 1;
+                    let nonce = self.start_nonce.unwrap_or(Hash([0; 32]));
+                    let worker = &self.config.id;
                     let fields = ResultFields {
-                        task_hash: hash::task_hash(&current.job.goal, &current.job.driver, b""),
+                        result_id: hash::result_id(worker, &current.job.job_id, &nonce, self.results),
+                        // The run was on bytes with this hash.
+                        task_hash: current.job.task_hash,
+                        calibration_id: hash::calibration_id(
+                            worker,
+                            &current.job.prover,
+                            &current.binary_hash,
+                            current.velocity,
+                        ),
+                        reference_micros: current.job.micros,
                         job_id: current.job.job_id,
+                        goal: current.job.goal,
                         prover: current.job.prover,
                         seed: current.job.seed,
                         binary_hash: current.binary_hash,
@@ -198,21 +280,23 @@ impl<E: Env> Shell<E> {
                         self.send(&msg);
                     }
                 }
-                // The Coordinator knows a Job that it cancelled from one that
-                // it has this Worker run, so the reason is for people.
                 Effect::SendCancelled { .. } => {
-                    self.send(&Message::Failed { job_id: self.cancelled.clone(), reason: "cancelled".into() });
+                    self.send(&Message::Cancelled { job_id: self.cancelled.clone() });
                 }
                 Effect::SendNotRunning { .. } => {
-                    self.send(&Message::Failed { job_id: self.cancelled.clone(), reason: "not running".into() });
+                    self.send(&Message::NotRunning { job_id: self.cancelled.clone() });
                 }
                 Effect::Beat { idle } => {
-                    let msg = match &self.current {
+                    // A Job whose Printed_Goal is under way counts as one
+                    // that runs; the request for it may have been lost.
+                    let fetching = self.pending.as_ref().and(self.assigned.as_ref()).map(|(_, job)| job);
+                    let msg = match self.current.as_ref().map(|c| &c.job).or(fetching) {
                         _ if idle => Message::Idle,
-                        Some(current) => Message::Running { job_id: current.job.job_id.clone() },
+                        Some(job) => Message::Running { job_id: job.job_id.clone() },
                         None => Message::Heartbeat,
                     };
                     self.send(&msg);
+                    self.ask_for_blob();
                 }
                 Effect::Reconnect => self.disconnect(),
             }
@@ -223,6 +307,7 @@ impl<E: Env> Shell<E> {
         if let Some(peer) = self.peer.take() {
             self.env.close(peer);
         }
+        self.challenge_by = None;
         self.connect_at = self.env.now() + self.config.reconnect_micros;
     }
 
@@ -233,17 +318,28 @@ impl<E: Env> Shell<E> {
             NetEvent::Disconnected(peer) => {
                 if self.peer == Some(peer) {
                     self.peer = None;
+                    self.challenge_by = None;
                     self.connect_at = now + self.config.reconnect_micros;
                     self.step(Input::Disconnected { now }, None);
                 }
             }
-            NetEvent::Message(peer, message) => {
+            NetEvent::Message(peer, msg, message) => {
                 if self.peer != Some(peer) {
                     return;
                 }
-                let msg = self.received;
-                self.received += 1;
                 match message {
+                    // The hello answers the challenge of this connection.
+                    Message::Challenge { nonce } if self.challenge_by.is_some() => {
+                        self.challenge_by = None;
+                        let offers = self.offers();
+                        let hello = WorkerHello::sign(&self.config.id, offers, &nonce, &self.config.key);
+                        self.send(&Message::WorkerHello(hello));
+                        self.step(Input::Connected { now }, None);
+                    }
+                    Message::Blob(blob) => {
+                        self.step(Input::Heartbeat { now, msg }, None);
+                        self.blob_arrived(blob);
+                    }
                     Message::Assign { job, .. } => {
                         // The same assignment again keeps its identifier.
                         let id = match &self.assigned {
@@ -278,16 +374,16 @@ impl<E: Env> Shell<E> {
     /// One turn: connect when due, at most one event, finished solvers, and
     /// a tick.
     pub fn turn(&mut self, wait: Duration) -> io::Result<()> {
+        if self.start_nonce.is_none() {
+            self.start_nonce = Some(self.env.random()?);
+        }
         let now = self.env.now();
         if self.peer.is_none() && now >= self.connect_at {
-            match self.env.connect(&self.config.address) {
+            match self.env.connect(&self.config.address, CONNECT_LIMIT) {
                 Ok(peer) => {
                     self.peer = Some(peer);
                     self.connections += 1;
-                    self.received = 0;
-                    let offers = self.offers();
-                    self.send(&Message::WorkerHello { worker: self.config.id.clone(), offers });
-                    self.step(Input::Connected { now }, None);
+                    self.challenge_by = Some(self.after_silence());
                 }
                 Err(_) => self.connect_at = now + self.config.reconnect_micros,
             }
@@ -300,6 +396,15 @@ impl<E: Env> Shell<E> {
             self.step(Input::SolverExit { now, job: run }, Some(ended));
         }
         let now = self.env.now();
+        // A Coordinator that says nothing at all, or whose challenge was
+        // lost, gets another connection.
+        if self.challenge_by.is_some_and(|by| now > by) {
+            self.disconnect();
+        }
+        if let Some(late) = self.pending.take_if(|p| now > p.by) {
+            eprintln!("dp-worker: {}: not run: its Printed_Goal did not arrive", self.config.id);
+            self.step(Input::StartFailed { now, job: late.id }, None);
+        }
         self.step(Input::Tick { now }, None);
         Ok(())
     }

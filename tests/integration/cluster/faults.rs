@@ -3,7 +3,7 @@
 use super::*;
 
 #[test]
-fn results_of_an_unregistered_worker_prove_nothing() {
+fn a_worker_with_an_unregistered_key_runs_nothing() {
     let Some(e) = env() else { return };
     let s = setup(&e, "unregistered");
     // The registry lists the Workers' names with other keys: the Workers that
@@ -11,29 +11,23 @@ fn results_of_an_unregistered_worker_prove_nothing() {
     let other = run(&e.bin.join("dp-worker"), &["keygen", &s.dir.join("other.key").display().to_string()]);
     sign_registry(&e, &s, &[("w1", &other), ("w2", &other)]);
     let port = free_port();
-    let coordinator = Command::new(e.bin.join("dp-coordinator"))
-        .args(["--listen", &format!("127.0.0.1:{port}"), "--with-parent", "yes"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let _guard = Guard(vec![coordinator]);
-    wait_for_port(port);
+    let _guard = start_coordinator(&e, &s, port);
     let _workers = start_workers(&e, &s, port);
     thread::sleep(Duration::from_millis(300));
     let out = prove(&e, &s, port);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("not signed by a registered Worker"), "{stderr}");
-    assert!(stderr.contains("0 proved-standalone Verdicts (0 from Workers, 0 Result_Cache hits)"), "{stderr}");
-    assert!(!proofs(&s).contains("\"prover\""));
+    // The Coordinator refused their hellos, so nothing ran on them: the
+    // proofs are those of this machine (R1.7 criterion 7).
+    assert!(stderr.contains("no Worker is eligible"), "{stderr}");
+    assert!(stderr.contains("2 proved-standalone Verdicts (0 from Workers, 0 Result_Cache hits)"), "{stderr}");
     fs::remove_dir_all(&s.dir).unwrap();
 }
 
 /// A Coordinator that runs the real assignment logic but rewrites every
 /// Result on its way to the Front_End: the solver output becomes `unsat`,
 /// the tag stays. It also delivers each Result twice.
-fn tampering_coordinator() -> u16 {
+fn tampering_coordinator(s: &Setup) -> u16 {
     /// The real environment, except that what it sends is tampered with.
     struct Tampering(OsEnv);
     impl dp_shell::store::Files for Tampering {
@@ -74,8 +68,11 @@ fn tampering_coordinator() -> u16 {
         fn close(&mut self, peer: Peer) {
             self.0.close(peer)
         }
-        fn connect(&mut self, address: &str) -> std::io::Result<Peer> {
-            self.0.connect(address)
+        fn connect(&mut self, address: &str, wait: Duration) -> std::io::Result<Peer> {
+            self.0.connect(address, wait)
+        }
+        fn random(&mut self) -> std::io::Result<dp_formats::hash::Hash> {
+            self.0.random()
         }
         fn solver_binary(&mut self, program: &str) -> std::io::Result<(PathBuf, dp_formats::hash::Hash)> {
             self.0.solver_binary(program)
@@ -92,8 +89,15 @@ fn tampering_coordinator() -> u16 {
     }
     let mut env = OsEnv::new("dp-tampering-coordinator").unwrap();
     let port = env.listen("127.0.0.1:0").unwrap().port();
-    let config = dp_core::coord::Config { silence_limit: 10_000_000, beat_period: 2_000_000, retries: 2, serial: 0, incarnation: 0, registry: Vec::new() };
-    let mut shell = Shell::new(Tampering(env), config, TraceWriter::off("coordinator"), None);
+    let config = dp_core::coord::Config { silence_limit: 10_000_000, front_end_silence: 10_000_000, beat_period: 2_000_000, retries: 2, serial: 0, incarnation: 0, registry: Vec::new() };
+    let registry = fs::read(s.dir.join("registry")).unwrap();
+    let key = dp_formats::cluster::from_hex::<32>(&s.operator_key).unwrap();
+    let operator = Operator {
+        signing: VerifyingKey::from_bytes(&key).ok(),
+        registry: Some(dp_formats::cluster::SignedRegistry::parse(&registry, 1 << 20).unwrap()),
+        ..Operator::default()
+    };
+    let mut shell = Shell::new(Tampering(env), config, TraceWriter::off("coordinator"), operator).unwrap();
     thread::spawn(move || loop {
         shell.turn(Duration::from_millis(20)).unwrap();
     });
@@ -105,7 +109,7 @@ fn a_coordinator_that_forges_answers_proves_nothing() {
     let Some(e) = env() else { return };
     let s = setup(&e, "forging");
     sign_registry(&e, &s, &[("w1", &s.worker_keys[0]), ("w2", &s.worker_keys[1])]);
-    let port = tampering_coordinator();
+    let port = tampering_coordinator(&s);
     let _workers = start_workers(&e, &s, port);
     thread::sleep(Duration::from_millis(300));
     let out = prove_with_seeds(&e, &s, port, 2);

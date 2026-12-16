@@ -5,7 +5,8 @@
 //! here over `std::net`, so that the System needs no ZeroMQ library: a
 //! greeting of 64 bytes, the command READY with the socket type DEALER,
 //! and then frames. One cluster message is one ZeroMQ message of one
-//! frame, whose body is the canonical S-expression of the message. A
+//! frame, whose body is the canonical S-expression of the message with its
+//! identifier. This end numbers what it sends on a connection from 0 on. A
 //! ZeroMQ DEALER, ROUTER or REP socket of another program can be the
 //! other end.
 //!
@@ -20,7 +21,10 @@ use std::{
     time::Duration,
 };
 
-use dp_formats::{cluster::Message, sexp};
+use dp_formats::{
+    cluster::{Envelope, Message},
+    sexp,
+};
 
 /// Size limit of one cluster message (`<TBD-22>` of the format).
 pub const MESSAGE_LIMIT: usize = dp_formats::limits::PROTOCOL_MESSAGES;
@@ -63,9 +67,9 @@ pub fn frame(body: &[u8]) -> Vec<u8> {
     frame_with(0, body)
 }
 
-/// The frame of a cluster message.
-pub fn message_frame(msg: &Message) -> Vec<u8> {
-    frame(&sexp::print(&msg.encode()))
+/// The frame of a cluster message with its identifier.
+pub fn message_frame(id: u64, msg: &Message) -> Vec<u8> {
+    frame(&sexp::print(&Envelope { id, message: msg.clone() }.encode()))
 }
 
 /// The command READY of the NULL mechanism, with the socket type.
@@ -170,7 +174,7 @@ enum Stage {
 /// What `Connection::poll` found.
 #[derive(Debug)]
 pub enum Event {
-    Message(Message),
+    Message(Envelope),
     /// Nothing arrived within the timeout.
     Idle,
     /// The peer closed the connection, or sent bytes that are not a message.
@@ -181,7 +185,9 @@ pub enum Event {
 /// One end of a connection.
 pub struct Connection {
     stream: TcpStream,
-    incoming: Receiver<Result<Message, String>>,
+    incoming: Receiver<Result<Envelope, String>>,
+    /// The identifier of the next message that this end sends.
+    next: u64,
     closed: bool,
 }
 
@@ -194,7 +200,7 @@ impl Connection {
             let mut buf: Vec<u8> = Vec::new();
             let mut chunk = vec![0u8; 1 << 16];
             let mut stage = Stage::Greeting;
-            let fail = |tx: &mpsc::Sender<Result<Message, String>>, e: String| {
+            let fail = |tx: &mpsc::Sender<Result<Envelope, String>>, e: String| {
                 let _ = tx.send(Err(e));
             };
             loop {
@@ -236,7 +242,7 @@ impl Connection {
                             }
                             let msg = sexp::parse(&body, MESSAGE_LIMIT)
                                 .map_err(|e| e.to_string())
-                                .and_then(|value| Message::decode(&value).map_err(|e| e.to_string()));
+                                .and_then(|value| Envelope::decode(&value).map_err(|e| e.to_string()));
                             let bad = msg.is_err();
                             if tx.send(msg).is_err() || bad {
                                 return;
@@ -253,7 +259,7 @@ impl Connection {
         // This end's greeting and READY go out before any message.
         let mut stream = stream;
         stream.write_all(&handshake())?;
-        Ok(Connection { stream, incoming, closed: false })
+        Ok(Connection { stream, incoming, next: 0, closed: false })
     }
 
     pub fn connect(address: &str) -> io::Result<Connection> {
@@ -261,7 +267,9 @@ impl Connection {
     }
 
     pub fn send(&mut self, msg: &Message) -> io::Result<()> {
-        self.stream.write_all(&message_frame(msg))
+        let id = self.next;
+        self.next += 1;
+        self.stream.write_all(&message_frame(id, msg))
     }
 
     pub fn poll(&mut self, timeout: Duration) -> Event {
@@ -414,12 +422,12 @@ mod tests {
         let mut a = Connection::connect(&listener.local_addr().unwrap().to_string()).unwrap();
         let mut b = Connection::new(listener.accept().unwrap().0).unwrap();
         let long = Message::Failed { job_id: "j".into(), reason: "r".repeat(100_000) };
-        for msg in [Message::Heartbeat, Message::Cancel { job_id: "x".repeat(300) }, long] {
+        for (id, msg) in [Message::Heartbeat, Message::Cancel { job_id: "x".repeat(300) }, long].into_iter().enumerate() {
             a.send(&msg).unwrap();
             b.send(&msg).unwrap();
             for end in [&mut a, &mut b] {
                 match end.poll(Duration::from_secs(10)) {
-                    Event::Message(got) => assert_eq!(format!("{got:?}"), format!("{msg:?}")),
+                    Event::Message(got) => assert_eq!(got, Envelope { id: id as u64, message: msg.clone() }),
                     other => panic!("{other:?}"),
                 }
             }
@@ -430,13 +438,15 @@ mod tests {
     // sends wrongly closes the connection with the reason.
     #[test]
     fn a_peer_that_breaks_the_protocol_is_closed() {
-        let heartbeat = message_frame(&Message::Heartbeat);
+        let heartbeat = message_frame(0, &Message::Heartbeat);
         let cases: Vec<(Vec<u8>, &str)> = vec![
-            (b"(9:heartbeat)".repeat(8), "not a ZeroMQ greeting"),
+            (b"(1:0(9:heartbeat))".repeat(8), "not a ZeroMQ greeting"),
             ([&greeting()[..], &heartbeat].concat(), "before READY"),
             ([&handshake()[..], &frame_with(MORE, b"x")].concat(), "more than one frame"),
-            ([&handshake()[..], &frame(b"(9:heartbeat")].concat(), ""),
-            ([&handshake()[..], &frame(b"(9:heartbeat)(9:heartbeat)")].concat(), ""),
+            ([&handshake()[..], &frame(b"(1:0(9:heartbeat)")].concat(), ""),
+            ([&handshake()[..], &frame(b"(1:0(9:heartbeat))(1:1(9:heartbeat))")].concat(), ""),
+            // A message without its identifier.
+            ([&handshake()[..], &frame(b"(9:heartbeat)")].concat(), "identifier"),
             ([&handshake()[..], &[LONG], &u64::MAX.to_be_bytes()[..]].concat(), "over the limit"),
         ];
         for (bytes, reason) in cases {
@@ -452,6 +462,6 @@ mod tests {
         // passed over, and the message after it arrives.
         let (mut connection, mut raw) = pair();
         raw.write_all(&[&handshake()[..], &frame_with(COMMAND, b"\x04PING\x00\x00"), &heartbeat].concat()).unwrap();
-        assert!(matches!(connection.poll(Duration::from_secs(10)), Event::Message(Message::Heartbeat)));
+        assert!(matches!(connection.poll(Duration::from_secs(10)), Event::Message(Envelope { id: 0, message: Message::Heartbeat })));
     }
 }

@@ -6,7 +6,7 @@
 //!
 //! Whatever the adversary does, a call is answered Valid only if the
 //! solver's honest answer on the call's own Printed_Goal is a proof, and
-//! no revocation that the operator did not sign is taken.
+//! no registry and no revocation that the operator did not sign is taken.
 
 use std::collections::BTreeMap;
 
@@ -60,6 +60,8 @@ fn run(seed: u64, script: &[Call]) -> (usize, BTreeMap<&'static str, u64>) {
     }
     // P1.3.9: no revocation without the operator's signature.
     assert!(cluster.front_end.revoked().is_empty(), "seed {seed}: {:?}", cluster.front_end.revoked());
+    // Nor a registry: the one of the project's configuration is in use.
+    assert_eq!(cluster.front_end.registry(), Some(1), "seed {seed}");
     let did = cluster.adversary.as_ref().unwrap().did.clone();
     (proved, did)
 }
@@ -93,7 +95,10 @@ fn the_adversary_tries_everything_and_proves_only_what_is_provable() {
         "forwarded under another Job",
         "replayed",
         "dropped",
+        "sent another Printed_Goal",
         "sent a revocation of its own",
+        "sent a registry of its own",
+        "said that it is another start",
     ] {
         assert!(total.get(what).copied().unwrap_or(0) > 0, "the adversary never {what}: {total:?}");
     }

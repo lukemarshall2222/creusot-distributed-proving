@@ -5,7 +5,9 @@
 
 result-message  = "(" %s"6:result" result-fields signature ")"
 
-result-fields   = "(" text            ; the Job
+result-fields   = "(" hash            ; the identifier of the Result
+                      text            ; the Job
+                      text            ; the goal path, as the Job named it
                       hash            ; the Task_Hash of the print that was run
                       text            ; the prover
                       optional-number ; the seed of a race member
@@ -15,13 +17,15 @@ result-fields   = "(" text            ; the Job
                       end
                       bytes           ; what the solver printed
                       number          ; elapsed microseconds
-                      number          ; the Worker's Calibration
+                      hash            ; the identifier of the Worker's Calibration
+                      number          ; the Worker's Calibration in millionths
+                      number          ; the reference time limit in microseconds
                       number          ; the local time limit in microseconds
                       hash            ; the hash of the import set
                   ")"
 optional-number = "(" [number] ")"
 end             = %s"9:timed-out" / %s"6:exited"
-signature       = %s"64:" 64OCTET     ; Ed25519, over the print of result-fields
+signature       = %s"64:" 64OCTET     ; Ed25519, over the print of `("dp/sig/result/v2" result-fields)`
 
 ; Shared rules. Every value is a canonical S-expression
 ; (canonical-sexp.abnf): an atom is its length in decimal, a colon and

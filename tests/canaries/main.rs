@@ -408,7 +408,7 @@ struct Tools {
 fn tools(test: &str) -> Option<Tools> {
     let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let bin = here().join("../../target/debug");
-    let executables = ["dp-frontend", "dp-coordinator", "dp-worker", "dp-replay"].iter().all(|p| bin.join(p).exists());
+    let executables = ["dp-frontend", "dp-coordinator", "dp-operator", "dp-worker", "dp-replay"].iter().all(|p| bin.join(p).exists());
     match (var("DP_WHY3FIND"), var("DP_LOCK"), var("DP_CREUSOT_HOME"), var("DP_ETHOS"), var("DP_CPC_SIGNATURE")) {
         (Some(why3find), Some(lock), Some(home), Some(_), Some(_)) if executables => {
             let scratch = std::env::temp_dir().join(format!("dp-canaries-{}-{test}", std::process::id()));
@@ -686,7 +686,8 @@ fn cluster(t: &Tools, lock: &Path) -> (Guard, Vec<(&'static str, String)>) {
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap().trim().to_string();
     let file = |name: &str| dir.join(name).display().to_string();
     let coordinator = t.bin.join("dp-coordinator");
-    let operator = text(run(&coordinator, &["operator-keygen", &file("operator.key")]));
+    let tool = t.bin.join("dp-operator");
+    let operator = text(run(&tool, &["keygen", &file("operator.key")]));
     let mut entries = Vec::new();
     for w in ["w1", "w2"] {
         let key = text(run(&t.bin.join("dp-worker"), &["keygen", &file(&format!("{w}.key"))]));
@@ -694,13 +695,14 @@ fn cluster(t: &Tools, lock: &Path) -> (Guard, Vec<(&'static str, String)>) {
     }
     let mut args = vec!["sign-registry", "operator.key", "1"];
     args.extend(entries.iter().map(String::as_str));
-    let registry = Command::new(&coordinator).args(&args).current_dir(&dir).output().unwrap();
+    let registry = Command::new(&tool).args(&args).current_dir(&dir).output().unwrap();
     assert!(registry.status.success(), "{}", String::from_utf8_lossy(&registry.stderr));
     fs::write(dir.join("registry"), registry.stdout).unwrap();
 
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut guard = Guard(vec![Command::new(&coordinator)
         .args(["--listen", &format!("127.0.0.1:{port}"), "--with-parent", "yes"])
+        .args(["--registry", &file("registry"), "--operator-key", &operator])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()

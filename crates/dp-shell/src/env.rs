@@ -37,7 +37,8 @@ pub type Peer = u64;
 pub enum NetEvent {
     /// A peer connected to the address that this process listens on.
     Connected(Peer),
-    Message(Peer, Message),
+    /// A message with the identifier that its sender gave it.
+    Message(Peer, u64, Message),
     /// The connection is gone, or the peer sent bytes that are no message.
     Disconnected(Peer),
 }
@@ -83,10 +84,15 @@ pub trait Env: Files {
     fn now(&self) -> u64;
     /// The next thing that arrived, waiting for at most `wait`.
     fn poll(&mut self, wait: Duration) -> Option<NetEvent>;
-    /// Sends a message. A failure shows up as a disconnection of the peer.
+    /// Sends a message, with an identifier that no other message of this
+    /// end of the connection has. A failure shows up as a disconnection of
+    /// the peer.
     fn send(&mut self, peer: Peer, msg: &Message);
     fn close(&mut self, peer: Peer);
-    fn connect(&mut self, address: &str) -> io::Result<Peer>;
+    /// Connects to `address`, waiting for at most `wait`.
+    fn connect(&mut self, address: &str, wait: Duration) -> io::Result<Peer>;
+    /// Random bytes that nobody can guess.
+    fn random(&mut self) -> io::Result<Hash>;
     /// Finds the executable of a solver and hashes it.
     fn solver_binary(&mut self, program: &str) -> io::Result<(PathBuf, Hash)>;
     /// Starts a solver in its own process group.
@@ -102,7 +108,9 @@ pub struct OsEnv {
     start: Instant,
     tx: Sender<(NetEvent, Option<TcpStream>)>,
     rx: Receiver<(NetEvent, Option<TcpStream>)>,
-    writers: BTreeMap<Peer, TcpStream>,
+    /// The open connections, each with the identifier of the next message
+    /// that goes out on it.
+    writers: BTreeMap<Peer, (TcpStream, u64)>,
     next_peer: std::sync::Arc<std::sync::atomic::AtomicU64>,
     runs: BTreeMap<u64, Run>,
     tmp: PathBuf,
@@ -127,7 +135,7 @@ fn file_stamp(path: &Path) -> io::Result<FileStamp> {
 fn read_loop(peer: Peer, mut connection: Connection, tx: Sender<(NetEvent, Option<TcpStream>)>) {
     thread::spawn(move || loop {
         let event = match connection.poll(Duration::from_secs(3600)) {
-            Event::Message(msg) => NetEvent::Message(peer, msg),
+            Event::Message(envelope) => NetEvent::Message(peer, envelope.id, envelope.message),
             Event::Idle => continue,
             Event::Closed(_) => {
                 let _ = tx.send((NetEvent::Disconnected(peer), None));
@@ -182,6 +190,33 @@ impl OsEnv {
     }
 }
 
+/// Connects to the first address of `HOST:PORT` that answers, within `wait`
+/// for all of them together. The look-up of the name is the system's, with
+/// the system's own time limit, so it runs beside: a name server that does
+/// not answer does not hold the caller longer than `wait` either.
+fn connect_within(address: &str, wait: Duration) -> io::Result<TcpStream> {
+    use std::net::ToSocketAddrs;
+    let deadline = Instant::now() + wait;
+    let late = || io::Error::new(io::ErrorKind::TimedOut, format!("no connection within {} s", wait.as_secs_f64()));
+    let (tx, rx) = mpsc::channel();
+    let name = address.to_string();
+    thread::spawn(move || {
+        let _ = tx.send(name.to_socket_addrs().map(|found| found.collect::<Vec<_>>()));
+    });
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "the name has no address");
+    for found in rx.recv_timeout(wait).map_err(|_| late())?? {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(late());
+        }
+        match TcpStream::connect_timeout(&found, left) {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
 impl Drop for OsEnv {
     fn drop(&mut self) {
         for (_, run) in std::mem::take(&mut self.runs) {
@@ -203,7 +238,7 @@ impl Env for OsEnv {
         };
         match (&event, writer) {
             (NetEvent::Connected(peer), Some(writer)) => {
-                self.writers.insert(*peer, writer);
+                self.writers.insert(*peer, (writer, 0));
             }
             (NetEvent::Disconnected(peer), _) => {
                 self.writers.remove(peer);
@@ -214,25 +249,32 @@ impl Env for OsEnv {
     }
 
     fn send(&mut self, peer: Peer, msg: &Message) {
-        if let Some(writer) = self.writers.get_mut(&peer) {
-            let _ = writer.write_all(&crate::net::message_frame(msg));
+        if let Some((writer, next)) = self.writers.get_mut(&peer) {
+            let _ = writer.write_all(&crate::net::message_frame(*next, msg));
+            *next += 1;
         }
     }
 
     fn close(&mut self, peer: Peer) {
-        if let Some(writer) = self.writers.remove(&peer) {
+        if let Some((writer, _)) = self.writers.remove(&peer) {
             let _ = writer.shutdown(std::net::Shutdown::Both);
         }
     }
 
-    fn connect(&mut self, address: &str) -> io::Result<Peer> {
-        let stream = TcpStream::connect(address)?;
+    fn connect(&mut self, address: &str, wait: Duration) -> io::Result<Peer> {
+        let stream = connect_within(address, wait)?;
         let writer = stream.try_clone()?;
         let connection = Connection::new(stream)?;
         let peer = OsEnv::fresh_peer(&self.next_peer);
-        self.writers.insert(peer, writer);
+        self.writers.insert(peer, (writer, 0));
         read_loop(peer, connection, self.tx.clone());
         Ok(peer)
+    }
+
+    fn random(&mut self) -> io::Result<Hash> {
+        let mut bytes = [0u8; 32];
+        io::Read::read_exact(&mut fs::File::open("/dev/urandom")?, &mut bytes)?;
+        Ok(Hash(bytes))
     }
 
     fn solver_binary(&mut self, program: &str) -> io::Result<(PathBuf, Hash)> {

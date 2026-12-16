@@ -25,8 +25,10 @@
 
    Not modelled: the members of a Race beyond the first (a Race has one Job,
    and one more for each new incarnation; task 19.4), certification (21.4),
-   Lemma traffic (27.1), and steps that change no state: a status report, and
-   a command that is not the operator's or that names an unknown Worker.
+   Lemma traffic (27.1), a registry that does not list a connected Worker any
+   more (for the Coordinator the loss of that Worker, as a timeout is), and
+   steps that change no state: a status report, and a command that is not the
+   operator's or that names an unknown Worker.
 
    A Goal here stands for a pair of a Session and a Goal_Version. *)
 EXTENDS Integers, FiniteSets
@@ -377,10 +379,12 @@ FrontEndJobNotRun(m, rest) ==
        ELSE net' = rest /\ UNCHANGED <<verdict, race>>
   /\ UNCHANGED <<phase, stage, solving, age, heardInc, fellBack, knownRevoked, submitted, localProof>>
 
-(* A heartbeat of the Coordinator with its incarnation. A new one ends every
-   open Job and puts a replacement Job in its place (R1.6 criterion 9). *)
+(* A sign of life of the Coordinator with its incarnation, which the
+   implementation says when it welcomes the Session on a connection. A new one
+   ends every open Job and puts a replacement Job in its place (R1.6
+   criterion 9). *)
 \* @type: ($msg, Set($msg)) => Bool;
-FrontEndHeartbeat(m, rest) ==
+ClusterJoined(m, rest) ==
   /\ m.k = "beat"
   /\ net' = rest
   /\ IF fellBack THEN UNCHANGED <<heardInc, race>>
@@ -402,7 +406,7 @@ FrontEndOperator(m, rest) ==
 FrontEndReceives(m, rest) ==
   /\ phase = "running"
   /\ \/ RemoteResult(m, rest) \/ FrontEndJobNotRun(m, rest)
-     \/ FrontEndHeartbeat(m, rest) \/ FrontEndOperator(m, rest)
+     \/ ClusterJoined(m, rest) \/ FrontEndOperator(m, rest)
   /\ UNCHANGED <<operator, peers, jobs, workers, environment>>
 
 (* What a hostile Coordinator or network can make the Front_End receive at any
@@ -624,16 +628,24 @@ SessionSilent ==
 
 Command == up /\ commands < MaxCommands /\ commands' = commands + 1 /\ UNCHANGED faults
 
-(* Registering ends a drain. A Worker whose credential was revoked gets a new
-   one, with which it has to connect. *)
+(* A Worker registry that lists one more Worker, or a new credential for one
+   whose credential was revoked, with which it has to connect (criterion 1). A
+   drain holds on. *)
+RegistryLists(w) ==
+  /\ Command
+  /\ w \notin registered \/ <<w, credential[w]>> \in revoked
+  /\ registered' = registered \cup {w}
+  /\ credential' = [credential EXCEPT ![w] = IF <<w, @>> \in revoked THEN @ + 1 ELSE @]
+  /\ UNCHANGED <<revoked, drained, up, inc, session, connected, timedOut, eligible, offer, net>>
+  /\ UNCHANGED <<frontEnd, jobs, workers>>
+
+(* Registering ends a drain (OQ-N32). *)
 Register(w) ==
   /\ Command
-  /\ w \notin registered \/ w \in drained \/ <<w, credential[w]>> \in revoked
-  /\ registered' = registered \cup {w}
+  /\ w \in registered \cap drained
   /\ drained' = drained \ {w}
-  /\ credential' = [credential EXCEPT ![w] = IF <<w, @>> \in revoked THEN @ + 1 ELSE @]
   /\ eligible' = IF w \in connected \ timedOut THEN eligible \cup {w} ELSE eligible
-  /\ UNCHANGED <<revoked, up, inc, session, connected, timedOut, offer, net>>
+  /\ UNCHANGED <<registered, credential, revoked, up, inc, session, connected, timedOut, offer, net>>
   /\ UNCHANGED <<frontEnd, jobs, workers>>
 
 (* Draining lets the Worker's Jobs run (criteria 3 and 4). *)
@@ -793,8 +805,10 @@ PeerLost ==
 
 Operator == \E w \in Workers : Register(w) \/ Drain(w) \/ Revoke(w)
 
+Registry == \E w \in Workers : RegistryLists(w)
+
 (* Every receipt by the Front_End: RemoteResult, and its steps of the names
-   JobNotRun, Heartbeat and Operator. *)
+   JobNotRun, ClusterJoined and Operator. *)
 FrontEndReceipt == \E m \in net : FrontEndReceives(m, net \ {m})
 
 Faults ==
@@ -831,7 +845,7 @@ Next ==
   \/ FrontEndJoined
   \/ \E w \in Workers, o \in Offers : WorkerJoined(w, o)
   \/ \E m \in net : Submit(m) \/ Forward(m)
-  \/ Assign \/ CancelCall \/ JobNotRun \/ Heartbeat \/ PeerLost \/ Operator \/ Discard
+  \/ Assign \/ CancelCall \/ JobNotRun \/ Heartbeat \/ PeerLost \/ Operator \/ Registry \/ Discard
   \/ Faults
 
 Spec == Init /\ [][Next]_vars

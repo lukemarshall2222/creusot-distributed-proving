@@ -27,6 +27,7 @@ fn config(local_jobs: u64, seeds: u64) -> Config {
         certify: false,
         local_racer: false,
         job_margin: 10,
+        goal_limit: 0,
         silence_limit: 0,
         beat_period: u64::MAX,
         certify_all: false,
@@ -62,8 +63,10 @@ proptest! {
         seeds in 0u64..4,
         local_racer in any::<bool>(),
         fast_remote in any::<bool>(),
+        goal_limit in prop_oneof![Just(0u64), 1u64..40],
     ) {
         let mut cfg = config(local_jobs, seeds);
+        cfg.goal_limit = goal_limit;
         cfg.local_racer = local_racer;
         cfg.fast_remote = fast_remote;
         let mut state: State = FrontEnd::init(&cfg);
@@ -163,7 +166,7 @@ proptest! {
                         prop_assert_eq!(r, rid);
                         prop_assert!(standalone(&evidence));
                     }
-                    Input::RemoteResult { rid: r, seed, prover, evidence, signature_valid, registered, revoked, velocity, local_micros, imports_consistent, .. } => {
+                    Input::RemoteResult { rid: r, seed, prover, evidence, signature_valid, registered, revoked, velocity, reference_micros, local_micros, imports_consistent, .. } => {
                         prop_assert_eq!(r, rid);
                         prop_assert!(standalone(&evidence));
                         prop_assert!(signature_valid && registered && !revoked);
@@ -172,8 +175,10 @@ proptest! {
                         let call = before.calls.iter().find(|c| c.rid == rid).unwrap();
                         prop_assert!(call.jobs.contains(&seed));
                         prop_assert_eq!(call.prover, prover);
-                        // the limit that the Worker ran with is the one that
+                        // it names the reference limit of the call, and the
+                        // limit that the Worker ran with is the one that
                         // its Calibration gives (P1.4.6)
+                        prop_assert_eq!(reference_micros, call.micros);
                         prop_assert_eq!(u128::from(local_micros), u128::from(call.micros) * u128::from(velocity) / 1_000_000);
                     }
                     other => prop_assert!(false, "Valid reply on {other:?}"),
@@ -275,7 +280,7 @@ fn racing() -> State {
 fn result(seed: u64, evidence: Evidence, authentic: bool) -> Input {
     Input::RemoteResult {
         now: 1, rid: 9, seed, prover: 1, evidence, signature_valid: authentic, registered: true, revoked: false,
-        velocity: 1_000_000, local_micros: 4, imports_consistent: true,
+        velocity: 1_000_000, reference_micros: 4, local_micros: 4, imports_consistent: true,
     }
 }
 
@@ -305,12 +310,12 @@ fn a_result_that_is_not_authentic_leaves_its_job_open() {
     let before = racing();
     for forged in [
         result(0, good(), false),
-        Input::RemoteResult { now: 1, rid: 9, seed: 0, prover: 1, evidence: good(), signature_valid: true, registered: false, revoked: false, velocity: 1_000_000, local_micros: 4, imports_consistent: true },
+        Input::RemoteResult { now: 1, rid: 9, seed: 0, prover: 1, evidence: good(), signature_valid: true, registered: false, revoked: false, velocity: 1_000_000, reference_micros: 4, local_micros: 4, imports_consistent: true },
         // A revoked Worker does not vouch for another prover either.
-        Input::RemoteResult { now: 1, rid: 9, seed: 0, prover: 2, evidence: good(), signature_valid: true, registered: true, revoked: true, velocity: 1_000_000, local_micros: 4, imports_consistent: true },
+        Input::RemoteResult { now: 1, rid: 9, seed: 0, prover: 2, evidence: good(), signature_valid: true, registered: true, revoked: true, velocity: 1_000_000, reference_micros: 4, local_micros: 4, imports_consistent: true },
         // Signed and registered, but for a prover that the call did not
         // submit: it is for no Job of this Session (R1.3 criterion 6).
-        Input::RemoteResult { now: 1, rid: 9, seed: 0, prover: 2, evidence: good(), signature_valid: true, registered: true, revoked: false, velocity: 1_000_000, local_micros: 4, imports_consistent: true },
+        Input::RemoteResult { now: 1, rid: 9, seed: 0, prover: 2, evidence: good(), signature_valid: true, registered: true, revoked: false, velocity: 1_000_000, reference_micros: 4, local_micros: 4, imports_consistent: true },
     ] {
         let out = step(before.clone(), forged);
         assert_eq!(out.action, TlaAction::Discard);
@@ -327,19 +332,19 @@ fn an_authentic_result_that_is_refused_ends_its_job_and_proves_nothing() {
     // Coordinator is done with the Job, so nobody else would end it.
     let revoked = Input::RemoteResult {
         now: 1, rid: 9, seed: 0, prover: 1, evidence: good(), signature_valid: true, registered: true, revoked: true,
-        velocity: 1_000_000, local_micros: 4, imports_consistent: true,
+        velocity: 1_000_000, reference_micros: 4, local_micros: 4, imports_consistent: true,
     };
     // Signed and registered, but run with a limit that the Worker's
     // Calibration does not give for the call's reference limit.
     let wrong_limit = Input::RemoteResult {
         now: 1, rid: 9, seed: 0, prover: 1, evidence: good(), signature_valid: true, registered: true, revoked: false,
-        velocity: 2_000_000, local_micros: 4, imports_consistent: true,
+        velocity: 2_000_000, reference_micros: 4, local_micros: 4, imports_consistent: true,
     };
     // Signed and registered, but with an import-set hash that is not the
     // hash of the imports it lists (R1.3 criterion 7).
     let wrong_imports = Input::RemoteResult {
         now: 1, rid: 9, seed: 0, prover: 1, evidence: good(), signature_valid: true, registered: true, revoked: false,
-        velocity: 1_000_000, local_micros: 4, imports_consistent: false,
+        velocity: 1_000_000, reference_micros: 4, local_micros: 4, imports_consistent: false,
     };
     // Signed and registered, but run on another Printed_Goal.
     let mut other_task = good();
@@ -815,4 +820,89 @@ fn the_policy_stop_ends_a_race_at_an_invalid_answer() {
         ],
     );
     assert_eq!(effects, vec![Effect::Print { rid: 9 }, Effect::StartLocal { rid: 9 }, Effect::Answer { rid: 9, reply: Reply::Unknown }]);
+}
+
+// P-ID: P1.6.7
+//
+// R1.6 criterion 9: a Coordinator that starts again has forgotten every Job.
+// Each open Job gets one replacement of the same member of the race, under a
+// number that no other Job has.
+#[test]
+fn a_new_start_of_the_coordinator_replaces_every_open_job() {
+    let joined = |connection, incarnation| Input::ClusterJoined { now: 1, connection, incarnation };
+    // The welcome on the first connection changes nothing: the Coordinator
+    // has the Jobs. Nor does the same welcome again.
+    let (state, effects) = run(racing(), &[joined(0, 4), joined(0, 4), result(1, unknown(), true)]);
+    assert!(effects.is_empty() && state.calls[0].jobs == vec![0, 2]);
+    let restarted = [joined(0, 5), joined(1, 4), joined(1, 5)];
+    for again in restarted {
+        let (state, effects) = run(state.clone(), &[again, again]);
+        assert_eq!(effects, vec![Effect::Submit { rid: 9, seed: 3 }, Effect::Submit { rid: 9, seed: 5 }]);
+        assert_eq!(state.calls[0].deadline, racing().calls[0].deadline, "the deadline of the race stays");
+        // A Result for a Job that was replaced is for no open Job, and the
+        // race is won by a replacement.
+        assert_eq!(step(state.clone(), result(0, good(), true)).action, TlaAction::Discard);
+        let (state, effects) = run(state, &[result(3, good(), true)]);
+        assert_eq!(effects, vec![Effect::CancelJob { rid: 9, seed: 5 }, Effect::Answer { rid: 9, reply: Reply::Valid }]);
+        assert!(state.calls.is_empty());
+    }
+    // A connection that closed before any welcome: what went out on it is
+    // gone as well.
+    let (_, effects) = run(racing(), &[joined(1, 4)]);
+    assert_eq!(effects.len(), 3);
+    // After the fallback nothing is replaced.
+    let (state, _) = run(racing(), &[joined(0, 4), Input::ClusterLost { now: 2 }]);
+    let late = step(state.clone(), joined(1, 5));
+    assert!(late.action == TlaAction::Discard && late.state == state);
+}
+
+// P-ID: P1.5.8
+//
+// R1.5 criterion 9: an Escalated_Goal has its answer at its deadline, which
+// nothing moves, whatever runs for it and wherever.
+#[test]
+fn an_escalated_goal_has_its_answer_at_its_deadline() {
+    let limited = |c: &mut Config| {
+        c.goal_limit = 8;
+        c.job_margin = 1_000;
+    };
+    let (state, effects) = run(racing_with(limited), &[result(1, timeout(), true), Input::Tick { now: 7 }]);
+    assert!(effects.is_empty());
+    let cancels = [Effect::CancelJob { rid: 9, seed: 0 }, Effect::CancelJob { rid: 9, seed: 2 }];
+    // The most informative outcome of the race so far.
+    let (state, effects) = run(state, &[Input::Tick { now: 8 }]);
+    assert_eq!(effects, [&cancels[..], &[Effect::Answer { rid: 9, reply: Reply::Timeout }]].concat());
+    assert!(state.calls.is_empty() && state.verdicts.entries.is_empty());
+    // A later call on the Goal is answered, and not run.
+    let later = [
+        Input::ProverCall { now: 9, rid: 10, goal: 5, prover: 1, pass: Pass::Later, micros: 4 },
+        Input::PrintFacts { now: 9, rid: 10, task_count: 1 },
+    ];
+    let (state, effects) = run(state, &later);
+    assert_eq!(effects, vec![Effect::Print { rid: 10 }, Effect::Answer { rid: 10, reply: Reply::Unknown }]);
+    // Another Goal has its own deadline.
+    let (_, effects) = run(
+        state,
+        &[
+            Input::GoalAnnounced { now: 9, goal: 6 },
+            Input::ProverCall { now: 9, rid: 11, goal: 6, prover: 1, pass: Pass::Later, micros: 4 },
+            Input::PrintFacts { now: 9, rid: 11, task_count: 1 },
+            Input::Tick { now: 16 },
+        ],
+    );
+    assert_eq!(effects.iter().filter(|e| matches!(e, Effect::Submit { .. })).count(), 3);
+    assert!(!effects.iter().any(|e| matches!(e, Effect::Answer { .. })));
+    // A local run that took over after the fallback ends at the deadline too.
+    let (_, effects) = run(racing_with(limited), &[Input::ClusterLost { now: 2 }, Input::Tick { now: 8 }]);
+    assert_eq!(
+        effects,
+        vec![
+            Effect::StartLocal { rid: 9 },
+            Effect::CancelLocal { rid: 9 },
+            Effect::Answer { rid: 9, reply: Reply::Unknown },
+        ]
+    );
+    // Zero: no such bound.
+    let (state, _) = run(racing_with(|c| c.job_margin = 1_000), &[Input::Tick { now: 900 }]);
+    assert_eq!(state.calls.len(), 1);
 }

@@ -28,7 +28,9 @@ pub fn origin() -> impl Strategy<Value = Origin> {
         (any::<[u8; 32]>(), "[a-z0-9/]{0,8}", any::<Option<u64>>(), proptest::collection::vec(any::<u8>(), 0..20))
             .prop_map(|(key, id, seed, output)| {
                 let fields = ResultFields {
+                    result_id: Hash([7; 32]),
                     job_id: id.clone(),
+                    goal: "a:T.g".into(),
                     task_hash: Hash([1; 32]),
                     prover: id.clone(),
                     seed,
@@ -38,7 +40,9 @@ pub fn origin() -> impl Strategy<Value = Origin> {
                     timed_out: false,
                     output,
                     elapsed_micros: 5,
+                    calibration_id: Hash([8; 32]),
                     velocity: 1_000_000,
+                    reference_micros: 9,
                     local_micros: 9,
                     imports_hash: Hash([5; 32]),
                 };

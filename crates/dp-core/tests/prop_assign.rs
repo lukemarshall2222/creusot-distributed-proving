@@ -31,7 +31,7 @@ const RETRIES: u64 = 2;
 
 fn init() -> State {
     Coordinator::init(&Config {
-        silence_limit: SILENCE, beat_period: 20, retries: RETRIES, serial: 0, incarnation: 1, registry: Vec::new(),
+        silence_limit: SILENCE, front_end_silence: SILENCE, beat_period: 20, retries: RETRIES, serial: 0, incarnation: 1, registry: Vec::new(),
     })
 }
 
@@ -162,6 +162,24 @@ impl Model {
                             reasons.insert(peer, if revoked { Failure::Revoked } else { Failure::Removed });
                         }
                     }
+                }
+            }
+            // P1.7.1, P1.7.5: the Workers that the registry does not list, and
+            // those with a revoked credential, are gone.
+            Input::Registry { listed, .. } => {
+                self.drained.retain(|w| listed.iter().any(|l| l.worker == *w));
+                let known = |w: u64| before.registry.iter().any(|e| e.worker == w);
+                self.drained.extend(listed.iter().filter(|l| l.drained && !known(l.worker)).map(|l| l.worker));
+                self.revoked = listed.iter().filter(|l| l.revoked).map(|l| l.worker).collect();
+                for (peer, (identity, _)) in self.workers.clone() {
+                    let reason = match listed.iter().find(|l| l.worker == identity) {
+                        None => Failure::Removed,
+                        Some(l) if l.revoked => Failure::Revoked,
+                        Some(_) => continue,
+                    };
+                    self.workers.remove(&peer);
+                    reasons.insert(peer, reason);
+                    prop_assert!(has(&Effect::Drop { peer }), "its connection is open");
                 }
             }
             Input::Failed { peer, .. } if out.action == TlaAction::JobNotRun => {
@@ -366,7 +384,7 @@ fn check_run(run: Vec<(u64, Move)>) -> Result<Seen, TestCaseError> {
 /// valid has one.
 fn check_session(inputs: &[frontend::Input], racer: bool, certify: bool) -> Result<u64, TestCaseError> {
     let mut state = FrontEnd::init(&frontend::Config {
-        local_jobs: 1, seeds: 2, fast_remote: false, job_margin: 10, local_racer: racer, certify, silence_limit: 0,
+        local_jobs: 1, seeds: 2, fast_remote: false, job_margin: 10, goal_limit: 0, local_racer: racer, certify, silence_limit: 0,
         beat_period: u64::MAX, certify_all: false, fallback_unresolved: false, stop_on_invalid: false,
         unpatched: vec![dp_core::verdict::UnpatchedSolver { prover: 1, version: 1, binary_hash: h(1) }],
         empty_imports_hash: h(0),

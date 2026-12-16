@@ -117,9 +117,25 @@ fn no_input_breaks_a_parser() {
 /// parser, so the mutations start from inside the format.
 #[test]
 fn the_seeds_are_well_formed() {
-    use dp_formats::{cache::Entry, cluster::Message, proofjson::DpEntry, sexp};
+    use dp_formats::{
+        cache::Entry,
+        cluster::{Envelope, Message, Revocation, SignedRegistry},
+        proofjson::DpEntry,
+        sexp,
+        status::StatusReport,
+    };
     for seed in dp_fuzz::result_message::seeds() {
         assert!(Message::decode(&sexp::parse(&seed, dp_fuzz::LIMIT).unwrap()).is_ok());
+    }
+    for seed in dp_fuzz::protocol_message::seeds() {
+        let value = sexp::parse(&seed, dp_fuzz::LIMIT).unwrap();
+        assert!(Message::decode(&value).is_ok() != Envelope::decode(&value).is_ok());
+    }
+    for seed in dp_fuzz::status_report::seeds() {
+        assert!(StatusReport::parse(&seed, dp_fuzz::LIMIT).is_ok());
+    }
+    for seed in dp_fuzz::worker_registry::seeds() {
+        assert!(SignedRegistry::parse(&seed, dp_fuzz::LIMIT).is_ok() || Revocation::parse(&seed, dp_fuzz::LIMIT).is_ok());
     }
     for seed in dp_fuzz::cache_entry::seeds() {
         assert!(Entry::decode(&seed, dp_fuzz::LIMIT).is_ok());

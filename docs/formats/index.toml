@@ -45,16 +45,16 @@ size_limit = "65536"
 name = "protocol-messages"
 grammar = "docs/formats/protocol-messages.abnf"
 codec = "crates/dp-formats/src/cluster.rs"
-roundtrip = "crates/dp-formats/tests/prop_cluster.rs"
-fuzz = "fuzz/result_message/"
+roundtrip = "crates/dp-formats/tests/roundtrip.rs"
+fuzz = "fuzz/protocol_message/"
 size_limit = "268435456"
 
 [[format]]
 name = "status-report"
 grammar = "docs/formats/status-report.abnf"
-codec = "crates/dp-formats/src/cluster.rs"
-roundtrip = "crates/dp-formats/tests/prop_cluster.rs"
-fuzz = "fuzz/result_message/"
+codec = "crates/dp-formats/src/status.rs"
+roundtrip = "crates/dp-formats/tests/roundtrip.rs"
+fuzz = "fuzz/status_report/"
 size_limit = "268435456"
 
 [[format]]
@@ -105,10 +105,13 @@ roundtrip = "crates/dp-formats/tests/roundtrip.rs"
 fuzz = "fuzz/corpus_metadata/"
 size_limit = "67108864"
 
-[[pending]]
+[[format]]
 name = "worker-registry"
-missing = ["grammar", "fuzz"]
-reason = "R1.3 is in scope. The registry is read and its signature checked in crates/dp-formats/src/cluster.rs, with a property test; plan task 16.1 adds the grammar and fuzz/worker_registry/."
+grammar = "docs/formats/worker-registry.abnf"
+codec = "crates/dp-formats/src/registry.rs"
+roundtrip = "crates/dp-formats/tests/roundtrip.rs"
+fuzz = "fuzz/worker_registry/"
+size_limit = "1048576"
 
 [[pending]]
 name = "checker-output"

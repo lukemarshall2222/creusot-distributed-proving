@@ -7,6 +7,8 @@ pub mod limits;
 pub mod dispatch;
 pub mod lockfile;
 pub mod cluster;
+pub mod registry;
+pub mod status;
 pub mod cache;
 pub mod corpus;
 pub mod canonical_check;
