@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc da59017cb464da69a51743107e0fadc3c67c69e36c020927c1d11f0ba1492191 # shrinks to seed = 10867820263819152320, faults = Faults { loss: 115430, duplicate: 146542, min_delay: 50, max_delay: 26912 }, (script, fast) = ([Call { at: 8901, goal: 0, prover: "stub@", text: [117, 110, 115, 97, 116, 32, 49, 55, 51, 52, 50], micros: 20000 }, Call { at: 50604, goal: 0, prover: "stub@", text: [117, 110, 115, 97, 116, 32, 49, 55, 51, 52, 50], micros: 22001 }, Call { at: 50604, goal: 0, prover: "cvc5@", text: [117, 110, 107, 110, 111, 119, 110, 32, 49, 54, 54, 48, 52], micros: 22001 }], {0}), setup = Setup { seeds: 1, speeds: Speeds { front_end: 1355156, workers: [1000000, 3000000] }, portfolio: ["stub@", "cvc5@"], first_pass_on_cluster: false, fast: {}, other_prints: {}, certify: true, local_member: true, cache: false, fallback_unresolved: false, stop_on_invalid: false, fast_budget: None, goal_limit: 60000000, traced: false, kept: false, second: false }, schedule = []

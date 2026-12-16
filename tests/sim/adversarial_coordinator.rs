@@ -186,6 +186,21 @@ fn a_silent_coordinator_holds_no_session_up() {
     }
 }
 
+/// P1.6.13: the adversary reports a Job as ended right after it has passed
+/// on the Worker's Result. The Result came first and counts, and the checks
+/// of every round (`checks.rs`) do not take that for a report that the
+/// Session ignored. (Found by `sched/sim-nightly`.)
+#[test]
+fn a_report_that_follows_the_result_of_its_job_changes_nothing() {
+    for (seed, extra, n) in [
+        (18241116093848402958, vec![(210, true), (8_376, false), (14_956, true), (1_558, false), (2_627, false)], 764963303571314),
+        (15406228317868420695, vec![(16_019, true), (4_338, true), (10_104, false), (6_235, true), (17_223, true)], 5625232058967950),
+        (7981614941798324350, vec![(10_864, true), (13_376, true), (15_804, false), (2_641, false), (19_233, true)], 4541590837676960),
+    ] {
+        run(seed, &script(&extra), options(n));
+    }
+}
+
 /// `sched/sim-nightly` runs more schedules: DP_SIM_CASES.
 fn cases() -> u32 {
     std::env::var("DP_SIM_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(60)

@@ -25,6 +25,10 @@ fn call(at: u64, goal: u64, prover: &str, text: &str, micros: u64) -> Call {
     Call { at, goal, prover: prover.into(), text: text.as_bytes().to_vec(), micros }
 }
 
+/// The limit of a certificate's Job: the Front_End gives it at least a
+/// second, and no call of these scripts has more.
+const CERTIFICATE: u64 = 1_000_000;
+
 /// When every Session on this script has ended.
 fn horizon(script: &[Call]) -> u64 {
     // Calls wait for a free slot of the Front_End's machine, which runs two
@@ -32,7 +36,11 @@ fn horizon(script: &[Call]) -> u64 {
     // A certificate takes as long as the proof did, once on the Cluster and
     // once at home.
     let runs: u64 = script.iter().map(|c| 8 * c.micros + 1_000).sum();
-    script.iter().map(|c| c.at + 8 * (3 * c.micros + MARGIN)).max().unwrap_or(0) + runs + 4 * SILENCE
+    // When the Result of a certificate's Job is lost, the Front_End waits
+    // for the deadline of the Job before it runs the producer at home. Every
+    // member of a Race (at most two Jobs and the local one) may need that.
+    let certificates = script.len() as u64 * 3 * (2 * CERTIFICATE + MARGIN);
+    script.iter().map(|c| c.at + 8 * (3 * c.micros + MARGIN)).max().unwrap_or(0) + runs + certificates + 4 * SILENCE
 }
 
 /// A Session as why3find makes it: a short first pass over the Goals, and

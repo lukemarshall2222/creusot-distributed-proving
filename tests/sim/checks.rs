@@ -47,13 +47,15 @@ struct Link {
     /// Who made it: a Worker, a Front_End or the operator.
     node: Node,
     open: bool,
+    /// The Coordinator read the peer's hello on it.
+    joined: bool,
     /// The Coordinator welcomed the peer on it.
     welcomed: bool,
     challenge: Option<Hash>,
     /// The Worker that said hello on it, with its last offer.
     worker: Option<(String, Vec<Offer>)>,
-    /// What the Coordinator read from it, and when it last read something
-    /// that it had not read before.
+    /// What the Coordinator read from it since the peer's hello, and when it
+    /// last read something that it had not read before.
     read: BTreeSet<u64>,
     /// What the peer read from the Coordinator.
     peer_read: BTreeSet<u64>,
@@ -145,6 +147,11 @@ struct Watched {
     submitted: BTreeSet<String>,
     /// Jobs that it was told have ended without a Result.
     ended: Vec<String>,
+    /// Jobs for which it read a Result, whoever signed it.
+    results: BTreeSet<String>,
+    /// Jobs of both kinds, the Result first, that were still open after the
+    /// report, and when it came.
+    closing: Vec<(u64, String)>,
     revoked: BTreeSet<(String, [u8; 32])>,
     registry: Option<u64>,
     finished: bool,
@@ -366,6 +373,9 @@ impl Checks {
         if let Some(session) = self.sessions.get_mut(&node) {
             match message {
                 Message::Failed { job_id, .. } | Message::Cancelled { job_id } => session.ended.push(job_id.clone()),
+                Message::Result(signed) => {
+                    session.results.insert(signed.fields.job_id.clone());
+                }
                 Message::Revocation(r) if r.verifies(&operator_key().verifying_key()) => {
                     session.revoked.insert((r.worker.clone(), r.key));
                 }
@@ -379,6 +389,12 @@ impl Checks {
     fn read_by_coordinator(&mut self, now: u64, connection: ConnectionId, id: u64, message: &Message) {
         self.service.read(message);
         let link = self.links.get_mut(&connection).expect("it was made");
+        // What comes from a peer before its hello is not processed; a copy
+        // that comes after it is, as the first one.
+        link.joined |= matches!(message, Message::WorkerHello(_) | Message::FrontEndHello { .. });
+        if !link.joined {
+            return;
+        }
         if !link.read.insert(id) {
             return; // A copy: it is processed once (P1.6.2).
         }
@@ -666,11 +682,19 @@ impl Checks {
         }
 
         // P1.6.13, P1.5.13: a Job that the Session was told has ended is
-        // not open any more.
-        for job in std::mem::take(&mut was.ended) {
-            let open = state.calls.iter().any(|c| c.jobs.iter().any(|n| job == format!("{}/{}/{n}", was.id, c.rid)));
-            check!(!open, "P1.6.13: {job} has ended and is open");
+        // not open any more. A Result that was read before the report counts,
+        // and the report does not (only an adversary sends both): the Job is
+        // open until the Session has the driver's answer, which takes some
+        // rounds and no time of the simulated clock.
+        let open = |job: &String| state.calls.iter().any(|c| c.jobs.iter().any(|n| *job == format!("{}/{}/{n}", was.id, c.rid)));
+        for job in was.ended.iter().filter(|job| open(job)) {
+            check!(was.results.contains(job), "P1.6.13: {job} has ended and is open");
+            was.closing.push((now, job.clone()));
         }
+        was.closing.retain(|(_, job)| open(job));
+        let late = was.closing.iter().find(|(at, _)| *at < now);
+        check!(late.is_none(), "P1.6.13: {late:?} has ended and is open");
+        was.ended.clear();
 
         let connected = was.link.map(|link| (link, &self.links[&link])).filter(|(_, link)| link.open);
         let remote: BTreeSet<CallId> = state.calls.iter().filter(|c| c.place == Place::Remote).map(|c| c.rid).collect();
