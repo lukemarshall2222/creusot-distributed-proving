@@ -321,17 +321,15 @@ pub struct Session<E: Env, W: Why3find> {
     platform: String,
     dir: PathBuf,
     lock_hash: Hash,
-    cluster: Option<(Peer, Registry)>,
-    operator: Option<ed25519_dalek::VerifyingKey>,
-    /// The Worker registry of the cluster option. It is kept when the
-    /// Coordinator is not reachable: stored Results of Workers are still
-    /// checked against it.
-    registry: Option<Registry>,
+    cluster: Option<Peer>,
+    /// The operator's word: the Worker registry in use and the revocations.
+    /// It is kept when the Coordinator is not reachable: stored Results of
+    /// Workers are still checked against it. No Result of a revoked Worker
+    /// is accepted from its revocation on, from the Cluster or from the
+    /// Result_Cache.
+    authority: accept::Authority,
     /// Which start of the Coordinator the Session is connected to.
     incarnation: Option<u64>,
-    /// Workers that the operator revoked: none of their Results is
-    /// accepted from now on, from the Cluster or from the Result_Cache.
-    revoked: BTreeSet<String>,
     session_id: String,
     /// The state of the Front_End machine; `None` only inside a step.
     state: Option<State>,
@@ -820,7 +818,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     return Ok(None);
                 }
                 let facts =
-                    accept::stored_result_facts(signed, self.registry.as_ref(), &self.revoked, &prover, seed, &entry);
+                    accept::stored_result_facts(signed, &self.authority, &prover, seed, &entry);
                 (signed.fields.task_hash, signed.fields.prover.clone(), Some(facts))
             }
         };
@@ -981,7 +979,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
         };
         let job_id = job.job_id.clone();
         // A failed send shows up as a closed connection.
-        if let Some((peer, _)) = &self.cluster {
+        if let Some(peer) = &self.cluster {
             self.env.send(*peer, &Message::Submit(job));
             self.jobs.insert(job_id, (call, seed));
         }
@@ -989,7 +987,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
     }
 
     fn cluster_lost(&mut self, reason: &str) {
-        if let Some((peer, _)) = self.cluster.take() {
+        if let Some(peer) = self.cluster.take() {
             self.env.close(peer);
             eprintln!("dp-frontend: {reason}; falling back to local proving");
             self.jobs.clear();
@@ -1037,7 +1035,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
             Effect::CancelJob { rid, seed } => {
                 let job_id = format!("{}/{rid}/{seed}", self.session_id);
                 if self.jobs.remove(&job_id).is_some() {
-                    if let Some((peer, _)) = &self.cluster {
+                    if let Some(peer) = &self.cluster {
                         self.env.send(*peer, &Message::Cancel { job_id });
                     }
                 }
@@ -1045,14 +1043,14 @@ impl<E: Env, W: Why3find> Session<E, W> {
             }
             Effect::Certify { rid, local } => self.cert_begin(rid, local),
             Effect::Beat => {
-                if let Some((peer, _)) = &self.cluster {
+                if let Some(peer) = &self.cluster {
                     self.env.send(*peer, &Message::Heartbeat);
                 }
                 Ok(())
             }
             // The machine has already moved the calls home.
             Effect::LeaveCluster => {
-                if let Some((peer, _)) = self.cluster.take() {
+                if let Some(peer) = self.cluster.take() {
                     self.env.close(peer);
                     eprintln!("dp-frontend: the Coordinator is silent; falling back to local proving");
                     self.jobs.clear();
@@ -1201,7 +1199,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
 
     /// Starts the proof producer: on a Worker, or on this machine.
     fn cert_produce(&mut self, cert: &mut Cert, on_cluster: bool) -> Result<(), SessionError> {
-        if let (true, Some((peer, _))) = (on_cluster, &self.cluster) {
+        if let (true, Some(peer)) = (on_cluster, &self.cluster) {
             let job = Job {
                 kind: JobKind::Certify,
                 job_id: format!("{}/cert/{}", self.session_id, cert.call),
@@ -1416,7 +1414,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
             })
             .collect();
         for job_id in late {
-            if let Some((peer, _)) = &self.cluster {
+            if let Some(peer) = &self.cluster {
                 self.env.send(*peer, &Message::Cancel { job_id: job_id.clone() });
             }
             self.cert_job_ended(&job_id, None)?;
@@ -1433,7 +1431,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 if let Some(run) = run {
                     self.env.kill(run);
                 }
-                if let (Some(job_id), Some((peer, _))) = (job, &self.cluster) {
+                if let (Some(job_id), Some(peer)) = (job, &self.cluster) {
                     self.env.send(*peer, &Message::Cancel { job_id });
                 }
             }
@@ -1856,32 +1854,36 @@ impl<E: Env, W: Why3find> Session<E, W> {
             *self.counts.entry("discarded".into()).or_insert(0) += 1;
             return Ok(());
         };
-        let (_, registry) = self.cluster.as_ref().expect("a Result arrives from the Cluster");
-        let facts = accept::result_facts(&signed, Some(registry), &self.revoked);
-        let authentic = facts.registered && facts.signature_valid && !facts.revoked;
-        if !authentic {
-            eprintln!(
-                "dp-frontend: Result for {:?} discarded: {} (names {:?})",
-                signed.fields.job_id,
-                if facts.revoked { "its Worker is revoked" } else { "not signed by a registered Worker" },
-                signed.fields.worker
-            );
-            *self.counts.entry("discarded".into()).or_insert(0) += 1;
-        } else {
-            // An authentic Result ends its Job.
-            self.jobs.remove(&signed.fields.job_id);
-        }
         // The Job as submitted: its prover and its seed (R1.3 criterion 6).
         // A Result that names another prover or seed is for no Job of this
         // call; for dp-core, a Result for the Job's own Solver_Configuration
         // carries the call's prover.
         let call_prover = self.calls.get(&call).map(|c| c.prover.clone()).unwrap_or_default();
         let (member_prover, member_seed) = self.member(&call_prover, seed);
-        let prover_id = if signed.fields.prover == member_prover && signed.fields.seed == member_seed {
-            self.intern(&format!("call-prover:{call_prover}"))
-        } else {
-            u64::MAX
-        };
+        let submitted = signed.fields.prover == member_prover && signed.fields.seed == member_seed;
+        let prover_id = if submitted { self.intern(&format!("call-prover:{call_prover}")) } else { u64::MAX };
+        let facts = accept::result_facts(&signed, &self.authority, submitted);
+        let ends = verdict::ends_job(facts);
+        if ends {
+            self.jobs.remove(&signed.fields.job_id);
+        }
+        if facts.revoked || !ends {
+            eprintln!(
+                "dp-frontend: Result for {:?} discarded: {} (names {:?})",
+                signed.fields.job_id,
+                if !facts.registered || !facts.signature_valid {
+                    "not signed by a registered Worker"
+                } else if facts.revoked {
+                    "its Worker is revoked"
+                } else {
+                    "the Job was submitted with another prover or seed"
+                },
+                signed.fields.worker
+            );
+        }
+        if !ends {
+            *self.counts.entry("discarded".into()).or_insert(0) += 1;
+        }
         let f = signed.fields.clone();
         let finished = Finished {
             call,
@@ -1893,7 +1895,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
             output: f.output,
             micros: f.elapsed_micros,
         };
-        if authentic {
+        if ends && !facts.revoked {
             self.finished(finished)
         } else {
             // dp-core discards it whatever the answer; the driver is not asked.
@@ -2022,7 +2024,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
         loop {
             let Some(event) = self.env.poll(Duration::ZERO) else { return Ok(()) };
             // What arrives after the Session left the Cluster is dropped.
-            let Some(peer) = self.cluster.as_ref().map(|(peer, _)| *peer) else { continue };
+            let Some(peer) = self.cluster else { continue };
             match event {
                 NetEvent::Disconnected(p) if p == peer => self.cluster_lost("the Coordinator is gone"),
                 NetEvent::Message(p, message) if p == peer => {
@@ -2054,9 +2056,9 @@ impl<E: Env, W: Why3find> Session<E, W> {
                         // A revocation counts only with the operator's
                         // signature; the Coordinator merely passes it on.
                         Message::Revocation(command) => {
-                            let signed = self.operator.as_ref().is_some_and(|key| command.verifies(key));
-                            if signed && command.operation == dp_formats::cluster::Operation::Revoke {
-                                if self.revoked.insert(command.worker.clone()) {
+                            let known = self.authority.revoked().contains(&command.worker);
+                            if self.authority.revocation_arrived(&command) {
+                                if !known {
                                     eprintln!("dp-frontend: the operator revoked Worker {:?}", command.worker);
                                 }
                                 // Later Sessions of the project know it too.
@@ -2142,7 +2144,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
 
     /// The Workers that the operator revoked, as far as this Session knows.
     pub fn revoked(&self) -> &BTreeSet<String> {
-        &self.revoked
+        self.authority.revoked()
     }
 
     /// The label of every Goal that was announced, by source file, as the
@@ -2167,18 +2169,20 @@ impl<E: Env, W: Why3find> Session<E, W> {
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())
         );
         let operator = config.cluster.as_ref().map(|c| c.operator);
-        let registry = config.cluster.as_ref().map(|c| c.registry.clone());
-        // Revocations that earlier Sessions of this project saw.
-        let revoked = match &operator {
-            Some(key) => crate::revocations::load(&mut env, &config.dir, key),
-            None => BTreeSet::new(),
-        };
+        let mut authority = accept::Authority::new(operator);
+        if let Some(cluster) = &config.cluster {
+            authority.hold(cluster.registry.clone());
+            // Revocations that earlier Sessions of this project saw.
+            for command in crate::revocations::load(&mut env, &config.dir) {
+                authority.revocation_arrived(&command);
+            }
+        }
         let configured = config.cluster.is_some();
         let fallback = if config.fallback_unresolved { "its calls are unresolved" } else { "proving locally" };
         let cluster = config.cluster.and_then(|c| match env.connect(&c.address) {
             Ok(peer) => {
                 env.send(peer, &Message::FrontEndHello { session: session_id.clone() });
-                Some((peer, c.registry))
+                Some(peer)
             }
             Err(e) => {
                 eprintln!(
@@ -2204,10 +2208,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
             dir: config.dir.clone(),
             lock_hash: config.lock_hash,
             cluster,
-            operator,
-            registry,
+            authority,
             incarnation: None,
-            revoked,
             session_id,
             state: None,
             inputs: VecDeque::new(),

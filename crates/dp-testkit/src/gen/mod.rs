@@ -4,11 +4,12 @@
 //!
 //! | Generator | Module | State |
 //! |---|---|---|
-//! | `arb_result` | `result` | Results with single-field mutations |
+//! | `arb_result` | `result` | Results with single-field mutations; Results for one Job with the signed registries and revocations that arrived before |
 //! | `arb_cache_entry` | `cache_entry`, `run_description` | entries and run descriptions; one changed field |
 //! | `arb_coordinator_ops` | `coordinator_ops` | inputs of the Coordinator machine |
 //! | (formats) | `sexp`, `message`, `dispatch`, `proofjson`, `corpus` | values of the exchanged formats, for the round-trip tests |
 //! | `arb_checker_tuple` | `checker_tuple` | the facts of a checker run |
+//! | `arb_worker_ops` | `worker_ops` | inputs of the Worker machine |
 //! | `arb_session_events` | `session_events` | inputs of the Front_End machine with their evidence |
 //! | `arb_fault_schedule` | `fault_schedule` | crashes, restarts, partitions, the network; fair schedules |
 //! | `arb_config_text` | `config_text` | settings and `dp.toml` texts, valid and invalid |
@@ -27,3 +28,4 @@ pub mod result;
 pub mod run_description;
 pub mod session_events;
 pub mod sexp;
+pub mod worker_ops;

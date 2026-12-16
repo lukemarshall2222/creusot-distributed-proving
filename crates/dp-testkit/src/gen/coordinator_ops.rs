@@ -9,10 +9,10 @@
 //! `h(3)` is listed for no Job.
 
 use dp_core::{
-    coord::{Input, Offer, Operation},
+    coord::{Input, Offer, Operation, State},
     verdict::Hash,
 };
-use proptest::prelude::*;
+use proptest::{prelude::*, sample::Index};
 
 use super::session_events::h;
 
@@ -122,4 +122,165 @@ pub fn run() -> impl Strategy<Value = Vec<Input>> {
             }
             all
         })
+}
+
+/// A move of a run that is played against the machine: what happens depends
+/// on the state that it meets, because inputs with numbers chosen before the
+/// run seldom name a Job that a Worker runs at that moment.
+#[derive(Clone, Debug)]
+pub enum Move {
+    /// An input chosen without a look at the state.
+    Any(Input),
+    /// A busy Worker ends its Job, with a Result or without one.
+    End { which: Index, result: bool },
+    /// The Front_End of a Job that is held cancels it.
+    Cancel { which: Index },
+    /// A Worker reports a Job that it was told to stop.
+    Stopped { which: Index, result: bool },
+    /// A Worker says that it runs its Job.
+    Runs { which: Index },
+    /// A Worker says that it runs nothing.
+    Idles { which: Index },
+    /// The Worker of some connection connects again on another one.
+    Reconnect { which: Index, offers: Vec<Offer> },
+    /// The connection of a busy Worker closes, or the operator removes,
+    /// revokes or drains that Worker.
+    Lose { which: Index, how: u8 },
+    /// A peer sends a heartbeat.
+    Beat { which: Index },
+    /// A message that was sent before arrives once more.
+    Copy { which: Index },
+    /// The clock of the Coordinator.
+    Tick,
+}
+
+/// A run: moves, and how much time passes before each.
+pub fn moves() -> impl Strategy<Value = Vec<(u64, Move)>> {
+    let which = any::<Index>;
+    let one = prop_oneof![
+        8 => input_of(Just(0)).prop_map(Move::Any),
+        6 => (which(), prop::bool::weighted(0.3)).prop_map(|(which, result)| Move::End { which, result }),
+        2 => which().prop_map(|which| Move::Cancel { which }),
+        2 => (which(), prop::bool::weighted(0.3)).prop_map(|(which, result)| Move::Stopped { which, result }),
+        1 => which().prop_map(|which| Move::Runs { which }),
+        1 => which().prop_map(|which| Move::Idles { which }),
+        1 => (which(), prop::collection::vec(offer(), 1..4)).prop_map(|(which, offers)| Move::Reconnect { which, offers }),
+        2 => (which(), 0u8..5).prop_map(|(which, how)| Move::Lose { which, how }),
+        9 => which().prop_map(|which| Move::Beat { which }),
+        2 => which().prop_map(|which| Move::Copy { which }),
+        3 => Just(Move::Tick),
+    ];
+    let joining = (prop::collection::vec(prop::collection::vec(offer(), 1..4), 3)).prop_map(|joining| {
+        let hello = |peer| (0, Move::Any(Input::FrontEndHello { now: 0, peer, msg: 0 }));
+        let mut all = vec![hello(1), hello(2)];
+        all.extend(joining.into_iter().zip(0u64..).map(|(offers, worker)| {
+            (0, Move::Any(Input::WorkerHello { now: 0, peer: 10 + worker, msg: 0, worker, offers, registered: true }))
+        }));
+        all
+    });
+    (joining, prop::collection::vec((prop_oneof![19 => 0u64..3, 1 => 60u64..110], one), 1..90)).prop_map(|(mut all, rest)| {
+        all.extend(rest);
+        all
+    })
+}
+
+/// Turns moves into inputs. Every message gets an identifier of its own, and
+/// every new connection of a Worker a number that was not used before.
+#[derive(Default)]
+pub struct Player {
+    now: u64,
+    sent: Vec<Input>,
+    connections: u64,
+}
+
+impl Player {
+    /// The messages that were sent so far.
+    pub fn sent(&self) -> &[Input] {
+        &self.sent
+    }
+
+    /// The input that the move is in this state, if it is one.
+    pub fn next(&mut self, state: &State, (wait, m): (u64, Move)) -> Option<Input> {
+        fn some<'a, T>(which: &Index, from: Vec<&'a T>) -> Option<&'a T> {
+            (!from.is_empty()).then(|| from[which.index(from.len())])
+        }
+        self.now += wait;
+        let now = self.now;
+        let msg = self.sent.len() as u64;
+        let workers = || state.workers.iter();
+        let mut input = match m {
+            Move::Copy { which } => {
+                let mut copy = some(&which, self.sent.iter().collect())?.clone();
+                *now_of(&mut copy) = now;
+                return Some(copy);
+            }
+            Move::Any(input) => input,
+            Move::Tick => Input::Tick { now },
+            Move::End { which, result } => {
+                let w = some(&which, workers().filter(|w| w.busy.is_some()).collect())?;
+                let (peer, job) = (w.peer, w.busy.as_ref()?.id);
+                if result { Input::Result { now, peer, msg, job } } else { Input::Failed { now, peer, msg, job } }
+            }
+            Move::Cancel { which } => {
+                let held = state.queue.iter().chain(workers().filter_map(|w| w.busy.as_ref())).collect();
+                let j = some(&which, held)?;
+                Input::Cancel { now, peer: j.front_end, msg, job: j.id }
+            }
+            Move::Stopped { which, result } => {
+                let w = some(&which, workers().filter(|w| !w.stopping.is_empty()).collect())?;
+                let (peer, job) = (w.peer, w.stopping[0].job);
+                if result { Input::Result { now, peer, msg, job } } else { Input::Failed { now, peer, msg, job } }
+            }
+            Move::Runs { which } => {
+                let w = some(&which, workers().collect())?;
+                Input::Running { now, peer: w.peer, msg, job: w.busy.as_ref().map(|j| j.id) }
+            }
+            Move::Lose { which, how } => {
+                let w = some(&which, workers().filter(|w| w.busy.is_some()).collect())?;
+                let operation = match how {
+                    0 | 1 => return Some(Input::Disconnected { now, peer: w.peer }),
+                    2 => Operation::Remove,
+                    3 => Operation::Revoke,
+                    _ => Operation::Drain,
+                };
+                let serial = state.serial + 1;
+                Input::Operator { now, peer: OPERATOR, authentic: true, serial, operation, worker: w.id, registered: true }
+            }
+            Move::Beat { which } => {
+                let peers: Vec<u64> = workers().map(|w| w.peer).chain(state.front_ends.iter().map(|f| f.peer)).collect();
+                Input::Heartbeat { now, peer: *some(&which, peers.iter().collect())?, msg }
+            }
+            Move::Idles { which } => Input::WorkerIdle { now, peer: some(&which, workers().collect())?.peer, msg },
+            Move::Reconnect { which, offers } => {
+                let worker = some(&which, workers().collect())?.id;
+                self.connections += 1;
+                Input::WorkerHello { now, peer: 1000 + self.connections, msg, worker, offers, registered: true }
+            }
+        };
+        *now_of(&mut input) = now;
+        if let Some(m) = message_of(&mut input) {
+            *m = msg;
+            self.sent.push(input.clone());
+        }
+        Some(input)
+    }
+}
+
+/// When the input arrives.
+fn now_of(input: &mut Input) -> &mut u64 {
+    match input {
+        Input::FrontEndHello { now, .. }
+        | Input::WorkerHello { now, .. }
+        | Input::Operator { now, .. }
+        | Input::Status { now, .. }
+        | Input::Submit { now, .. }
+        | Input::Cancel { now, .. }
+        | Input::Result { now, .. }
+        | Input::Failed { now, .. }
+        | Input::Heartbeat { now, .. }
+        | Input::Running { now, .. }
+        | Input::WorkerIdle { now, .. }
+        | Input::Disconnected { now, .. }
+        | Input::Tick { now } => now,
+    }
 }

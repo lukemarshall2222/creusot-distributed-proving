@@ -1,0 +1,10 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_elim_Some": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_len_HeldRegistry": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_registry_in_use": { "prover": "alt-ergo", "time": 0.12 }
+    }
+  }
+}

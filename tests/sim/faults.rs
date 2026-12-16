@@ -630,8 +630,8 @@ fn a_restarted_coordinator_remembers_revocations_and_serial_numbers() {
     assert!(!cluster.operate(2, Operation::Remove, WORKERS + 1, &operator_key()));
     assert!(cluster.operate(4, Operation::Drain, WORKERS + 1, &operator_key()));
     // The Front_End's project remembers the revocation too.
-    let stored = dp_frontend::revocations::load(&mut dp_testkit::sim::SimEnv::new(&cluster.world, dp_sim::FRONT_END), &cluster.dir, &operator_key().verifying_key());
-    assert!(stored.contains("w10"), "{stored:?}");
+    let stored = dp_frontend::revocations::load(&mut dp_testkit::sim::SimEnv::new(&cluster.world, dp_sim::FRONT_END), &cluster.dir);
+    assert!(stored.iter().any(|c| c.worker == "w10" && c.verifies(&operator_key().verifying_key())), "{stored:?}");
 }
 
 /// R1.6: the Front_End's machine stops in the middle of a Session, with

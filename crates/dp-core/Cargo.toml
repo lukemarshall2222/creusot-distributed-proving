@@ -13,6 +13,9 @@ creusot-std = "0.15.0"
 
 # Test-only; not part of the dependency closure that R7.3 restricts.
 [dev-dependencies]
+dp-formats = { path = "../dp-formats" }
+dp-frontend = { path = "../dp-frontend" }
+ed25519-dalek = "2"
 dp-testkit = { path = "../dp-testkit" }
 proptest = "1"
 

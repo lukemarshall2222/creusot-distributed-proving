@@ -269,7 +269,10 @@ name = "dp-core"
 version = "0.0.0"
 dependencies = [
  "creusot-std",
+ "dp-formats",
+ "dp-frontend",
  "dp-testkit",
+ "ed25519-dalek",
  "proptest",
 ]
 
@@ -314,7 +317,9 @@ name = "dp-fuzz"
 version = "0.0.0"
 dependencies = [
  "dp-cert",
+ "dp-core",
  "dp-formats",
+ "dp-frontend",
  "dp-shell",
  "ed25519-dalek",
 ]

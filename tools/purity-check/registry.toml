@@ -189,6 +189,31 @@ path = "frontend::verdict_of"
 kind = "helper"
 
 [[function]]
+path = "worker::on_assign"
+kind = "decision"
+decides = "which Job a Worker starts and stops for an assignment (R1.5)"
+
+[[function]]
+path = "worker::on_cancel"
+kind = "decision"
+decides = "what a Worker stops and reports for a cancellation (R1.5 criteria 5 and 6)"
+
+[[function]]
+path = "worker::on_exit"
+kind = "decision"
+decides = "whether the run that ended is that of the Worker's Job (R1.5)"
+
+[[function]]
+path = "verdict::ends_job"
+kind = "decision"
+decides = "whether a Result ends the Job that it names, accepted or not (R2.2 criterion 24)"
+
+[[function]]
+path = "verdict::registry_in_use"
+kind = "decision"
+decides = "which signed Worker registry says who is registered (R1.3 criteria 9 and 11)"
+
+[[function]]
 path = "worker::step"
 kind = "decision"
 decides = "every transition of a Worker (R1.5)"

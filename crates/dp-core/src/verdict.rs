@@ -159,8 +159,8 @@ pub struct RemoteFacts {
     pub registered: bool,
     /// The Front_End holds a revocation of that Worker.
     pub revoked: bool,
-    /// The Result names an open Job of this Session and the prover that the
-    /// Front_End submitted it with.
+    /// The Result names an open Job of this Session and the
+    /// Solver_Configuration that the Front_End submitted it with.
     pub submitted: bool,
     /// The local time limit that the Result records is the Calibration
     /// scaling of the reference time limit that the Front_End submitted,
@@ -223,6 +223,62 @@ pub fn accept_remote(r: ResultFields, ctx: &Context, facts: RemoteFacts) -> Acce
     } else {
         accept_result(r, ctx)
     }
+}
+
+/// Whether a Result ends the Job that it names, accepted or not (R2.2
+/// criteria 5 and 24): the Worker that it names signed it, and it is for an
+/// open Job as the Front_End submitted it. The Coordinator is done with such a
+/// Job, so it would never end otherwise. This includes a Result of a Worker
+/// that the operator revoked, which is never accepted. Anything else can be
+/// made by anyone on the way, and changes nothing (P1.3.4).
+#[ensures(result == (facts.signature_valid && facts.registered && facts.submitted))]
+#[ensures(authentic(facts) ==> result)]
+pub fn ends_job(facts: RemoteFacts) -> bool {
+    facts.signature_valid && facts.registered && facts.submitted
+}
+
+/// A Worker registry that the Front_End holds or that has just arrived, from
+/// whatever channel (R1.3 criteria 9 and 11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, DeepModel)]
+pub struct HeldRegistry {
+    pub version: u64,
+    /// It carries a valid signature by the operator signing key.
+    pub signed: bool,
+}
+
+/// Which of the registries says who is registered: of those that the operator
+/// signed, the one with the highest version (P1.3.9, P1.3.11). Where two have
+/// the same version, which an operator does not sign, the first one held stays.
+#[ensures(match result {
+    Some(k) => k@ < held@.len() && held[k@].signed
+        && (forall<i> 0 <= i && i < held@.len() && held[i].signed ==> held[i].version@ <= held[k@].version@)
+        && (forall<i> 0 <= i && i < k@ && held[i].signed ==> held[i].version@ < held[k@].version@),
+    None => forall<i> 0 <= i && i < held@.len() ==> !held[i].signed,
+})]
+pub fn registry_in_use(held: &[HeldRegistry]) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    let mut k = 0;
+    #[invariant(k@ <= held@.len())]
+    #[invariant(match best {
+        Some(b) => b@ < k@ && held[b@].signed
+            && (forall<i> 0 <= i && i < k@ && held[i].signed ==> held[i].version@ <= held[b@].version@)
+            && (forall<i> 0 <= i && i < b@ && held[i].signed ==> held[i].version@ < held[b@].version@),
+        None => forall<i> 0 <= i && i < k@ ==> !held[i].signed,
+    })]
+    while k < held.len() {
+        if held[k].signed {
+            match best {
+                Some(b) => {
+                    if held[k].version > held[b].version {
+                        best = Some(k);
+                    }
+                }
+                None => best = Some(k),
+            }
+        }
+        k += 1;
+    }
+    best
 }
 
 #[ensures(result == unpatched(r, *ctx))]

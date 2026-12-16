@@ -90,11 +90,17 @@ proptest! {
                 prop_assert_eq!(out.action, TlaAction::Discard);
             }
 
-            // A Result that is not authentic changes nothing: its Job stays
-            // open for an authentic one (R1.3 criterion 4, P1.3.2).
-            if let Input::RemoteResult { signature_valid, registered, revoked, .. } = input {
-                if !(signature_valid && registered && !revoked) {
+            // A Result that is not authentic, or not for the Job as it was
+            // submitted, changes nothing: its Job stays open for another one
+            // (R1.3 criteria 4 and 6, P1.3.2).
+            if let Input::RemoteResult { rid, prover, signature_valid, registered, revoked, .. } = input {
+                let submitted = before.calls.iter().any(|c| c.rid == rid && c.prover == prover);
+                if !(signature_valid && registered && submitted) {
                     prop_assert_eq!(out.action, TlaAction::Discard);
+                }
+                // One of a revoked Worker proves nothing (P1.7.2).
+                if revoked {
+                    prop_assert_eq!(&out.state.verdicts, &before.verdicts);
                 }
             }
 
@@ -300,7 +306,11 @@ fn a_result_that_is_not_authentic_leaves_its_job_open() {
     for forged in [
         result(0, good(), false),
         Input::RemoteResult { now: 1, rid: 9, seed: 0, prover: 1, evidence: good(), signature_valid: true, registered: false, revoked: false, velocity: 1_000_000, local_micros: 4, imports_consistent: true },
-        Input::RemoteResult { now: 1, rid: 9, seed: 0, prover: 1, evidence: good(), signature_valid: true, registered: true, revoked: true, velocity: 1_000_000, local_micros: 4, imports_consistent: true },
+        // A revoked Worker does not vouch for another prover either.
+        Input::RemoteResult { now: 1, rid: 9, seed: 0, prover: 2, evidence: good(), signature_valid: true, registered: true, revoked: true, velocity: 1_000_000, local_micros: 4, imports_consistent: true },
+        // Signed and registered, but for a prover that the call did not
+        // submit: it is for no Job of this Session (R1.3 criterion 6).
+        Input::RemoteResult { now: 1, rid: 9, seed: 0, prover: 2, evidence: good(), signature_valid: true, registered: true, revoked: false, velocity: 1_000_000, local_micros: 4, imports_consistent: true },
     ] {
         let out = step(before.clone(), forged);
         assert_eq!(out.action, TlaAction::Discard);
@@ -312,10 +322,11 @@ fn a_result_that_is_not_authentic_leaves_its_job_open() {
 }
 
 #[test]
-fn an_authentic_result_for_another_prover_or_task_proves_nothing() {
-    // Signed and registered, but for a prover that the call did not submit.
-    let wrong_prover = Input::RemoteResult {
-        now: 1, rid: 9, seed: 0, prover: 2, evidence: good(), signature_valid: true, registered: true, revoked: false,
+fn an_authentic_result_that_is_refused_ends_its_job_and_proves_nothing() {
+    // Signed by a Worker that the operator has revoked since: the
+    // Coordinator is done with the Job, so nobody else would end it.
+    let revoked = Input::RemoteResult {
+        now: 1, rid: 9, seed: 0, prover: 1, evidence: good(), signature_valid: true, registered: true, revoked: true,
         velocity: 1_000_000, local_micros: 4, imports_consistent: true,
     };
     // Signed and registered, but run with a limit that the Worker's
@@ -333,7 +344,7 @@ fn an_authentic_result_for_another_prover_or_task_proves_nothing() {
     // Signed and registered, but run on another Printed_Goal.
     let mut other_task = good();
     other_task.fields.task_hash = h(8);
-    for input in [wrong_prover, wrong_limit, wrong_imports, result(0, other_task, true)] {
+    for input in [revoked, wrong_limit, wrong_imports, result(0, other_task, true)] {
         let (state, effects) = run(racing(), &[input, result(1, unknown(), true), result(2, unknown(), true)]);
         assert_eq!(effects, vec![Effect::Answer { rid: 9, reply: Reply::Unknown }]);
         assert!(state.verdicts.entries.is_empty());

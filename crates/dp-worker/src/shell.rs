@@ -55,6 +55,11 @@ pub struct Shell<E: Env> {
     assigned: Option<(JobId, Job)>,
     current: Option<Current>,
     next_job: JobId,
+    /// The Job that the Coordinator cancelled last, as it named it.
+    cancelled: String,
+    /// How many messages arrived on this connection. They have no
+    /// identifiers on the wire yet, so the machine gets their order.
+    received: u64,
     /// How often a connection was made.
     pub connections: u64,
 }
@@ -70,6 +75,8 @@ impl<E: Env> Shell<E> {
             assigned: None,
             current: None,
             next_job: 0,
+            cancelled: String::new(),
+            received: 0,
             connections: 0,
         }
     }
@@ -191,6 +198,14 @@ impl<E: Env> Shell<E> {
                         self.send(&msg);
                     }
                 }
+                // The Coordinator knows a Job that it cancelled from one that
+                // it has this Worker run, so the reason is for people.
+                Effect::SendCancelled { .. } => {
+                    self.send(&Message::Failed { job_id: self.cancelled.clone(), reason: "cancelled".into() });
+                }
+                Effect::SendNotRunning { .. } => {
+                    self.send(&Message::Failed { job_id: self.cancelled.clone(), reason: "not running".into() });
+                }
                 Effect::Beat { idle } => {
                     let msg = match &self.current {
                         _ if idle => Message::Idle,
@@ -226,6 +241,8 @@ impl<E: Env> Shell<E> {
                 if self.peer != Some(peer) {
                     return;
                 }
+                let msg = self.received;
+                self.received += 1;
                 match message {
                     Message::Assign { job, .. } => {
                         // The same assignment again keeps its identifier.
@@ -237,17 +254,22 @@ impl<E: Env> Shell<E> {
                                 self.next_job
                             }
                         };
-                        self.step(Input::Assign { now, job: id }, None);
+                        self.step(Input::Assign { now, msg, job: id }, None);
                     }
-                    Message::Cancel { job_id } => match &self.assigned {
-                        Some((id, assigned)) if assigned.job_id == job_id => {
-                            let id = *id;
-                            self.step(Input::Cancel { now, job: id }, None);
-                        }
-                        _ => self.step(Input::Heartbeat { now }, None),
-                    },
+                    Message::Cancel { job_id } => {
+                        let id = match &self.assigned {
+                            Some((id, assigned)) if assigned.job_id == job_id => *id,
+                            // Not the last assignment, so it does not run.
+                            _ => {
+                                self.next_job += 1;
+                                self.next_job
+                            }
+                        };
+                        self.cancelled = job_id;
+                        self.step(Input::Cancel { now, msg, job: id }, None);
+                    }
                     // Anything else only shows that the Coordinator is alive.
-                    _ => self.step(Input::Heartbeat { now }, None),
+                    _ => self.step(Input::Heartbeat { now, msg }, None),
                 }
             }
         }
@@ -262,6 +284,7 @@ impl<E: Env> Shell<E> {
                 Ok(peer) => {
                     self.peer = Some(peer);
                     self.connections += 1;
+                    self.received = 0;
                     let offers = self.offers();
                     self.send(&Message::WorkerHello { worker: self.config.id.clone(), offers });
                     self.step(Input::Connected { now }, None);

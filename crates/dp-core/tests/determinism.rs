@@ -315,7 +315,13 @@ type Call = fn(&mut Rng) -> String;
 const CALLS: u64 = 300;
 
 /// Every function of the registry, by its path there.
-const FUNCTIONS: [(&str, Call); 41] = [
+const FUNCTIONS: [(&str, Call); 46] = [
+    ("verdict::ends_job", |r| format!("{:?}", verdict::ends_job(remote(r)))),
+    ("verdict::registry_in_use", |r| {
+        let held: Vec<verdict::HeldRegistry> =
+            (0..r.below(5)).map(|_| verdict::HeldRegistry { version: r.below(6), signed: r.flag() }).collect();
+        format!("{:?}", verdict::registry_in_use(&held))
+    }),
     ("verdict::accept_result", |r| format!("{:?}", verdict::accept_result(result(r), &context(r)))),
     ("verdict::accept_remote", |r| format!("{:?}", verdict::accept_remote(result(r), &context(r), remote(r)))),
     ("verdict::label", |r| format!("{:?}", verdict::label(result(r), &context(r)))),
@@ -476,6 +482,18 @@ const FUNCTIONS: [(&str, Call); 41] = [
     }),
     ("frontend::reply_of", |r| format!("{:?}", frontend::reply_of(outcome(r)))),
     ("frontend::verdict_of", |r| format!("{:?}", frontend::verdict_of(&verdicts(r), r.below(12)))),
+    ("worker::on_assign", |r| {
+        let mut state = worker_state(r);
+        format!("{:?}{:?}", worker::on_assign(&mut state, r.below(3)), state)
+    }),
+    ("worker::on_cancel", |r| {
+        let mut state = worker_state(r);
+        format!("{:?}{:?}", worker::on_cancel(&mut state, r.below(3)), state)
+    }),
+    ("worker::on_exit", |r| {
+        let mut state = worker_state(r);
+        format!("{:?}{:?}", worker::on_exit(&mut state, r.below(3)), state)
+    }),
     ("worker::step", |r| {
         let config = worker::Config { silence_limit: 100, beat_period: 20 };
         let mut state = worker::Worker::init(&config);
@@ -486,9 +504,9 @@ const FUNCTIONS: [(&str, Call); 41] = [
             let job = r.below(3);
             let input = match r.below(8) {
                 0 => worker::Input::Connected { now },
-                1 => worker::Input::Assign { now, job },
-                2 => worker::Input::Cancel { now, job },
-                3 => worker::Input::Heartbeat { now },
+                1 => worker::Input::Assign { now, msg: now / 3, job },
+                2 => worker::Input::Cancel { now, msg: now / 3, job },
+                3 => worker::Input::Heartbeat { now, msg: now / 3 },
                 4 => worker::Input::SolverExit { now, job },
                 5 => worker::Input::StartFailed { now, job },
                 6 => worker::Input::Disconnected { now },
@@ -508,6 +526,13 @@ const FUNCTIONS: [(&str, Call); 41] = [
     }),
     ("fragment::command_ok", |r| format!("{:?}", fragment::command_ok(proof_command(r)))),
 ];
+
+fn worker_state(r: &mut Rng) -> worker::State {
+    let mut state = worker::Worker::init(&worker::Config { silence_limit: 100, beat_period: 20 });
+    state.connected = r.flag();
+    state.running = if r.flag() { Some(r.below(3)) } else { None };
+    state
+}
 
 fn proof_command(r: &mut Rng) -> ProofCommand {
     let kinds = [CommandKind::Assume, CommandKind::Step, CommandKind::AssumePush, CommandKind::StepPop, CommandKind::Other];

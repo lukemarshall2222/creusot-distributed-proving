@@ -7,6 +7,10 @@
         "time": 0.011
       },
       "vc_debug_struct_field2_finish": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_debug_struct_field3_finish": {
+        "prover": "alt-ergo",
+        "time": 0.011
+      },
       "vc_elim_Assign": { "prover": "alt-ergo", "time": 0.01 },
       "vc_elim_Cancel": { "prover": "alt-ergo", "time": 0.011 },
       "vc_elim_Connected": { "prover": "alt-ergo", "time": 0.01 },

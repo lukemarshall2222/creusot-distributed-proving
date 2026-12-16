@@ -5,10 +5,15 @@
 //! a new assignment replaces the running Job: a cancellation that was lost
 //! on the way does no harm. A Worker that does not hear from the Coordinator
 //! stops its Job and connects again (R1.5 criterion 15, R1.6).
+//!
+//! A message identifier numbers the messages of the Coordinator on one
+//! connection: one that was processed is discarded without a change (R1.6
+//! criterion 12).
 
 use creusot_std::prelude::{Clone, DeepModel, PartialEq, *};
 
 use crate::{
+    dedup::{nothing_seen, see, was_seen, MessageId, Seen},
     machine::{LogEntry, Machine, Step},
     trace::TlaAction,
 };
@@ -25,7 +30,7 @@ pub struct Config {
     pub beat_period: Time,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, DeepModel)]
+#[derive(Clone, Debug, PartialEq, Eq, DeepModel)]
 pub struct State {
     pub config: Config,
     /// Whether the Worker has a connection on which it said hello.
@@ -36,15 +41,18 @@ pub struct State {
     pub heard: Time,
     /// When the last heartbeat was sent.
     pub beat: Time,
+    /// The messages of this connection that were processed.
+    pub seen: Seen,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, DeepModel)]
 pub enum Input {
     /// The connection is up and the offer was sent.
     Connected { now: Time },
-    Assign { now: Time, job: JobId },
-    Cancel { now: Time, job: JobId },
-    Heartbeat { now: Time },
+    Assign { now: Time, msg: MessageId, job: JobId },
+    Cancel { now: Time, msg: MessageId, job: JobId },
+    /// Any other message: the Coordinator is alive.
+    Heartbeat { now: Time, msg: MessageId },
     /// The solver of the Job ended, by itself or at its time limit.
     SolverExit { now: Time, job: JobId },
     /// The shell could not start the solver of the Job.
@@ -61,26 +69,136 @@ pub enum Effect {
     Kill { job: JobId },
     /// Sign and send the Result of the run that just ended.
     SendResult { job: JobId },
-    /// Tell the Coordinator that the Job was not run to its end.
+    /// Tell the Coordinator that the solver of the Job could not be started.
     SendFailed { job: JobId },
+    /// Tell the Coordinator that the Job was stopped as it was told (R1.5
+    /// criterion 5).
+    SendCancelled { job: JobId },
+    /// Tell the Coordinator that the Job that it cancelled does not run here
+    /// (R1.5 criterion 6).
+    SendNotRunning { job: JobId },
     /// Send a heartbeat that says whether a Job runs.
     Beat { idle: bool },
     /// Close the connection and connect again.
     Reconnect,
 }
 
-/// The effects of a step stop a Job only if it ran before the step, and
-/// start a Job only if it runs after it.
+/// The effects of a step stop a Job only if it ran before the step, start a
+/// Job only if it runs after it, and report the end of a Job only if it ran
+/// before and does not run any more.
 #[logic(open)]
 pub fn consistent(before: State, after: State, effects: Seq<Effect>) -> bool {
     pearlite! {
         forall<i> 0 <= i && i < effects.len() ==> match effects[i] {
             Effect::Start { job } => after.running == Some(job),
-            Effect::Kill { job } => before.running == Some(job),
-            Effect::SendResult { job } => before.running == Some(job) && after.running == None,
+            Effect::Kill { job } => before.running == Some(job) && after.running != Some(job),
+            Effect::SendResult { job } | Effect::SendFailed { job } | Effect::SendCancelled { job } =>
+                before.running == Some(job) && after.running == None,
+            Effect::SendNotRunning { job } => before.running != Some(job) && after.running == before.running,
             _ => true,
         }
     }
+}
+
+/// The Coordinator assigns a Job: its solver starts, and a Job that still
+/// ran is stopped. The same assignment again changes nothing.
+#[ensures((^s).running == Some(job))]
+#[ensures((^s).config == s.config && (^s).connected == s.connected && (^s).seen == s.seen)]
+#[ensures((^s).heard == s.heard && (^s).beat == s.beat)]
+#[ensures(s.running == Some(job) ==> result@.len() == 0)]
+#[ensures(s.running == None ==> result@.len() == 1)]
+#[ensures(consistent(*s, ^s, result@))]
+pub fn on_assign(s: &mut State, job: JobId) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    match s.running {
+        Some(old) => {
+            if old == job {
+                return effects;
+            }
+            effects.push(Effect::Kill { job: old });
+        }
+        None => {}
+    }
+    s.running = Some(job);
+    effects.push(Effect::Start { job });
+    effects
+}
+
+/// The Coordinator cancels a Job (R1.5 criteria 5 and 6). One that runs is
+/// stopped and reported as cancelled; for any other the only output is the
+/// report that it does not run, and nothing changes (P1.5.9).
+#[ensures(s.running == Some(job) ==> (^s).running == None && result@.len() == 2
+    && result[0] == Effect::Kill { job } && result[1] == Effect::SendCancelled { job })]
+#[ensures(s.running != Some(job) ==> ^s == *s && result@.len() == 1
+    && result[0] == Effect::SendNotRunning { job })]
+#[ensures((^s).config == s.config && (^s).connected == s.connected && (^s).seen == s.seen)]
+#[ensures((^s).heard == s.heard && (^s).beat == s.beat)]
+pub fn on_cancel(s: &mut State, job: JobId) -> Vec<Effect> {
+    let runs = match s.running {
+        Some(old) => old == job,
+        None => false,
+    };
+    let mut effects = Vec::new();
+    if runs {
+        s.running = None;
+        effects.push(Effect::Kill { job });
+        effects.push(Effect::SendCancelled { job });
+    } else {
+        effects.push(Effect::SendNotRunning { job });
+    }
+    effects
+}
+
+/// The run of a Job is over, because its solver ended or never started.
+/// Returns whether it was the Job that the Worker runs; otherwise nothing
+/// changes, because the run was stopped before.
+#[ensures(result == (s.running == Some(job)))]
+#[ensures(result ==> (^s).running == None)]
+#[ensures(!result ==> ^s == *s)]
+pub fn on_exit(s: &mut State, job: JobId) -> bool {
+    let runs = match s.running {
+        Some(old) => old == job,
+        None => false,
+    };
+    if runs {
+        s.running = None;
+    }
+    runs
+}
+
+/// A message of the Coordinator arrived at `now`. Returns false for one that
+/// was processed before, and without a connection: it changes nothing (R1.6
+/// criterion 12).
+#[ensures(!result ==> ^s == *s)]
+#[ensures(result == (s.connected && !s.seen.has(msg)))]
+#[ensures(result ==> (^s).seen.has(msg))]
+#[ensures((^s).running == s.running && (^s).config == s.config && (^s).connected == s.connected)]
+fn received(s: &mut State, msg: MessageId, now: Time) -> bool {
+    if !s.connected || was_seen(&s.seen, msg) {
+        return false;
+    }
+    let seen = core::mem::replace(&mut s.seen, nothing_seen());
+    s.seen = see(seen, msg);
+    s.heard = now;
+    true
+}
+
+/// The connection is gone: nobody will take the Result of an orphaned Job.
+#[ensures((^s).running == None && !(^s).connected)]
+#[ensures(consistent(*s, ^s, result@))]
+#[ensures(forall<i> 0 <= i && i < result@.len() ==> match result[i] {
+    Effect::Kill { .. } => true,
+    _ => false,
+})]
+fn on_lost(s: &mut State) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    match s.running {
+        Some(old) => effects.push(Effect::Kill { job: old }),
+        None => {}
+    }
+    s.running = None;
+    s.connected = false;
+    effects
 }
 
 #[ensures(result.state == state && result.effects == effects)]
@@ -103,88 +221,61 @@ fn discard(state: State) -> Step<State, Effect> {
     Input::Disconnected { .. } => result.state.running == None && !result.state.connected,
     _ => true,
 })]
+// A message that was processed changes nothing (P1.6.2).
+#[ensures(match input {
+    Input::Assign { msg, .. } | Input::Cancel { msg, .. } | Input::Heartbeat { msg, .. } =>
+        state.seen.has(msg) ==> result.state == state && result.effects@.len() == 0,
+    _ => true,
+})]
 pub fn step(state: State, input: Input) -> Step<State, Effect> {
     let mut s = state;
-    let mut effects = Vec::new();
     match input {
         Input::Connected { now } => {
             s.connected = true;
             s.heard = now;
             s.beat = now;
-            done(s, effects, TlaAction::WorkerJoined)
+            s.seen = nothing_seen();
+            done(s, Vec::new(), TlaAction::WorkerJoined)
         }
-        Input::Assign { now, job } => {
-            if !s.connected {
+        Input::Assign { now, msg, job } => {
+            if !received(&mut s, msg, now) {
                 return discard(s);
             }
-            s.heard = now;
-            match s.running {
-                Some(old) => {
-                    // The same assignment again: nothing to do.
-                    if old == job {
-                        return done(s, effects, TlaAction::Heartbeat);
-                    }
-                    effects.push(Effect::Kill { job: old });
-                }
-                None => {}
-            }
-            s.running = Some(job);
-            effects.push(Effect::Start { job });
-            done(s, effects, TlaAction::Assign)
+            let effects = on_assign(&mut s, job);
+            let action = if effects.len() == 0 { TlaAction::Heartbeat } else { TlaAction::Assign };
+            done(s, effects, action)
         }
-        Input::Cancel { now, job } => {
-            if !s.connected {
+        Input::Cancel { now, msg, job } => {
+            if !received(&mut s, msg, now) {
                 return discard(s);
             }
-            s.heard = now;
-            match s.running {
-                Some(old) => {
-                    if old == job {
-                        s.running = None;
-                        effects.push(Effect::Kill { job });
-                        effects.push(Effect::SendFailed { job });
-                    }
-                }
-                None => {}
-            }
+            let effects = on_cancel(&mut s, job);
             done(s, effects, TlaAction::CancelCall)
         }
-        Input::Heartbeat { now } => {
-            if !s.connected {
+        Input::Heartbeat { now, msg } => {
+            if !received(&mut s, msg, now) {
                 return discard(s);
             }
-            s.heard = now;
-            done(s, effects, TlaAction::Heartbeat)
+            done(s, Vec::new(), TlaAction::Heartbeat)
         }
-        Input::SolverExit { job, .. } => match s.running {
-            Some(old) => {
-                if old != job {
-                    return discard(s);
-                }
-                s.running = None;
-                effects.push(Effect::SendResult { job });
-                done(s, effects, TlaAction::LocalExit)
+        Input::SolverExit { job, .. } => {
+            if !on_exit(&mut s, job) {
+                return discard(s);
             }
-            None => discard(s),
-        },
-        Input::StartFailed { job, .. } => match s.running {
-            Some(old) => {
-                if old != job {
-                    return discard(s);
-                }
-                s.running = None;
-                effects.push(Effect::SendFailed { job });
-                done(s, effects, TlaAction::JobNotRun)
+            let mut effects = Vec::new();
+            effects.push(Effect::SendResult { job });
+            done(s, effects, TlaAction::LocalExit)
+        }
+        Input::StartFailed { job, .. } => {
+            if !on_exit(&mut s, job) {
+                return discard(s);
             }
-            None => discard(s),
-        },
+            let mut effects = Vec::new();
+            effects.push(Effect::SendFailed { job });
+            done(s, effects, TlaAction::JobNotRun)
+        }
         Input::Disconnected { .. } => {
-            match s.running {
-                Some(old) => effects.push(Effect::Kill { job: old }),
-                None => {}
-            }
-            s.running = None;
-            s.connected = false;
+            let effects = on_lost(&mut s);
             done(s, effects, TlaAction::PeerLost)
         }
         Input::Tick { now } => {
@@ -192,16 +283,11 @@ pub fn step(state: State, input: Input) -> Step<State, Effect> {
                 return discard(s);
             }
             if now > s.heard && now - s.heard > s.config.silence_limit {
-                // Nobody will take the Result of an orphaned Job.
-                match s.running {
-                    Some(old) => effects.push(Effect::Kill { job: old }),
-                    None => {}
-                }
-                s.running = None;
-                s.connected = false;
+                let mut effects = on_lost(&mut s);
                 effects.push(Effect::Reconnect);
                 return done(s, effects, TlaAction::PeerLost);
             }
+            let mut effects = Vec::new();
             if now >= s.beat && now - s.beat >= s.config.beat_period {
                 s.beat = now;
                 effects.push(Effect::Beat { idle: s.running.is_none() });
@@ -221,7 +307,7 @@ impl Machine for Worker {
     type Effect = Effect;
 
     fn init(cfg: &Config) -> State {
-        State { config: *cfg, connected: false, running: None, heard: 0, beat: 0 }
+        State { config: *cfg, connected: false, running: None, heard: 0, beat: 0, seen: nothing_seen() }
     }
 
     fn step(s: State, i: Input) -> Step<State, Effect> {

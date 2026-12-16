@@ -12,14 +12,15 @@ use std::collections::BTreeSet;
 
 use dp_core::{
     labels::ProverAnswer,
-    verdict::{self, RemoteFacts},
+    verdict::{self, HeldRegistry, RemoteFacts},
 };
 use dp_formats::{
     cache::Entry,
-    cluster::{Registry, SignedResult},
+    cluster::{Operation, Registry, SignedCommand, SignedResult},
     dispatch::DriverAnswer,
     hash::{self, Hash},
 };
+use ed25519_dalek::VerifyingKey;
 
 /// A hash as dp-core compares it: four words.
 pub fn core_hash(h: Hash) -> verdict::Hash {
@@ -54,12 +55,67 @@ pub fn driver_answer(answer: ProverAnswer) -> DriverAnswer {
     }
 }
 
-/// Who signed a Result, in the Front_End's view: the registry that the
-/// operator signed, and the revocations that the operator signed (R1.3
-/// criterion 9). Without a registry nobody is registered.
-fn signer(signed: &SignedResult, registry: Option<&Registry>, revoked: &BTreeSet<String>) -> (bool, bool, bool) {
-    let key = registry.and_then(|registry| registry.key(&signed.fields.worker));
-    (key.is_some(), revoked.contains(&signed.fields.worker), key.is_some_and(|k| signed.verifies(&k)))
+/// What the Front_End holds of the operator's word (R1.3 criterion 9): the
+/// Worker registry in use and the Workers that were revoked. Both change
+/// only with a valid signature by the operator signing key, whatever channel
+/// brought them.
+#[derive(Clone, Debug, Default)]
+pub struct Authority {
+    /// `None`: no cluster option is set, and no signature is valid.
+    operator: Option<VerifyingKey>,
+    registry: Option<Registry>,
+    revoked: BTreeSet<String>,
+}
+
+impl Authority {
+    pub fn new(operator: Option<VerifyingKey>) -> Authority {
+        Authority { operator, registry: None, revoked: BTreeSet::new() }
+    }
+
+    /// A registry file arrived. The registry with the highest version that
+    /// the operator signed is in use, in whatever order they arrive (R1.3
+    /// criterion 11). Returns whether it is this one now.
+    pub fn registry_arrived(&mut self, file: &[u8]) -> bool {
+        let Some(operator) = &self.operator else { return false };
+        match Registry::verify(file, operator, dp_formats::limits::WORKER_REGISTRY) {
+            Ok(registry) => self.hold(registry),
+            Err(_) => false,
+        }
+    }
+
+    /// As `registry_arrived`, for a registry whose signature was verified
+    /// when it was read.
+    pub fn hold(&mut self, arrived: Registry) -> bool {
+        let held = |r: &Registry| HeldRegistry { version: r.version, signed: true };
+        let all: Vec<HeldRegistry> = self.registry.iter().chain([&arrived]).map(held).collect();
+        let changes = verdict::registry_in_use(&all) == Some(all.len() - 1);
+        if changes {
+            self.registry = Some(arrived);
+        }
+        changes
+    }
+
+    /// A revocation arrived. Returns whether it counts.
+    pub fn revocation_arrived(&mut self, command: &SignedCommand) -> bool {
+        let signed = self.operator.as_ref().is_some_and(|key| command.verifies(key));
+        let counts = signed && command.operation == Operation::Revoke;
+        if counts {
+            self.revoked.insert(command.worker.clone());
+        }
+        counts
+    }
+
+    pub fn revoked(&self) -> &BTreeSet<String> {
+        &self.revoked
+    }
+
+    /// Whether the Worker that the Result names is registered, whether it
+    /// is revoked, and whether the tag verifies under its registered key.
+    fn signer(&self, signed: &SignedResult) -> (bool, bool, bool) {
+        let worker = &signed.fields.worker;
+        let key = self.registry.as_ref().and_then(|registry| registry.key(worker));
+        (key.is_some(), self.revoked.contains(worker), key.is_some_and(|k| signed.verifies(&k)))
+    }
 }
 
 /// The import-set hash that a Result carries is the hash of the imports
@@ -68,17 +124,18 @@ fn imports_consistent(signed: &SignedResult) -> bool {
     signed.fields.imports_hash == hash::imports_hash(&[])
 }
 
-/// The facts of a Result that the Coordinator forwarded. Whether it is
-/// for a Job as submitted, with the time limit of that Job, dp-core
-/// decides from the prover, the seed, the Calibration and the limit that
-/// the shell passes with the Result; those two facts are left true here.
-pub fn result_facts(signed: &SignedResult, registry: Option<&Registry>, revoked: &BTreeSet<String>) -> RemoteFacts {
-    let (registered, revoked, signature_valid) = signer(signed, registry, revoked);
+/// The facts of a Result that the Coordinator forwarded. `submitted`: it
+/// names an open Job and the Solver_Configuration of that Job. Whether it ran
+/// with the time limit of the Job dp-core decides itself, from the
+/// Calibration and the limit that the shell passes with the Result; that fact
+/// is left true here.
+pub fn result_facts(signed: &SignedResult, authority: &Authority, submitted: bool) -> RemoteFacts {
+    let (registered, revoked, signature_valid) = authority.signer(signed);
     RemoteFacts {
         registered,
         revoked,
         signature_valid,
-        submitted: true,
+        submitted,
         limits_consistent: true,
         imports_consistent: imports_consistent(signed),
     }
@@ -90,13 +147,12 @@ pub fn result_facts(signed: &SignedResult, registry: Option<&Registry>, revoked:
 /// 4): the store is not trusted.
 pub fn stored_result_facts(
     signed: &SignedResult,
-    registry: Option<&Registry>,
-    revoked: &BTreeSet<String>,
+    authority: &Authority,
     prover: &str,
     seed: Option<u64>,
     entry: &Entry,
 ) -> RemoteFacts {
-    let (registered, revoked, signature_valid) = signer(signed, registry, revoked);
+    let (registered, revoked, signature_valid) = authority.signer(signed);
     RemoteFacts {
         registered,
         revoked,
@@ -146,8 +202,22 @@ mod tests {
         }
     }
 
-    fn registry() -> Registry {
-        Registry { version: 1, workers: vec![("w1".into(), key(1).verifying_key().to_bytes())] }
+    fn registry(version: u64, worker: &str, n: u8) -> Registry {
+        Registry { version, workers: vec![(worker.into(), key(n).verifying_key().to_bytes())] }
+    }
+
+    /// The operator's key is `key(50)`, and Worker w1 is registered with
+    /// `key(1)`.
+    fn authority() -> Authority {
+        let mut authority = Authority::new(Some(key(50).verifying_key()));
+        assert!(authority.registry_arrived(&registry(1, "w1", 1).sign(&key(50))));
+        authority
+    }
+
+    fn revoking(worker: &str) -> Authority {
+        let mut authority = authority();
+        assert!(authority.revocation_arrived(&SignedCommand::sign(1, Operation::Revoke, worker, &key(50))));
+        authority
     }
 
     fn all(f: RemoteFacts) -> bool {
@@ -183,45 +253,48 @@ mod tests {
     #[test]
     fn an_authentic_result_of_a_registered_worker_has_every_fact() {
         let signed = SignedResult::sign(fields(), &key(1));
-        let facts = result_facts(&signed, Some(&registry()), &BTreeSet::new());
+        let facts = result_facts(&signed, &authority(), true);
         assert!(all(facts) && accepted(facts));
     }
 
     #[test]
     fn each_way_in_which_a_result_is_not_to_be_believed_is_a_missing_fact() {
-        let none = BTreeSet::new();
+        let authority = authority();
         let honest = SignedResult::sign(fields(), &key(1));
         // Signed with a key that the registry does not hold for the Worker.
         let forged = SignedResult::sign(fields(), &key(9));
-        let facts = result_facts(&forged, Some(&registry()), &none);
+        let facts = result_facts(&forged, &authority, true);
         assert!(facts.registered && !facts.signature_valid && !accepted(facts));
         // A field changed after signing.
         let mut tampered = honest.clone();
         tampered.fields.output = b"sat\n".to_vec();
-        assert!(!result_facts(&tampered, Some(&registry()), &none).signature_valid);
+        assert!(!result_facts(&tampered, &authority, true).signature_valid);
         // A Worker that the registry does not list, also when the Result
         // verifies under a key of its own.
         let mut stranger = fields();
         stranger.worker = "w7".into();
-        let facts = result_facts(&SignedResult::sign(stranger, &key(7)), Some(&registry()), &none);
+        let facts = result_facts(&SignedResult::sign(stranger, &key(7)), &authority, true);
         assert!(!facts.registered && !facts.signature_valid && !accepted(facts));
         // No registry: nobody is registered.
-        assert!(!result_facts(&honest, None, &none).registered);
+        assert!(!result_facts(&honest, &Authority::new(None), true).registered);
         // A revoked Worker, with a valid tag.
-        let revoked: BTreeSet<String> = ["w1".to_string()].into();
-        let facts = result_facts(&honest, Some(&registry()), &revoked);
+        let facts = result_facts(&honest, &revoking("w1"), true);
         assert!(facts.revoked && facts.signature_valid && !accepted(facts));
+        assert!(verdict::ends_job(facts), "nobody else runs the Job of a Worker that was revoked");
+        // For no open Job, or for one with another Solver_Configuration.
+        let facts = result_facts(&honest, &authority, false);
+        assert!(!accepted(facts) && !verdict::ends_job(facts));
         // An import-set hash that is not the hash of the imports listed,
         // under a valid tag.
         let mut lying = fields();
         lying.imports_hash = Hash([7; 32]);
-        let facts = result_facts(&SignedResult::sign(lying, &key(1)), Some(&registry()), &none);
+        let facts = result_facts(&SignedResult::sign(lying, &key(1)), &authority, true);
         assert!(facts.signature_valid && !facts.imports_consistent && !accepted(facts));
     }
 
     #[test]
     fn a_stored_result_is_for_the_run_that_was_looked_up() {
-        let none = BTreeSet::new();
+        let authority = authority();
         let signed = SignedResult::sign(fields(), &key(1));
         let entry = Entry {
             lookup: Vec::new(),
@@ -234,7 +307,7 @@ mod tests {
             origin: Origin::Worker(signed.clone()),
         };
         let facts = |prover: &str, seed: Option<u64>, entry: &Entry| {
-            stored_result_facts(&signed, Some(&registry()), &none, prover, seed, entry)
+            stored_result_facts(&signed, &authority, prover, seed, entry)
         };
         assert!(all(facts("z3@", None, &entry)) && accepted(facts("z3@", None, &entry)));
         // Another prover, another seed, another binary: not this run.
@@ -248,7 +321,33 @@ mod tests {
         let other_velocity = Entry { velocity: 2_000_000, ..entry.clone() };
         assert!(!facts("z3@", None, &other_velocity).limits_consistent);
         // A Worker revoked since the entry was stored.
-        let revoked: BTreeSet<String> = ["w1".to_string()].into();
-        assert!(stored_result_facts(&signed, Some(&registry()), &revoked, "z3@", None, &entry).revoked);
+        assert!(stored_result_facts(&signed, &revoking("w1"), "z3@", None, &entry).revoked);
+    }
+    // P-ID: P1.3.9, P1.3.11
+    #[test]
+    fn the_newest_registry_that_the_operator_signed_is_in_use() {
+        let honest = SignedResult::sign(fields(), &key(1));
+        let registered = |a: &Authority| result_facts(&honest, a, true).registered;
+        // A newer one without w1, in either order.
+        let (old, new) = (registry(1, "w1", 1).sign(&key(50)), registry(2, "w2", 2).sign(&key(50)));
+        for (files, kept) in [([&old, &new], true), ([&new, &old], false)] {
+            let mut a = Authority::new(Some(key(50).verifying_key()));
+            assert!(a.registry_arrived(files[0]));
+            assert_eq!(a.registry_arrived(files[1]), kept);
+            assert!(!registered(&a));
+        }
+        // The same version again, and one that somebody else signed.
+        let mut a = authority();
+        assert!(!a.registry_arrived(&registry(1, "w2", 2).sign(&key(50))));
+        assert!(!a.registry_arrived(&registry(9, "w2", 2).sign(&key(51))));
+        assert!(!a.registry_arrived(b"(15:signed-registry)"));
+        assert!(registered(&a));
+        // Without the operator's key nothing counts.
+        let mut nobody = Authority::new(None);
+        assert!(!nobody.registry_arrived(&old) && !registered(&nobody));
+        // Nor does a revocation of somebody else, or another command.
+        assert!(!a.revocation_arrived(&SignedCommand::sign(1, Operation::Revoke, "w1", &key(51))));
+        assert!(!a.revocation_arrived(&SignedCommand::sign(1, Operation::Drain, "w1", &key(50))));
+        assert!(a.revoked().is_empty());
     }
 }

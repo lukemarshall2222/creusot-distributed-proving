@@ -19,7 +19,7 @@ use crate::{
     machine::{LogEntry, Machine, Step},
     trace::TlaAction,
     verdict::{
-        accept_remote, accept_result, label, label_from_checker_output, record_verdict, Acceptance, CheckFacts,
+        accept_remote, accept_result, ends_job, label, label_from_checker_output, record_verdict, Acceptance, CheckFacts,
         Context, Hash, Label, RemoteFacts, ResultFields, UnpatchedSolver, Verdict, Verdicts,
     },
 };
@@ -1026,19 +1026,11 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
             if s.calls[k].place != Place::Remote {
                 return discard(s);
             }
-            // Not authentic: anyone on the path can send this. The Job stays
-            // open for an authentic Result (R1.3 criterion 4).
-            if !registered || revoked || !signature_valid {
-                return discard(s);
-            }
             let j = match find_job(&s.calls[k].jobs, seed) {
                 Some(j) => j,
                 // Not an open Job of this call: late, replayed or invented.
                 None => return discard(s),
             };
-            // An authentic Result ends its Job, accepted or not (R2.2
-            // criterion 24).
-            s.calls[k].jobs.remove(j);
             let facts = RemoteFacts {
                 signature_valid,
                 registered,
@@ -1053,6 +1045,12 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
                 limits_consistent: limits_match(s.calls[k].micros, s.calls[k].micros, velocity, local_micros),
                 imports_consistent,
             };
+            // Anyone on the path can send a Result that does not end its Job.
+            // The Job stays open for another one.
+            if !ends_job(facts) {
+                return discard(s);
+            }
+            s.calls[k].jobs.remove(j);
             conclude(s, k, evidence, Some(facts), false, TlaAction::RemoteResult)
         }
         Input::JobNotRun { rid, seed, .. } => job_not_run(s, rid, seed, false),

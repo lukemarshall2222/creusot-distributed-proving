@@ -1077,6 +1077,8 @@ pub fn step(state: State, input: Input) -> Step<State, Effect> {
     let action = match input {
         Input::FrontEndHello { now, peer, msg } => {
             if find_front_end(&s.front_ends, peer).is_some() || find_worker(&s.workers, peer).is_some() {
+                // It joined already. The message is processed all the same.
+                received(&mut s, peer, msg, now);
                 return discard(s);
             }
             s.front_ends.push(FrontEnd { peer, heard: now, seen: see(nothing_seen(), msg) });
@@ -1085,6 +1087,7 @@ pub fn step(state: State, input: Input) -> Step<State, Effect> {
         }
         Input::WorkerHello { now, peer, msg, worker, offers, registered } => {
             if find_front_end(&s.front_ends, peer).is_some() {
+                received(&mut s, peer, msg, now);
                 return discard(s);
             }
             if find_worker(&s.workers, peer).is_some() && !received(&mut s, peer, msg, now) {
@@ -1094,7 +1097,7 @@ pub fn step(state: State, input: Input) -> Step<State, Effect> {
         }
         Input::Submit { now, peer, msg, job, prover, listed, micros } => {
             // Only a Front_End submits, and a Job is held once.
-            if find_front_end(&s.front_ends, peer).is_none() || !received(&mut s, peer, msg, now) {
+            if !received(&mut s, peer, msg, now) || find_front_end(&s.front_ends, peer).is_none() {
                 return discard(s);
             }
             if holds(&s, peer, job) {
@@ -1104,7 +1107,7 @@ pub fn step(state: State, input: Input) -> Step<State, Effect> {
             TlaAction::Submit
         }
         Input::Cancel { now, peer, msg, job } => {
-            if find_front_end(&s.front_ends, peer).is_none() || !received(&mut s, peer, msg, now) {
+            if !received(&mut s, peer, msg, now) || find_front_end(&s.front_ends, peer).is_none() {
                 return discard(s);
             }
             cancel(&mut s, peer, job, &mut effects);

@@ -343,17 +343,21 @@ IsOpenJob(j) ==
   /\ j \in JobIds
   /\ Open(j[1]) /\ race[j[1]].st = "open" /\ race[j[1]].n = j[2]
 
-(* A Result from the Cluster. A Result with a revoked credential is discarded
-   (R1.7 criterion 6); one for a Job that is not open is late or a copy and
-   changes nothing (R1.6 criterion 13, R2.2 criterion 18). With one Job, a
-   Result without a proof ends the Race as well (R2.2 criteria 11 and 14). *)
+(* A Result from the Cluster. A Result with a revoked credential proves nothing
+   (R1.7 criterion 6), and its Job has failed: it is over at the Coordinator, so
+   nobody would run it again (R2.2 criterion 24). One for a Job that is not open
+   is late or a copy and changes nothing (R1.6 criterion 13, R2.2 criterion 18).
+   With one Job, a Result without a proof ends the Race as well (R2.2 criteria
+   11 and 14). *)
 \* @type: ($msg, Set($msg)) => Bool;
 RemoteResult(m, rest) ==
   /\ m.k = "fresult"
-  /\ IF IsOpenJob(m.j) /\ <<m.w, m.l>> \notin knownRevoked
+  /\ IF IsOpenJob(m.j)
        THEN LET g == m.j[1] IN
             /\ verdict' = [verdict EXCEPT ![g] = @ \cup
-                 {Verdict(IF m.x = "proof" THEN "proved" ELSE "nonproof", "cluster", m.w, m.l)}]
+                 {IF <<m.w, m.l>> \in knownRevoked
+                    THEN Verdict("nonproof", "report", NoWorker, 0)
+                    ELSE Verdict(IF m.x = "proof" THEN "proved" ELSE "nonproof", "cluster", m.w, m.l)}]
             /\ race' = [race EXCEPT ![g] = Over(@)]
             /\ net' = rest \cup Sent(Cancellations({g}))
        ELSE net' = rest /\ UNCHANGED <<verdict, race>>
@@ -1048,12 +1052,10 @@ SubmittedWhenConnected == \A g \in Goals :
      ~> (race[g].st = "open" \/ verdict[g] # {} \/ fellBack)
 
 (* Without faults the Cluster decides every Escalated_Goal before any deadline;
-   checked without the clock. The exception is a revocation: the Front_End may
-   refuse a Result that the Coordinator forwarded just before it. The Job stays
-   open there and is over at the Coordinator, so nobody runs it again and the
-   deadline decides (R1.5 criterion 9). *)
-ClusterDecides == \A g \in Goals :
-  (stage[g] = "escalated") ~> (verdict[g] # {} \/ knownRevoked # {})
+   checked without the clock. This includes a Goal whose Result the Front_End
+   refuses because the revocation of the Worker overtook it: that ends the Job
+   (R2.2 criterion 24). *)
+ClusterDecides == \A g \in Goals : (stage[g] = "escalated") ~> (verdict[g] # {})
 
 (* P1.1.5 and P1.6.6: after the switch the fallback decides every
    Escalated_Goal. Checked without the clock, so no deadline helps. *)

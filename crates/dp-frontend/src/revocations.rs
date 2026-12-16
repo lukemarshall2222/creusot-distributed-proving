@@ -8,14 +8,13 @@
 //! the current Session count. Removing the file loses revocations, as
 //! removing the registry would; it cannot add one.
 
-use std::{collections::BTreeSet, io, path::Path};
+use std::{io, path::Path};
 
 use dp_formats::{
-    cluster::{Operation, SignedCommand},
+    cluster::SignedCommand,
     sexp::{self, Sexp},
 };
 use dp_shell::env::Env;
-use ed25519_dalek::VerifyingKey;
 
 fn file(dir: &Path) -> std::path::PathBuf {
     dir.join(".dp-cache").join("revocations")
@@ -31,14 +30,9 @@ fn read(env: &mut impl Env, dir: &Path) -> Vec<SignedCommand> {
     entries.iter().filter_map(|e| SignedCommand::decode(e.as_list()?).ok()).collect()
 }
 
-/// The Workers that stored revocations revoke, as far as the operator's
-/// key confirms them.
-pub fn load(env: &mut impl Env, dir: &Path, operator: &VerifyingKey) -> BTreeSet<String> {
+/// The stored commands. Which of them count, `accept::Authority` says.
+pub fn load(env: &mut impl Env, dir: &Path) -> Vec<SignedCommand> {
     read(env, dir)
-        .into_iter()
-        .filter(|c| c.operation == Operation::Revoke && c.verifies(operator))
-        .map(|c| c.worker)
-        .collect()
 }
 
 /// Adds a revocation to the file.
@@ -55,7 +49,18 @@ pub fn add(env: &mut impl Env, dir: &Path, command: &SignedCommand) -> io::Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ed25519_dalek::SigningKey;
+    use crate::accept::Authority;
+    use dp_formats::cluster::Operation;
+    use ed25519_dalek::{SigningKey, VerifyingKey};
+
+    /// The Workers that the stored revocations revoke under this operator.
+    fn revoked(env: &mut impl Env, dir: &Path, operator: &VerifyingKey) -> Vec<String> {
+        let mut authority = Authority::new(Some(*operator));
+        for command in load(env, dir) {
+            authority.revocation_arrived(&command);
+        }
+        authority.revoked().iter().cloned().collect()
+    }
 
     // P-ID: P1.7.6
     #[test]
@@ -65,19 +70,18 @@ mod tests {
         let operator = SigningKey::from_bytes(&[1; 32]);
         let stranger = SigningKey::from_bytes(&[2; 32]);
         let env = &mut dp_shell::env::OsEnv::new("dp-revocations-test").unwrap();
-        assert!(load(env, &dir, &operator.verifying_key()).is_empty());
+        assert!(revoked(env, &dir, &operator.verifying_key()).is_empty());
         add(env, &dir, &SignedCommand::sign(1, Operation::Revoke, "w1", &operator)).unwrap();
         add(env, &dir, &SignedCommand::sign(2, Operation::Revoke, "w2", &stranger)).unwrap();
         // not a revocation, though the operator signed it
         add(env, &dir, &SignedCommand::sign(3, Operation::Drain, "w3", &operator)).unwrap();
         add(env, &dir, &SignedCommand::sign(1, Operation::Revoke, "w1", &operator)).unwrap();
-        let revoked = load(env, &dir, &operator.verifying_key());
-        assert_eq!(revoked.into_iter().collect::<Vec<_>>(), vec!["w1".to_string()]);
+        assert_eq!(revoked(env, &dir, &operator.verifying_key()), vec!["w1".to_string()]);
         // under another operator key nothing of it counts
-        assert_eq!(load(env, &dir, &stranger.verifying_key()).into_iter().collect::<Vec<_>>(), vec!["w2".to_string()]);
+        assert_eq!(revoked(env, &dir, &stranger.verifying_key()), vec!["w2".to_string()]);
         // a damaged file adds nothing
         std::fs::write(file(&dir), b"(11:revocations").unwrap();
-        assert!(load(env, &dir, &operator.verifying_key()).is_empty());
+        assert!(revoked(env, &dir, &operator.verifying_key()).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

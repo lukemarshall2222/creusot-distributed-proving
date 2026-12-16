@@ -1,18 +1,27 @@
-// Feature: creusot-distributed-proving, Property 2: Only bound, authentic, submitted Results are accepted
-// P-ID: P1.3.1, P1.3.2, P1.3.4, P1.3.5, P1.3.6, P1.3.7, P1.3.10, P1.4.4
+// Feature: creusot-distributed-proving, Property 3: Accepted Results are bound to the local print, the submission and an authentic Worker
+// P-ID: P1.3.1, P1.3.2, P1.3.4, P1.3.5, P1.3.6, P1.3.7, P1.3.8, P1.3.9, P1.3.10, P1.3.11, P1.4.4, P1.7.2
 
 //! Tests of `accept_result`, `accept_remote` and `decide`: a Result is
 //! accepted only when every fact holds, each fact alone decides, and what
-//! is not accepted proves nothing.
+//! is not accepted proves nothing. The umbrella test of Property 3 signs
+//! real Results, registries and revocations, and takes the facts from the
+//! Front_End's own `accept.rs`.
+
+use std::collections::BTreeSet;
 
 use dp_core::{
+    calibration::limits_match,
     frontend::{decide, Decision, Evidence},
     labels::ProverAnswer,
     verdict::{
-        accept_remote, accept_result, Acceptance, Context, Hash, Label, RemoteFacts, ResultFields, UnpatchedSolver,
+        accept_remote, accept_result, ends_job, label, registry_in_use, Acceptance, Context, Hash, HeldRegistry, Label,
+        RemoteFacts, ResultFields, UnpatchedSolver,
     },
 };
-use proptest::prelude::*;
+use dp_formats::{cluster::Operation, hash::imports_hash};
+use dp_frontend::accept::{core_hash, result_facts, Authority};
+use dp_testkit::gen::result::{arrival, mutate, operator, Arrival, FIELDS, JOB, MICROS, PROVER, SEED, TASK};
+use proptest::{prelude::*, strategy::ValueTree};
 
 fn h(n: u64) -> Hash {
     Hash { w0: n, w1: n.rotate_left(7), w2: !n, w3: 3 }
@@ -143,4 +152,131 @@ proptest! {
             }
         }
     }
+    // P-ID: P1.3.9, P1.3.11
+    /// The registry in use is the newest one that the operator signed, and
+    /// the order of arrival does not matter.
+    #[test]
+    fn the_newest_signed_registry_is_in_use(
+        held in prop::collection::vec((0u64..6, any::<bool>()), 0..6), order in any::<prop::sample::Index>(),
+    ) {
+        let held: Vec<HeldRegistry> = held.into_iter().map(|(version, signed)| HeldRegistry { version, signed }).collect();
+        let newest = held.iter().filter(|r| r.signed).map(|r| r.version).max();
+        let version = |of: &[HeldRegistry]| registry_in_use(of).map(|k| {
+            assert!(of[k].signed, "an unsigned registry is in use");
+            of[k].version
+        });
+        prop_assert_eq!(version(&held), newest);
+        let mut other = held.clone();
+        if !other.is_empty() {
+            let by = order.index(other.len());
+            other.rotate_left(by);
+        }
+        prop_assert_eq!(version(&other), newest);
+        // One after the other, as the Front_End hears of them.
+        let mut in_use: Option<HeldRegistry> = None;
+        for arrived in &held {
+            let both: Vec<HeldRegistry> = in_use.iter().chain([arrived]).copied().collect();
+            in_use = registry_in_use(&both).map(|k| both[k]);
+        }
+        prop_assert_eq!(in_use.map(|r| r.version), newest);
+    }
+
+    /// The umbrella of Property 3.
+    #[test]
+    fn property_3_result_binding(arrival in arrival(), which in 0u8..FIELDS) {
+        let (got, facts, wanted) = decide_arrival(&arrival);
+        prop_assert_eq!(got == Acceptance::Accepted, wanted.accepted, "{:?}", got);
+        prop_assert_eq!(ends_job(facts), wanted.ends, "{:?}", facts);
+        if wanted.accepted {
+            // P1.3.8: no field of it can be changed.
+            let mut changed = arrival.clone();
+            changed.result.fields = mutate(&changed.result.fields, which);
+            changed.untouched = false;
+            let (got, facts, _) = decide_arrival(&changed);
+            prop_assert!(got != Acceptance::Accepted && !ends_job(facts), "field {} of an accepted Result was changed", which);
+        }
+    }
+}
+
+struct Wanted {
+    accepted: bool,
+    ends: bool,
+}
+
+/// What the Front_End makes of the arrival, and what the requirements say,
+/// from the flags of the generator and the plain fields.
+fn decide_arrival(a: &Arrival) -> (Acceptance, RemoteFacts, Wanted) {
+    let mut authority = Authority::new(Some(operator().verifying_key()));
+    for registry in &a.registries {
+        authority.registry_arrived(&registry.file);
+    }
+    for (command, _) in &a.commands {
+        authority.revocation_arrived(command);
+    }
+    let f = &a.result.fields;
+    let submitted = f.job_id == JOB && f.prover == PROVER && f.seed == SEED;
+    let facts = RemoteFacts {
+        limits_consistent: limits_match(MICROS, MICROS, f.velocity, f.local_micros),
+        ..result_facts(&a.result, &authority, submitted)
+    };
+    let r = ResultFields {
+        answer: ProverAnswer::Valid,
+        task_hash: core_hash(f.task_hash),
+        partition: false,
+        imports: 0,
+        imports_hash: core_hash(f.imports_hash),
+        prover: 1,
+        version: 1,
+        binary_hash: core_hash(f.binary_hash),
+    };
+    let ctx = Context {
+        local_task_hash: core_hash(TASK),
+        task_count: a.task_count,
+        empty_imports_hash: core_hash(imports_hash(&[])),
+        ..context(7, 1)
+    };
+    let got = accept_remote(r, &ctx, facts);
+    // P1.3.5: the Lock_File does not list this binary, so the Result is a
+    // Lemma_Dependent_Result and proves nothing by itself.
+    assert_eq!(label(r, &ctx), Label::NonProof(dp_core::labels::Outcome::Unchecked));
+
+    // P1.3.9, P1.3.11: the newest registry with the operator's signature.
+    let registry = a.registries.iter().filter(|r| r.signed).max_by_key(|r| r.version);
+    let key = registry.and_then(|r| r.keys.iter().find(|(w, _)| *w == f.worker)).map(|(_, k)| *k);
+    let revoked: BTreeSet<&str> = a
+        .commands
+        .iter()
+        .filter(|(c, signed)| *signed && c.operation == Operation::Revoke)
+        .map(|(c, _)| c.worker.as_str())
+        .collect();
+    let authentic = key == Some(a.signed_with) && a.untouched;
+    let ends = authentic && submitted;
+    let limits = u128::from(f.local_micros) == u128::from(MICROS) * u128::from(f.velocity) / 1_000_000;
+    let accepted = ends
+        && !revoked.contains(f.worker.as_str())
+        && limits
+        && f.imports_hash == imports_hash(&[])
+        && f.task_hash == TASK
+        && a.task_count == 1;
+    (got, facts, Wanted { accepted, ends })
+}
+
+/// The arrivals are accepted often enough, refused for every reason, and
+/// some refused ones end their Job.
+#[test]
+fn the_generated_arrivals_reach_every_decision() {
+    let mut runner = proptest::test_runner::TestRunner::deterministic();
+    let (mut reasons, mut revoked) = (std::collections::BTreeMap::<String, u64>::new(), 0);
+    for _ in 0..2000 {
+        let (got, facts, _) = decide_arrival(&arrival().new_tree(&mut runner).unwrap().current());
+        *reasons.entry(format!("{got:?}")).or_default() += 1;
+        revoked += u64::from(facts.revoked && ends_job(facts));
+    }
+    for reason in [
+        "Accepted", "WrongTaskHash", "NotOneTask", "BadSignature", "UnknownWorker", "NotSubmitted", "LimitMismatch",
+        "WrongImportsHash",
+    ] {
+        assert!(reasons.get(reason).is_some_and(|n| *n >= 20), "{reason}: {reasons:?}");
+    }
+    assert!(revoked >= 20, "{revoked}");
 }

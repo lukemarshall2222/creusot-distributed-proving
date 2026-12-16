@@ -1,7 +1,10 @@
 //! `arb_result`: Results as Workers send them, signing keys, and
 //! single-field mutations (Properties 3 and 4).
 
-use dp_formats::{cluster::ResultFields, hash::Hash};
+use dp_formats::{
+    cluster::{Operation, Registry, ResultFields, SignedCommand, SignedResult},
+    hash::{self, Hash},
+};
 use ed25519_dalek::SigningKey;
 use proptest::prelude::*;
 
@@ -63,6 +66,129 @@ pub fn mutate(f: &ResultFields, which: u8) -> ResultFields {
         _ => g.imports_hash.0[7] ^= 2,
     }
     g
+}
+
+/// The operator's key, the key of somebody else, and those of the Workers
+/// `w0` to `w2`.
+pub fn operator() -> SigningKey {
+    SigningKey::from_bytes(&[50; 32])
+}
+
+pub fn stranger() -> SigningKey {
+    SigningKey::from_bytes(&[51; 32])
+}
+
+pub fn worker_key(n: u8) -> SigningKey {
+    SigningKey::from_bytes(&[1 + n; 32])
+}
+
+/// The Job that the Front_End submitted: what a Result must be about.
+pub const JOB: &str = "s/7/0";
+pub const PROVER: &str = "z3@4.13";
+pub const SEED: Option<u64> = Some(3);
+pub const MICROS: u64 = 2_000;
+pub const TASK: Hash = Hash([7; 32]);
+
+/// A registry as it arrives, with who is in it: for each Worker the number of
+/// its key.
+#[derive(Clone, Debug)]
+pub struct ArrivedRegistry {
+    pub file: Vec<u8>,
+    pub version: u64,
+    pub keys: Vec<(String, u8)>,
+    /// The operator signed it.
+    pub signed: bool,
+}
+
+/// A Result that reaches the Front_End, and what the Front_End has heard
+/// before. Each flag says one thing that is as it must be.
+#[derive(Clone, Debug)]
+pub struct Arrival {
+    pub result: SignedResult,
+    /// The number of the key that the Result was signed with.
+    pub signed_with: u8,
+    /// It is as it was signed.
+    pub untouched: bool,
+    /// The registries, with different versions, in the order of arrival.
+    pub registries: Vec<ArrivedRegistry>,
+    /// Operator commands, and whether the operator signed each.
+    pub commands: Vec<(SignedCommand, bool)>,
+    /// Number of tasks of the local print.
+    pub task_count: u64,
+}
+
+fn registry() -> impl Strategy<Value = (Vec<(String, u8)>, bool)> {
+    // Mostly every Worker with its own key; sometimes one is missing, or is
+    // registered with the key of another one.
+    let entry = || prop_oneof![6 => Just(0u8), 1 => Just(1u8), 1 => Just(2u8)];
+    ([entry(), entry(), entry()], prop::bool::weighted(0.8)).prop_map(|(entries, signed)| {
+        let keys = (0u8..3)
+            .zip(entries)
+            .filter(|(_, how)| *how != 1)
+            .map(|(w, how)| (format!("w{w}"), if how == 0 { w } else { (w + 1) % 3 }))
+            .collect();
+        (keys, signed)
+    })
+}
+
+/// Arrivals of every kind: mostly an authentic Result for the Job, with at
+/// most a few things wrong.
+pub fn arrival() -> impl Strategy<Value = Arrival> {
+    let mostly = || prop::bool::weighted(0.93);
+    let fields = (0u8..3, mostly(), mostly(), mostly(), mostly(), mostly(), mostly(), prop::sample::select(vec![500_000u64, 1_000_000, 2_000_000]))
+        .prop_map(|(worker, job, task, prover, seed, limit, imports, velocity)| ResultFields {
+            job_id: if job { JOB.into() } else { "s/8/0".into() },
+            task_hash: if task { TASK } else { Hash([8; 32]) },
+            prover: if prover { PROVER.into() } else { "cvc5@1.3".into() },
+            seed: if seed { SEED } else { None },
+            binary_hash: Hash([2; 32]),
+            worker: format!("w{worker}"),
+            status: Some(0),
+            timed_out: false,
+            output: b"unsat\n".to_vec(),
+            elapsed_micros: 10,
+            velocity,
+            local_micros: MICROS * velocity / 1_000_000 + u64::from(!limit),
+            imports_hash: if imports { hash::imports_hash(&[]) } else { Hash([3; 32]) },
+        });
+    let registries = prop::collection::vec(registry(), 1..4)
+        .prop_map(|all| (1u64..).zip(all).collect::<Vec<_>>())
+        .prop_shuffle();
+    (
+        fields,
+        prop_oneof![12 => Just(None), 1 => (0u8..3).prop_map(Some)], // signed with the key of this Worker
+        prop::option::weighted(0.1, 0..FIELDS),                      // one field changed after signing
+        registries,
+        prop::collection::vec((0u8..3, any::<bool>(), prop::bool::weighted(0.6)), 0..2),
+        prop_oneof![12 => Just(1u64), 1 => Just(0u64), 1 => Just(2u64)],
+    )
+        .prop_map(|(fields, other_key, change, registries, commands, task_count)| {
+            let own = fields.worker.as_bytes()[1] - b'0';
+            let signed_with = other_key.unwrap_or(own);
+            let mut result = SignedResult::sign(fields, &worker_key(signed_with));
+            if let Some(which) = change {
+                result.fields = mutate(&result.fields, which);
+            }
+            let registries = registries
+                .into_iter()
+                .map(|(version, (keys, signed))| {
+                    let workers =
+                        keys.iter().map(|(w, k)| (w.clone(), worker_key(*k).verifying_key().to_bytes())).collect();
+                    let key = if signed { operator() } else { stranger() };
+                    ArrivedRegistry { file: Registry { version, workers }.sign(&key), version, keys, signed }
+                })
+                .collect();
+            let commands = commands
+                .into_iter()
+                .zip(1u64..)
+                .map(|((worker, signed, revoke), serial)| {
+                    let operation = if revoke { Operation::Revoke } else { Operation::Drain };
+                    let key = if signed { operator() } else { stranger() };
+                    (SignedCommand::sign(serial, operation, &format!("w{worker}"), &key), signed)
+                })
+                .collect();
+            Arrival { result, signed_with, untouched: change.is_none(), registries, commands, task_count }
+        })
 }
 
 #[cfg(test)]
