@@ -162,6 +162,8 @@ pub struct Expected {
     pub script: Vec<Call>,
     /// Prints for provers that the script makes no call with.
     pub prints: BTreeMap<(u64, String), Vec<u8>>,
+    /// The length of the configuration list of every race.
+    pub members: u64,
     /// The Portfolio, if there is one.
     pub portfolio: Vec<String>,
     /// The calls of the first pass: all of them, those with these numbers.
@@ -292,7 +294,7 @@ impl Checks {
             Happened::Sent { connection, node, message, .. } => {
                 self.links.get_mut(connection).expect("it was made").last_sent.insert(*node, now);
                 if *node != COORDINATOR {
-                    self.sent_to_coordinator(*connection, *node, message)?;
+                    self.sent_to_coordinator(*connection, *node, message, honest)?;
                 } else if honest {
                     self.sent_by_coordinator(now, *connection, message)?;
                 }
@@ -336,7 +338,7 @@ impl Checks {
         }
     }
 
-    fn sent_to_coordinator(&mut self, link: ConnectionId, node: Node, message: &Message) -> Result<(), String> {
+    fn sent_to_coordinator(&mut self, link: ConnectionId, node: Node, message: &Message, honest: bool) -> Result<(), String> {
         let Message::Submit(job) = message else { return Ok(()) };
         let Some(session) = self.sessions.get_mut(&node) else { return Ok(()) };
         check!(session.fell_back.is_none(), "P1.6.6: {} is submitted after the fallback", job.job_id);
@@ -363,9 +365,34 @@ impl Checks {
                 expected.portfolio.contains(&job.prover)
             };
             check!(member, "P2.1.5: {} is for {}, which is not in the Portfolio", job.job_id, job.prover);
+            self.race(link, &job.job_id, honest)?;
         }
         let job = Submitted { job: job.clone(), link, arrived: false, cancelled: false, assigned: Vec::new(), nobody: false };
         self.jobs.insert(job.job.job_id.clone(), job);
+        Ok(())
+    }
+
+    /// P2.2.10, for a Job that is submitted on `link`: a race has one Job for
+    /// each entry of its configuration list, submitted in the order of the
+    /// list, and one more for each that a later connection replaces. (A Job
+    /// that the machine forms between a new connection and the welcome on it
+    /// is not sent, only its replacement is. And a Coordinator that is not
+    /// honest can say on one connection that it is another start.) The Job number `n` is of the
+    /// entry `n % members`.
+    fn race(&self, link: ConnectionId, id: &str, honest: bool) -> Result<(), String> {
+        let members = self.expected.members;
+        let (call, n) = id.rsplit_once('/').ok_or_else(|| format!("{id} is no Job identifier"))?;
+        let n: u64 = n.parse().map_err(|_| format!("{id} has no Job number"))?;
+        let other = |n: u64| self.jobs.get(&format!("{call}/{n}"));
+        if n >= members {
+            let first = self.sessions.values().any(|s| s.first == Some(link));
+            check!(
+                !honest || !first && other(n - members).is_none_or(|j| j.link != link),
+                "P2.2.10: {id} replaces a Job whose connection is not lost"
+            );
+        } else if n > 0 {
+            check!(other(n - 1).is_some(), "P2.2.10: {id} is submitted before the entry that precedes it");
+        }
         Ok(())
     }
 
@@ -695,6 +722,14 @@ impl Checks {
         let late = was.closing.iter().find(|(at, _)| *at < now);
         check!(late.is_none(), "P1.6.13: {late:?} has ended and is open");
         was.ended.clear();
+
+        // P2.2.3, P2.2.10: a race has one open Job for each entry of its
+        // list, so no more than the list is long. (The bound `<TBD-8>` comes
+        // with task 19.7.)
+        for call in state.calls.iter().filter(|c| c.place == Place::Remote) {
+            let entries: BTreeSet<u64> = call.jobs.iter().map(|n| n % expected.members).collect();
+            check!(entries.len() == call.jobs.len(), "P2.2.10: the open Jobs {:?} are of {} entries", call.jobs, entries.len());
+        }
 
         let connected = was.link.map(|link| (link, &self.links[&link])).filter(|(_, link)| link.open);
         let remote: BTreeSet<CallId> = state.calls.iter().filter(|c| c.place == Place::Remote).map(|c| c.rid).collect();

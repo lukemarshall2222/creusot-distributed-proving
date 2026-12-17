@@ -13,8 +13,10 @@ use dp_core::config::{validate_config, ConfigError, Settings, MAX_SEEDS};
 use dp_formats::{
     cluster::{from_hex, Registry},
     dptoml::{cluster_address, cluster_option, ClusterSource, Fallback, FirstPass, InvalidAnswer, ProjectConfig, RetentionOption},
+    lockfile::LockFile,
+    why3names,
 };
-use dp_shell::trace::Retention;
+use dp_shell::{solver_config, trace::Retention};
 
 use crate::session::{Cluster, Member};
 
@@ -30,6 +32,8 @@ pub struct Options {
     /// The per-goal deadline (R1.5 criterion 9); zero: none.
     pub goal_limit: Duration,
     pub portfolio_seeds: u64,
+    /// The members of the Portfolio that the portfolio option names, in
+    /// Race order. Empty without the cluster option: nothing races then.
     pub portfolio: Vec<Member>,
     pub fast_remote: bool,
     pub local_racer: bool,
@@ -49,6 +53,8 @@ pub struct Options {
     pub trace: Option<(std::path::PathBuf, Retention)>,
     /// Records that the default trace keeps in memory.
     pub trace_keep: usize,
+    /// What the Session says at its start although it goes on.
+    pub warnings: Vec<String>,
 }
 
 /// An option's value with where it came from, for error messages.
@@ -95,18 +101,20 @@ fn seconds(text: &str) -> Option<f64> {
 }
 
 /// Loads and validates the configuration of the Session in `dir`.
-pub fn load(dir: &Path, cluster_flag: Option<&str>) -> Result<Options, String> {
-    load_with(&mut dp_shell::store::OsFiles, dir, &env_text, cluster_flag)
+pub fn load(dir: &Path, cluster_flag: Option<&str>, lock: &LockFile) -> Result<Options, String> {
+    load_with(&mut dp_shell::store::OsFiles, dir, &env_text, cluster_flag, lock)
 }
 
 /// `load`, with `dp.toml` and the registry from the file store `files`
 /// and the environment variables from `source`. `cluster_flag` is the
-/// value of the command-line flag `--cluster`, when it was given.
+/// value of the command-line flag `--cluster`, when it was given. `lock`
+/// says which provers and versions a Solver_Configuration may name.
 pub fn load_with(
     files: &mut dyn dp_shell::store::Files,
     dir: &Path,
     source: Source,
     cluster_flag: Option<&str>,
+    lock: &LockFile,
 ) -> Result<Options, String> {
     let file = match dp_shell::store::read_text(files, &dir.join("dp.toml")) {
         Ok(text) => ProjectConfig::parse(&text).map_err(|e| e.to_string())?,
@@ -196,24 +204,24 @@ pub fn load_with(
     };
     let keep = pick(source, "tracing.keep", "DP_TRACE_KEEP", |t| t.parse().ok(), file.tracing.keep, 1000)?;
 
-    // The Portfolio: every name is a Solver_Configuration of the file, and
-    // neither list has a name twice (R2.1 criteria 3 to 5).
-    let race = file.portfolio.race.clone().unwrap_or_default();
-    let mut portfolio = Vec::new();
-    let mut names_ok = true;
-    for (i, name) in race.iter().enumerate() {
-        let defined: Vec<_> = file.solver.iter().filter(|s| &s.name == name).collect();
-        match defined.as_slice() {
-            [solver] if !race[..i].contains(name) => portfolio.push(Member {
-                name: solver.name.clone(),
-                prover: solver.prover.clone(),
-                seed: solver.seed,
-            }),
-            _ => names_ok = false,
-        }
-    }
-    if file.portfolio.race.as_ref().is_some_and(Vec::is_empty) {
-        return Err("portfolio.race (dp.toml) = []: a Portfolio has at least one member".to_string());
+    // The Portfolio that the portfolio option names. Every declaration of
+    // the file is checked, whether or not a Portfolio is chosen (R2.1
+    // criteria 2 to 5).
+    let selected = text("portfolio.use", "DP_PORTFOLIO", &file.portfolio.selected)?;
+    let option = selected.as_ref().map(|v| (v.value.as_str(), v.shown.as_str()));
+    let chosen = solver_config::portfolio(&file, option, lock, &why3names::pinned())?;
+    if let (Some(_), Some(v), Some(solver)) = (
+        &address,
+        &selected,
+        chosen.iter().find(|s| !s.options.is_empty() || s.driver.is_some() || !s.pipeline.is_empty()),
+    ) {
+        // A Worker runs the command line of its own prover configuration
+        // with the seed of the Job, and the Front_End prints every Goal
+        // with the prover's own Driver. Refused, and not run without them.
+        return Err(format!(
+            "{}: [[solver]] {:?} has options, a driver or a pipeline, which this build cannot run in a Race yet",
+            v.shown, solver.name
+        ));
     }
     let first_pass = match (source("DP_FIRST_PASS")?, file.portfolio.first_pass) {
         (Some(t), _) if t == "cluster" => (FirstPass::Cluster, "portfolio.first_pass (DP_FIRST_PASS) = cluster"),
@@ -259,8 +267,7 @@ pub fn load_with(
         registry_given: registry.is_some() && operator_key.is_some(),
         local_jobs: jobs.value,
         seeds: seeds.value,
-        portfolio: race.len() as u64,
-        portfolio_names_ok: names_ok,
+        portfolio: chosen.len() as u64,
         fast_remote: first_pass.0 == FirstPass::Cluster,
         silence_limit: micros(silence.value),
         beat_period: micros(beat.value),
@@ -293,11 +300,9 @@ pub fn load_with(
             ConfigError::SeedsWithoutCluster => {
                 format!("{}: a race of several seeds needs the cluster option", seeds.shown)
             }
-            ConfigError::PortfolioNames => format!(
-                "portfolio.race (dp.toml) = {race:?}: every member is the name of one [[solver]] entry, and no name is there twice"
-            ),
             ConfigError::PortfolioUse => format!(
-                "portfolio.race (dp.toml) = {race:?}: a Portfolio has at most {MAX_SEEDS} members, needs the cluster option, and is not combined with {}",
+                "{}: a Portfolio has at most {MAX_SEEDS} members and is not combined with {}",
+                shown(&selected),
                 seeds.shown
             ),
             ConfigError::FirstPassWithoutCluster => {
@@ -344,6 +349,22 @@ pub fn load_with(
         }
         _ => None,
     };
+    // Portfolio racing without the cluster option (R2.2 criterion 27).
+    let mut warnings = Vec::new();
+    if let (Some(v), None) = (&selected, &cluster) {
+        warnings.push(format!(
+            "{}: portfolio racing needs the cluster option (--cluster, DP_CLUSTER or cluster.address), which is not set: \
+             no Goal is classified as a Hard_Goal in this Session, and no Race runs",
+            v.shown
+        ));
+    }
+    let portfolio = match &cluster {
+        Some(_) => chosen
+            .iter()
+            .map(|s| Member { name: s.name.clone(), prover: s.prover.clone(), version: s.version.clone(), seed: s.seed })
+            .collect(),
+        None => Vec::new(),
+    };
     Ok(Options {
         jobs: jobs.value as usize,
         cluster,
@@ -371,5 +392,6 @@ pub fn load_with(
             (dir.join(f.value), retention)
         }),
         trace_keep: keep.value as usize,
+        warnings,
     })
 }

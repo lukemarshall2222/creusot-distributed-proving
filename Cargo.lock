@@ -296,6 +296,7 @@ version = "0.0.0"
 dependencies = [
  "dp-coordinator",
  "dp-core",
+ "dp-shell",
  "dp-testkit",
  "ed25519-dalek",
  "proptest",

@@ -5,6 +5,7 @@
 pub mod env;
 pub mod why3find;
 pub mod solver;
+pub mod solver_config;
 #[cfg(feature = "cluster")]
 pub mod net;
 pub mod store;

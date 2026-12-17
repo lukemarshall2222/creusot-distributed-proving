@@ -16,6 +16,7 @@ pub mod escalation;
 pub mod fragment;
 pub mod frontend;
 pub mod labels;
+pub mod race;
 pub mod machine;
 pub mod trace;
 pub mod verdict;

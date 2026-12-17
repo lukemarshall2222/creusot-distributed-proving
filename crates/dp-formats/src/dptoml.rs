@@ -1,6 +1,12 @@
 //! The project configuration file `dp.toml` (R2.1, R1.1; design decision
 //! D-13). Every option is optional; a key that the format does not have is
 //! an error that names it, so a misspelt option is never silently ignored.
+//!
+//! People write this file, so `parse` takes any TOML layout and comments.
+//! `print` writes the one canonical text of a configuration (R2.1 criterion
+//! 7): the tables and keys in the order of the grammar, an option that is
+//! not set left out, one empty line between tables. What is read from the
+//! print of a configuration is that configuration (P2.1.1).
 
 use serde::Deserialize;
 
@@ -15,13 +21,16 @@ pub struct ProjectConfig {
     pub tracing: TracingOptions,
     #[serde(default)]
     pub certification: CertificationOptions,
-    /// The Solver_Configurations that a Portfolio can name (R2.1).
-    #[serde(default)]
-    pub solver: Vec<SolverOption>,
     #[serde(default)]
     pub portfolio: PortfolioOptions,
     #[serde(default)]
     pub sharing: SharingOptions,
+    /// The Solver_Configurations that a Portfolio can name (R2.1).
+    #[serde(default)]
+    pub solver: Vec<SolverOption>,
+    /// The declared Portfolios.
+    #[serde(default)]
+    pub portfolios: Vec<PortfolioDeclaration>,
 }
 
 /// What the Front_End does once the Cluster is lost (R1.6 criteria 5 to 7).
@@ -70,16 +79,36 @@ pub struct SharingOptions {
     pub cross_goal: Option<bool>,
 }
 
-/// A named Solver_Configuration: a prover of the project and a seed. The
-/// command line is the one of the prover configuration of whoever runs it;
-/// option lists are not part of the format yet (OQ-N37).
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+/// A declared Solver_Configuration (R2.1 criterion 1).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct SolverOption {
     pub name: String,
-    /// The prover as `why3find.json` names it.
+    /// The prover as `why3find.json` and the Lock_File name it.
     pub prover: String,
+    /// Its version, which the Lock_File has to list.
+    pub version: String,
+    /// The random seed; absent: the one of the prover configuration.
     pub seed: Option<u64>,
+    /// The option list, which the solver gets unchecked (OQ-N37, TB-12).
+    #[serde(default)]
+    pub options: Vec<String>,
+    /// The name of a Why3 driver; absent: the one of the prover
+    /// configuration.
+    pub driver: Option<String>,
+    /// The Transformation_Pipeline: names of Why3 transformations, applied
+    /// in order before the Goal is printed.
+    #[serde(default)]
+    pub pipeline: Vec<String>,
+}
+
+/// A declared Portfolio: a name and an ordered list of names of
+/// Solver_Configurations (R2.1 criterion 1).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PortfolioDeclaration {
+    pub name: String,
+    pub solvers: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -92,9 +121,11 @@ pub enum FirstPass {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PortfolioOptions {
-    /// Names of the Solver_Configurations that race on every prover call
-    /// that goes to the Cluster, in order.
-    pub race: Option<Vec<String>>,
+    /// The portfolio option (R2.1 criterion 2): the name of the declared
+    /// Portfolio whose members race on every prover call that goes to the
+    /// Cluster. Absent: portfolio racing is off.
+    #[serde(rename = "use")]
+    pub selected: Option<String>,
     /// Where the first sequential pass runs: local, the default, or as a
     /// race on the Cluster.
     pub first_pass: Option<FirstPass>,
@@ -213,7 +244,127 @@ fn located(text: &str, error: &toml::de::Error) -> String {
     }
 }
 
+/// A TOML basic string.
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn list(items: &[String]) -> String {
+    format!("[{}]", items.iter().map(|i| quoted(i)).collect::<Vec<_>>().join(", "))
+}
+
+/// The shortest decimal that reads back as the same number, always with a
+/// point or an exponent.
+fn time(seconds: f64) -> String {
+    format!("{seconds:?}")
+}
+
+/// Adds a table with those of its keys that are set. An optional table
+/// without any is left out.
+fn table(out: &mut String, header: &str, keys: &[(&str, Option<String>)]) {
+    if header.starts_with("[[") || keys.iter().any(|(_, value)| value.is_some()) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(header);
+        out.push('\n');
+        for (key, value) in keys {
+            if let Some(value) = value {
+                out.push_str(&format!("{key} = {value}\n"));
+            }
+        }
+    }
+}
+
 impl ProjectConfig {
+    /// The canonical text of the configuration. An integer above the
+    /// largest one of TOML (`i64::MAX`) has none that `parse` reads.
+    pub fn print(&self) -> String {
+        let text = |v: &Option<String>| v.as_deref().map(quoted);
+        let number = |v: Option<u64>| v.map(|v| v.to_string());
+        let flag = |v: Option<bool>| v.map(|v| v.to_string());
+        let word = |v: Option<&str>| v.map(quoted);
+        let mut out = String::new();
+        let c = &self.cluster;
+        table(&mut out, "[cluster]", &[
+            ("address", text(&c.address)),
+            ("registry", text(&c.registry)),
+            ("operator_key", text(&c.operator_key)),
+            ("portfolio_seeds", number(c.portfolio_seeds)),
+            ("job_margin_seconds", c.job_margin_seconds.map(time)),
+            ("silence_seconds", c.silence_seconds.map(time)),
+            ("beat_seconds", c.beat_seconds.map(time)),
+            ("connect_seconds", c.connect_seconds.map(time)),
+            ("goal_seconds", c.goal_seconds.map(time)),
+            ("fallback", word(c.fallback.map(|v| match v {
+                Fallback::Local => "local",
+                Fallback::Unresolved => "unresolved",
+            }))),
+        ]);
+        let l = &self.local;
+        table(&mut out, "[local]", &[("jobs", number(l.jobs)), ("fast_pass_seconds", l.fast_pass_seconds.map(time))]);
+        let t = &self.tracing;
+        table(&mut out, "[tracing]", &[
+            ("file", text(&t.file)),
+            ("retention", word(t.retention.map(|v| match v {
+                RetentionOption::Bounded => "bounded",
+                RetentionOption::Complete => "complete",
+            }))),
+            ("keep", number(t.keep)),
+        ]);
+        let c = &self.certification;
+        table(&mut out, "[certification]", &[
+            ("enabled", flag(c.enabled)),
+            ("certify_all", flag(c.certify_all)),
+            ("check_seconds", c.check_seconds.map(time)),
+            ("proof_megabytes", number(c.proof_megabytes)),
+        ]);
+        let p = &self.portfolio;
+        table(&mut out, "[portfolio]", &[
+            ("use", text(&p.selected)),
+            ("first_pass", word(p.first_pass.map(|v| match v {
+                FirstPass::Local => "local",
+                FirstPass::Cluster => "cluster",
+            }))),
+            ("local_member", flag(p.local_member)),
+            ("invalid_answer", word(p.invalid_answer.map(|v| match v {
+                InvalidAnswer::Continue => "continue",
+                InvalidAnswer::Stop => "stop",
+            }))),
+        ]);
+        let s = &self.sharing;
+        table(&mut out, "[sharing]", &[("within_goal", flag(s.within_goal)), ("cross_goal", flag(s.cross_goal))]);
+        let some_list = |items: &[String]| (!items.is_empty()).then(|| list(items));
+        for s in &self.solver {
+            table(&mut out, "[[solver]]", &[
+                ("name", Some(quoted(&s.name))),
+                ("prover", Some(quoted(&s.prover))),
+                ("version", Some(quoted(&s.version))),
+                ("seed", number(s.seed)),
+                ("options", some_list(&s.options)),
+                ("driver", text(&s.driver)),
+                ("pipeline", some_list(&s.pipeline)),
+            ]);
+        }
+        for p in &self.portfolios {
+            table(&mut out, "[[portfolios]]", &[("name", Some(quoted(&p.name))), ("solvers", Some(list(&p.solvers)))]);
+        }
+        out
+    }
+
     pub fn parse(text: &str) -> Result<ProjectConfig, ConfigFileError> {
         // The size limit, before any parsing (R7.10 criterion 5).
         if text.len() > crate::limits::SOLVER_CONFIGURATION {

@@ -1,0 +1,15 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_index_Vec_RaceJob_Global": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_index_mut_Vec_RaceJob_Global": {
+        "prover": "alt-ergo",
+        "time": 0.017
+      },
+      "vc_is_proof": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_on_certificate": { "prover": "alt-ergo", "time": 0.101 },
+      "vc_settle": { "prover": "alt-ergo", "time": 0.013 }
+    }
+  }
+}

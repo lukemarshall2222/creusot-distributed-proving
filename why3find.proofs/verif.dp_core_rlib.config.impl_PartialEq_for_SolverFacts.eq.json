@@ -1,0 +1,10 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_eq_Option_u64": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_eq_SolverFacts": { "prover": "alt-ergo", "time": 0.075 },
+      "vc_eq_Steps": { "prover": "alt-ergo", "time": 0.012 }
+    }
+  }
+}

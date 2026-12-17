@@ -28,6 +28,8 @@ Same == UNCHANGED vars
 InNet(k) == {m \in net : m.k = k}
 
 (* ---- The Front_End *)
+DoPrintFacts(g, n) == race[g].job[n] = "waiting" /\ PrintFacts(g) /\ race'[g].job[n] = "open"
+
 DoJoined(n) ==
   IF BeatMsg(n) \in net THEN ClusterJoined(BeatMsg(n), net \ {BeatMsg(n)}) /\ phase = "running"
                              /\ UNCHANGED <<operator, peers, jobs, workers, environment>>
@@ -56,9 +58,9 @@ DoHello(n) ==
 
 DoSubmit(j) == SubmitMsg(j) \in net /\ held[j].st = "none" /\ Submit(SubmitMsg(j))
 
-DoCancel(g) ==
-  IF CancelMsg(g) \in net THEN CoordinatorCancel(CancelMsg(g))
-  ELSE (\A j \in JobIds : j[1] = g => held[j].st \notin {"queued", "running"}) /\ Same
+DoCancel(j) ==
+  IF CancelMsg(j) \in net THEN CoordinatorCancel(CancelMsg(j))
+  ELSE held[j].st \notin {"queued", "running"} /\ Same
 
 DoForward(w, j) == \E m \in InNet("result") : m.w = w /\ m.j = j /\ Recorded(j, w, m.a) /\ Forward(m)
 
@@ -101,8 +103,8 @@ Do(e) ==
     [] e.a = "CacheHit"         -> CacheHit(e.g)
     [] e.a = "ProverCall"       -> ProverCall(e.g)
     [] e.a = "FastPassProof"    -> FastPassProof(e.g)
-    [] e.a = "Escalate"         -> Escalate(e.g)
-    [] e.a = "PrintFacts"       -> PrintFacts(e.g) /\ race[e.g].n = e.n
+    [] e.a = "Escalate"         -> Escalate(e.g, e.n)
+    [] e.a = "PrintFacts"       -> DoPrintFacts(e.g, e.n)
     [] e.a = "FallbackExit"     -> FallbackExit(e.g, e.x)
     [] e.a = "RemoteResult"     -> DoResult(<<e.g, e.n>>, e.x = "proof")
     [] e.a = "NotRun"           -> DoNotRun(<<e.g, e.n>>, {"ffailed", "fcancelled"})
@@ -121,7 +123,7 @@ Do(e) ==
     [] e.a = "WorkerJoined"     -> WorkerJoined(e.w, e.n)
     [] e.a = "WorkerLost"       -> HeartbeatTimeout(e.w)
     [] e.a = "Submit"           -> DoSubmit(<<e.g, e.n>>)
-    [] e.a = "Cancel"           -> DoCancel(e.g)
+    [] e.a = "Cancel"           -> DoCancel(<<e.g, e.n>>)
     [] e.a = "Forward"          -> DoForward(e.w, <<e.g, e.n>>)
     [] e.a = "JobNotRun"        -> DoFailed(e.w, <<e.g, e.n>>)
     [] e.a = "ForwardCancelled" -> DoForwardCancelled(e.w, <<e.g, e.n>>)

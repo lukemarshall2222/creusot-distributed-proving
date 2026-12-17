@@ -19,8 +19,7 @@ fn wrong(s: &Settings, error: ConfigError) -> bool {
         ConfigError::LocalJobs => s.local_jobs == 0,
         ConfigError::Seeds => s.seeds == 0 || s.seeds > MAX_SEEDS,
         ConfigError::SeedsWithoutCluster => s.seeds > 1 && !s.cluster,
-        ConfigError::PortfolioNames => s.portfolio > 0 && !s.portfolio_names_ok,
-        ConfigError::PortfolioUse => s.portfolio > 0 && (s.portfolio > MAX_SEEDS || !s.cluster || s.seeds != 1),
+        ConfigError::PortfolioUse => s.portfolio > 0 && (s.portfolio > MAX_SEEDS || s.seeds != 1),
         ConfigError::FirstPassWithoutCluster => s.fast_remote && !s.cluster,
         ConfigError::HeartbeatMargin => {
             s.cluster && s.silence_limit > 0 && (s.beat_period == 0 || 2 * u128::from(s.beat_period) > u128::from(s.silence_limit))
@@ -36,13 +35,12 @@ fn wrong(s: &Settings, error: ConfigError) -> bool {
     }
 }
 
-const ERRORS: [ConfigError; 17] = [
+const ERRORS: [ConfigError; 16] = [
     ConfigError::ClusterAddress,
     ConfigError::ClusterRegistry,
     ConfigError::LocalJobs,
     ConfigError::Seeds,
     ConfigError::SeedsWithoutCluster,
-    ConfigError::PortfolioNames,
     ConfigError::PortfolioUse,
     ConfigError::FirstPassWithoutCluster,
     ConfigError::HeartbeatMargin,

@@ -1,0 +1,9 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_len_PortfolioFacts": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_select_portfolio": { "prover": "alt-ergo", "time": 0.017 }
+    }
+  }
+}

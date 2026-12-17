@@ -1,0 +1,10 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_clone_PortfolioFacts": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_clone_Vec_u64_Global": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_u64": { "prover": "alt-ergo", "time": 0.011 }
+    }
+  }
+}

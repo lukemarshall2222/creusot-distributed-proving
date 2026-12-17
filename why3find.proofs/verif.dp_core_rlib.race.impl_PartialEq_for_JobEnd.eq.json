@@ -1,0 +1,10 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_elim_Labelled": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_eq_JobEnd": { "prover": "alt-ergo", "time": 0.024 },
+      "vc_eq_Label": { "prover": "alt-ergo", "time": 0.011 }
+    }
+  }
+}

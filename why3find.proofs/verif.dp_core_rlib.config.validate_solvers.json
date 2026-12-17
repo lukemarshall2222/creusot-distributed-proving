@@ -1,0 +1,14 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_check_each": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_check_members": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_check_portfolio_names": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_check_solver_names": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_elim_Some": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_len_PortfolioFacts": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_validate_solvers": { "prover": "alt-ergo", "time": 0.042 }
+    }
+  }
+}

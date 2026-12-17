@@ -1,0 +1,12 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_clone_JobStatus": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_Label": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_Outcome": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_RaceJob": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_clone_u64": { "prover": "alt-ergo", "time": 0.012 }
+    }
+  }
+}

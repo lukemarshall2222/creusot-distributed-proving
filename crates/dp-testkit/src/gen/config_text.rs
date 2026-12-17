@@ -1,12 +1,14 @@
 //! `arb_config_text`: project configurations, valid and invalid (Property
-//! 5): the values that `validate_config` of dp-core decides on, and texts
-//! of `dp.toml`.
+//! 5): the values that `validate_config` of dp-core decides on, texts of
+//! `dp.toml`, and declared Solver_Configurations and Portfolios against a
+//! Lock_File.
 
 use dp_core::config::{Settings, MAX_PROOF_MEGABYTES, MAX_SEEDS};
 use dp_formats::dptoml::{
-    CertificationOptions, ClusterOptions, Fallback, FirstPass, InvalidAnswer, LocalOptions, PortfolioOptions,
-    ProjectConfig, RetentionOption, SharingOptions, SolverOption, TracingOptions,
+    CertificationOptions, ClusterOptions, Fallback, FirstPass, InvalidAnswer, LocalOptions, PortfolioDeclaration,
+    PortfolioOptions, ProjectConfig, RetentionOption, SharingOptions, SolverOption, TracingOptions,
 };
+use dp_formats::lockfile::LockFile;
 use proptest::prelude::*;
 
 /// A configuration that is valid, whatever else it sets: a Cluster with a
@@ -26,8 +28,9 @@ pub fn valid_settings() -> impl Strategy<Value = Settings> {
         .prop_map(
             |(cluster, local_jobs, seeds, portfolio, fast_remote, (silence_limit, beat_period), certification, trace, fast)| {
                 let (certify, certify_all, proof_megabytes, check_limit_given, check_limit) = certification;
-                // A Portfolio is not combined with the seeds option.
-                let portfolio = if cluster && seeds == 1 { portfolio } else { 0 };
+                // A Portfolio is not combined with the seeds option. It may
+                // be there without a Cluster, where nothing uses it.
+                let portfolio = if !cluster || seeds == 1 { portfolio } else { 0 };
                 Settings {
                     cluster,
                     address_ok: true,
@@ -35,7 +38,6 @@ pub fn valid_settings() -> impl Strategy<Value = Settings> {
                     local_jobs,
                     seeds: if cluster { seeds } else { 1 },
                     portfolio,
-                    portfolio_names_ok: true,
                     fast_remote: fast_remote && cluster,
                     silence_limit,
                     beat_period,
@@ -58,7 +60,7 @@ pub fn valid_settings() -> impl Strategy<Value = Settings> {
 }
 
 /// The ways in which one option of a valid configuration is made wrong.
-pub const BREAKS: usize = 19;
+pub const BREAKS: usize = 18;
 
 /// A valid configuration with one of its options changed; the change may
 /// leave it valid (a broken address is no fault without the cluster
@@ -72,19 +74,18 @@ pub fn broken_settings() -> impl Strategy<Value = Settings> {
             3 => s.seeds = 0,
             4 => s.seeds = MAX_SEEDS + 1 + n % 100,
             5 => (s.cluster, s.seeds) = (false, 2 + n % 8),
-            6 => (s.portfolio, s.portfolio_names_ok) = (1 + n % 4, false),
-            7 => s.portfolio = MAX_SEEDS + 1 + n % 100,
-            8 => (s.portfolio, s.seeds) = (2, 2),
-            9 => (s.cluster, s.fast_remote) = (false, true),
+            6 => s.portfolio = MAX_SEEDS + 1 + n % 100,
+            7 => (s.portfolio, s.seeds) = (2, 2),
+            8 => (s.cluster, s.fast_remote) = (false, true),
             // One heartbeat does not fit twice into the silence limit.
-            10 => (s.silence_limit, s.beat_period) = (1 + n % 1_000, (1 + n % 1_000) / 2 + 1),
-            11 => (s.silence_limit, s.beat_period) = (1 + n % 1_000, 0),
-            12 => s.checker_given = false,
-            13 => (s.certify, s.certify_all) = (false, true),
-            14 => s.proof_megabytes = if n % 2 == 0 { 0 } else { MAX_PROOF_MEGABYTES + 1 + n % 100 },
-            15 => (s.fast_budget_given, s.fast_budget) = (true, 0),
-            16 => s.cross_goal_sharing = true,
-            17 => (s.within_goal_sharing, s.cross_goal_sharing) = (true, n % 2 == 0),
+            9 => (s.silence_limit, s.beat_period) = (1 + n % 1_000, (1 + n % 1_000) / 2 + 1),
+            10 => (s.silence_limit, s.beat_period) = (1 + n % 1_000, 0),
+            11 => s.checker_given = false,
+            12 => (s.certify, s.certify_all) = (false, true),
+            13 => s.proof_megabytes = if n % 2 == 0 { 0 } else { MAX_PROOF_MEGABYTES + 1 + n % 100 },
+            14 => (s.fast_budget_given, s.fast_budget) = (true, 0),
+            15 => s.cross_goal_sharing = true,
+            16 => (s.within_goal_sharing, s.cross_goal_sharing) = (true, n % 2 == 0),
             _ => {
                 if n % 2 == 0 {
                     (s.check_limit_given, s.check_limit) = (true, 0)
@@ -106,10 +107,22 @@ fn name() -> impl Strategy<Value = String> {
     "[a-z][a-z0-9-]{0,8}"
 }
 
-/// A time that `dp.toml` takes: between zero and a day, with at most
-/// three decimals, so that its text reads back as the same number.
+/// Text of any kind: a plain name, or one with the characters that a TOML
+/// string has to escape.
+fn any_text() -> impl Strategy<Value = String> {
+    prop_oneof![
+        3 => "[a-z][a-z0-9-]{0,8}",
+        1 => proptest::collection::vec(prop_oneof![
+            Just('"'), Just('\\'), Just('\n'), Just('\r'), Just('\t'), Just('\0'), Just('\u{7f}'), Just('\u{85}'), Just('#'),
+            Just('='), Just('['), Just('é'), any::<char>(),
+        ], 0..6).prop_map(|chars| chars.into_iter().collect::<String>()),
+    ]
+}
+
+/// A time that `dp.toml` takes: between zero and a day, in thousandths of
+/// a second or any such number.
 fn seconds() -> impl Strategy<Value = f64> {
-    (0u64..86_400_000).prop_map(|millis| millis as f64 / 1000.0)
+    prop_oneof![(0u64..86_400_000).prop_map(|millis| millis as f64 / 1000.0), 0.0f64..=86_400.0, Just(1e-7)]
 }
 
 /// The contents of a `dp.toml` file that the format accepts. Every option
@@ -155,17 +168,39 @@ pub fn project_config() -> impl Strategy<Value = ProjectConfig> {
         },
     );
     let solver = proptest::collection::vec(
-        (name(), name(), prop::option::of(0u64..1000)).prop_map(|(name, prover, seed)| SolverOption { name, prover, seed }),
+        (
+            (any_text(), any_text(), any_text()),
+            prop::option::of(prop_oneof![0u64..1000, Just(i64::MAX as u64)]),
+            proptest::collection::vec(any_text(), 0..4),
+            prop::option::of(any_text()),
+            proptest::collection::vec(any_text(), 0..4),
+        )
+            .prop_map(|((name, prover, version), seed, options, driver, pipeline)| SolverOption {
+                name,
+                prover,
+                version,
+                seed,
+                options,
+                driver,
+                pipeline,
+            })
+            // On the heap: the trees of these strategies are large.
+            .boxed(),
         0..4,
     );
+    let portfolios = proptest::collection::vec(
+        (any_text(), proptest::collection::vec(any_text(), 0..4))
+            .prop_map(|(name, solvers)| PortfolioDeclaration { name, solvers }),
+        0..3,
+    );
     let portfolio = (
-        prop::option::of(proptest::collection::vec(name(), 0..4)),
+        prop::option::of(any_text()),
         prop::option::of(prop_oneof![Just(FirstPass::Local), Just(FirstPass::Cluster)]),
         opt_bool(),
         prop::option::of(prop_oneof![Just(InvalidAnswer::Continue), Just(InvalidAnswer::Stop)]),
     )
-        .prop_map(|(race, first_pass, local_member, invalid_answer)| PortfolioOptions {
-            race,
+        .prop_map(|(selected, first_pass, local_member, invalid_answer)| PortfolioOptions {
+            selected,
             first_pass,
             local_member,
             invalid_answer,
@@ -174,8 +209,8 @@ pub fn project_config() -> impl Strategy<Value = ProjectConfig> {
         .prop_map(|(jobs, fast_pass_seconds)| LocalOptions { jobs, fast_pass_seconds });
     let sharing = (prop::option::weighted(0.3, prop::bool::weighted(0.2)), prop::option::weighted(0.3, prop::bool::weighted(0.2)))
         .prop_map(|(within_goal, cross_goal)| SharingOptions { within_goal, cross_goal });
-    (cluster, local, tracing, certification, solver, portfolio, sharing).prop_map(
-        |(cluster, local, tracing, certification, solver, portfolio, sharing)| ProjectConfig {
+    (cluster, local, tracing, certification, (solver, portfolios), portfolio, sharing).prop_map(
+        |(cluster, local, tracing, certification, (solver, portfolios), portfolio, sharing)| ProjectConfig {
             cluster,
             local,
             tracing,
@@ -183,108 +218,9 @@ pub fn project_config() -> impl Strategy<Value = ProjectConfig> {
             solver,
             portfolio,
             sharing,
+            portfolios,
         },
     )
-}
-
-fn quoted(text: &str) -> String {
-    format!("\"{text}\"")
-}
-
-/// The text of a `dp.toml` file with these contents.
-pub fn print(config: &ProjectConfig) -> String {
-    fn table(out: &mut String, header: &str, lines: Vec<Option<(&str, String)>>) {
-        let lines: Vec<_> = lines.into_iter().flatten().collect();
-        if lines.is_empty() {
-            return;
-        }
-        out.push_str(header);
-        out.push('\n');
-        for (key, value) in lines {
-            out.push_str(&format!("{key} = {value}\n"));
-        }
-    }
-    let time = |t: f64| format!("{t:.3}");
-    let mut out = String::new();
-    let c = &config.cluster;
-    table(
-        &mut out,
-        "[cluster]",
-        vec![
-            c.address.as_deref().map(|v| ("address", quoted(v))),
-            c.registry.as_deref().map(|v| ("registry", quoted(v))),
-            c.operator_key.as_deref().map(|v| ("operator_key", quoted(v))),
-            c.portfolio_seeds.map(|v| ("portfolio_seeds", v.to_string())),
-            c.job_margin_seconds.map(|v| ("job_margin_seconds", time(v))),
-            c.silence_seconds.map(|v| ("silence_seconds", time(v))),
-            c.beat_seconds.map(|v| ("beat_seconds", time(v))),
-            c.connect_seconds.map(|v| ("connect_seconds", time(v))),
-            c.goal_seconds.map(|v| ("goal_seconds", time(v))),
-            c.fallback.map(|v| ("fallback", quoted(if v == Fallback::Local { "local" } else { "unresolved" }))),
-        ],
-    );
-    table(
-        &mut out,
-        "[local]",
-        vec![
-            config.local.jobs.map(|v| ("jobs", v.to_string())),
-            config.local.fast_pass_seconds.map(|v| ("fast_pass_seconds", time(v))),
-        ],
-    );
-    table(
-        &mut out,
-        "[sharing]",
-        vec![
-            config.sharing.within_goal.map(|v| ("within_goal", v.to_string())),
-            config.sharing.cross_goal.map(|v| ("cross_goal", v.to_string())),
-        ],
-    );
-    let t = &config.tracing;
-    table(
-        &mut out,
-        "[tracing]",
-        vec![
-            t.file.as_deref().map(|v| ("file", quoted(v))),
-            t.retention.map(|v| {
-                ("retention", quoted(if v == RetentionOption::Bounded { "bounded" } else { "complete" }))
-            }),
-            t.keep.map(|v| ("keep", v.to_string())),
-        ],
-    );
-    let c = &config.certification;
-    table(
-        &mut out,
-        "[certification]",
-        vec![
-            c.enabled.map(|v| ("enabled", v.to_string())),
-            c.certify_all.map(|v| ("certify_all", v.to_string())),
-            c.check_seconds.map(|v| ("check_seconds", time(v))),
-            c.proof_megabytes.map(|v| ("proof_megabytes", v.to_string())),
-        ],
-    );
-    let p = &config.portfolio;
-    table(
-        &mut out,
-        "[portfolio]",
-        vec![
-            p.race.as_ref().map(|v| ("race", format!("[{}]", v.iter().map(|n| quoted(n)).collect::<Vec<_>>().join(", ")))),
-            p.first_pass.map(|v| ("first_pass", quoted(if v == FirstPass::Local { "local" } else { "cluster" }))),
-            p.local_member.map(|v| ("local_member", v.to_string())),
-            p.invalid_answer.map(|v| ("invalid_answer", quoted(if v == InvalidAnswer::Stop { "stop" } else { "continue" }))),
-        ],
-    );
-    for solver in &config.solver {
-        table(
-            &mut out,
-            "[[solver]]",
-            vec![
-                Some(("name", quoted(&solver.name))),
-                Some(("prover", quoted(&solver.prover))),
-                solver.seed.map(|v| ("seed", v.to_string())),
-            ],
-        );
-    }
-    out
 }
 
 /// A text of `dp.toml` that the format must refuse, with a word that the
@@ -318,6 +254,16 @@ pub fn refused_text() -> impl Strategy<Value = Refused> {
         Just(("[portfolio]\ninvalid_answer = \"halt\"\n".to_string(), Some("portfolio"), "halt".to_string())),
         Just(("[local]\nfast_pass_seconds = -2.5\n".to_string(), Some("local"), "fast_pass_seconds".to_string())),
         Just(("[certification]\ncertify_all = \"maybe\"\n".to_string(), Some("certification"), "certify_all".to_string())),
+        // Declarations without what they need, or with a wrong value.
+        Just(("[[solver]]\nname = \"a\"\nprover = \"z3\"\n".to_string(), None, "version".to_string())),
+        Just(("[[solver]]\nname = \"a\"\nversion = \"1\"\n".to_string(), None, "prover".to_string())),
+        Just(("[[solver]]\nprover = \"z3\"\nversion = \"1\"\n".to_string(), None, "name".to_string())),
+        Just(("[[solver]]\nname = \"a\"\nprover = \"z3\"\nversion = \"1\"\noptions = \"-v\"\n".to_string(), None, "options".to_string())),
+        Just(("[[solver]]\nname = \"a\"\nprover = \"z3\"\nversion = \"1\"\nseed = -1\n".to_string(), None, "seed".to_string())),
+        Just(("[[solver]]\nname = \"a\"\nprover = \"z3\"\nversion = \"1\"\npipelines = []\n".to_string(), None, "pipelines".to_string())),
+        Just(("[[portfolios]]\nname = \"p\"\n".to_string(), None, "solvers".to_string())),
+        Just(("[[portfolios]]\nsolvers = [\"a\"]\n".to_string(), None, "name".to_string())),
+        Just(("[portfolio]\nuse = [\"p\"]\n".to_string(), Some("portfolio"), "use".to_string())),
         prop_oneof![Just("-0.5"), Just("86400.5"), Just("inf"), Just("nan")].prop_map(|time| {
             (format!("[cluster]\nbeat_seconds = {time}\n"), Some("cluster"), "beat_seconds".to_string())
         }),
@@ -334,6 +280,178 @@ pub fn refused_text() -> impl Strategy<Value = Refused> {
             _ => {}
         }
         // Tables of arrays come last in a TOML text, so the fault goes first.
-        Refused { text: format!("{text}{}", print(&config)), names }
+        Refused { text: format!("{text}\n{}", config.print()), names }
     })
 }
+
+// ---- Declared Solver_Configurations and Portfolios (R2.1) -------------------
+
+/// A Lock_File that lists some provers, two of them with two versions.
+pub fn test_lock() -> LockFile {
+    let mut text = String::new();
+    for (prover, version) in [("z3", "5.3.2"), ("z3", "4.12.2"), ("cvc5", "1.4.1"), ("cvc5", "1.3.0"), ("alt-ergo", "2.6.4")] {
+        text.push_str(&format!(
+            "[[tool]]\nname = \"{prover}\"\nversion = \"{version}\"\nkind = \"unpatched-solver\"\nprover = \"{prover}\"\n\
+             [[tool.platform]]\nplatform = \"x86_64-linux\"\nhash = \"sha256:{}\"\n",
+            "ab".repeat(32)
+        ));
+    }
+    // A pinned tool that is no prover.
+    text.push_str("[[tool]]\nname = \"tlc\"\nversion = \"1.7.4\"\nkind = \"tla\"\n");
+    LockFile::parse_lenient(&text).unwrap()
+}
+
+/// Everything of a Solver_Configuration but its name, from the provers of
+/// `test_lock` and the names of the pinned Why3.
+fn solver_run() -> impl Strategy<Value = SolverOption> {
+    (
+        prop::sample::select(vec![("z3", "5.3.2"), ("z3", "4.12.2"), ("cvc5", "1.4.1"), ("cvc5", "1.3.0"), ("alt-ergo", "2.6.4")]),
+        prop::option::of(0u64..3),
+        prop::sample::subsequence(vec!["-a", "b=1", "b=2"], 0..=3),
+        prop::option::of(prop::sample::select(vec!["z3", "cvc5", "alt_ergo_26"])),
+        prop::sample::subsequence(vec!["inline_trivial", "eliminate_epsilon", "simplify_formula"], 0..=3).prop_shuffle(),
+    )
+        .prop_map(|((prover, version), seed, options, driver, pipeline)| SolverOption {
+            name: String::new(),
+            prover: prover.into(),
+            version: version.into(),
+            seed,
+            options: options.into_iter().map(String::from).collect(),
+            driver: driver.map(String::from),
+            pipeline: pipeline.into_iter().map(String::from).collect(),
+        })
+}
+
+/// Declarations that R2.1 accepts: distinct names, distinct runs, and
+/// Portfolios of one or more of them, in any order. The portfolio option
+/// names one of the Portfolios, or is not set.
+pub fn sound_declarations() -> impl Strategy<Value = ProjectConfig> {
+    (proptest::collection::vec(solver_run(), 1..6), 0usize..4).prop_flat_map(|(runs, portfolios)| {
+        let mut solver: Vec<SolverOption> = Vec::new();
+        for run in runs {
+            if !solver.iter().any(|s| SolverOption { name: String::new(), ..s.clone() } == run) {
+                solver.push(SolverOption { name: format!("s{}", solver.len()), ..run });
+            }
+        }
+        let names: Vec<String> = solver.iter().map(|s| s.name.clone()).collect();
+        let count = names.len();
+        let members = prop::sample::subsequence(names, 1..=count).prop_shuffle();
+        (proptest::collection::vec(members, portfolios), prop::option::of(any::<prop::sample::Index>())).prop_map(
+            move |(lists, chosen)| {
+                let portfolios: Vec<PortfolioDeclaration> = lists
+                    .into_iter()
+                    .enumerate()
+                    .map(|(k, solvers)| PortfolioDeclaration { name: format!("p{k}"), solvers })
+                    .collect();
+                let selected = chosen.filter(|_| !portfolios.is_empty()).map(|i| i.get(&portfolios).name.clone());
+                ProjectConfig {
+                    solver: solver.clone(),
+                    portfolio: PortfolioOptions { selected, ..PortfolioOptions::default() },
+                    portfolios,
+                    ..ProjectConfig::default()
+                }
+            },
+        )
+    })
+}
+
+/// Declarations that R2.1 refuses, with what the error has to name.
+#[derive(Clone, Debug)]
+pub struct Unsound {
+    pub config: ProjectConfig,
+    pub what: &'static str,
+    /// The entries that the error names.
+    pub names: Vec<String>,
+}
+
+/// Sound declarations with one condition of R2.1 criteria 3 to 5 broken, in
+/// each way that the criteria list.
+pub fn unsound_declarations() -> impl Strategy<Value = Unsound> {
+    (sound_declarations(), 0usize..UNSOUND, any::<prop::sample::Index>(), any::<prop::sample::Index>()).prop_map(
+        |(mut config, kind, which, place)| {
+            if config.portfolios.is_empty() {
+                let solvers = vec![config.solver[0].name.clone()];
+                config.portfolios.push(PortfolioDeclaration { name: "p0".into(), solvers });
+            }
+            let k = which.index(config.solver.len());
+            let p = which.index(config.portfolios.len());
+            let solver = config.solver[k].name.clone();
+            let portfolio = config.portfolios[p].name.clone();
+            let at = place.index(config.portfolios[p].solvers.len() + 1);
+            let in_pipeline = place.index(config.solver[k].pipeline.len() + 1);
+            let (what, names): (&'static str, Vec<String>) = match kind {
+                0 => {
+                    config.solver[k].version = "0.0".into();
+                    ("a version that is not pinned", vec![solver, "0.0".into()])
+                }
+                1 => {
+                    config.solver[k].prover = "cvc9".into();
+                    ("a prover that is not pinned", vec![solver, "cvc9".into()])
+                }
+                2 => {
+                    // A pinned tool, but no prover.
+                    (config.solver[k].prover, config.solver[k].version) = ("tlc".into(), "1.7.4".into());
+                    ("a tool that is no prover", vec![solver, "tlc".into()])
+                }
+                3 => {
+                    config.solver[k].driver = Some("z4".into());
+                    ("an unknown Driver", vec![solver, "z4".into()])
+                }
+                4 => {
+                    config.solver[k].pipeline.insert(in_pipeline, "eliminate_everything".into());
+                    ("an unknown step", vec![solver, "eliminate_everything".into()])
+                }
+                5 => {
+                    let step = ["split_vc", "split_goal_full", "compute_in_goal"][k % 3];
+                    config.solver[k].pipeline.insert(in_pipeline, step.into());
+                    ("a splitting step", vec![solver, step.into()])
+                }
+                6 => {
+                    // A transformation with arguments.
+                    config.solver[k].pipeline.insert(in_pipeline, "apply".into());
+                    ("a step with arguments", vec![solver, "apply".into()])
+                }
+                7 => {
+                    let seed = Some(77);
+                    let again = SolverOption { seed, ..config.solver[k].clone() };
+                    config.solver.push(again);
+                    ("two solvers of one name", vec![solver])
+                }
+                8 => {
+                    let again = config.portfolios[p].clone();
+                    config.portfolios.push(again);
+                    ("two Portfolios of one name", vec![portfolio])
+                }
+                9 => {
+                    config.portfolios[p].solvers.clear();
+                    ("an empty Portfolio", vec![portfolio])
+                }
+                10 => {
+                    config.portfolios[p].solvers.insert(at, "nobody".into());
+                    ("an undeclared member", vec![portfolio, "nobody".into()])
+                }
+                11 => {
+                    let member = config.portfolios[p].solvers[0].clone();
+                    config.portfolios[p].solvers.insert(at, member.clone());
+                    ("one member twice", vec![portfolio, member])
+                }
+                12 => {
+                    // Another name for the run of a member.
+                    let member = config.portfolios[p].solvers[0].clone();
+                    let run = config.solver.iter().find(|s| s.name == member).unwrap().clone();
+                    config.solver.push(SolverOption { name: "twin".into(), ..run });
+                    config.portfolios[p].solvers.insert(at, "twin".into());
+                    ("two equal members", vec![portfolio, member, "twin".into()])
+                }
+                _ => {
+                    config.portfolio.selected = Some("no-such".into());
+                    ("an option that names no Portfolio", vec!["no-such".into()])
+                }
+            };
+            Unsound { config, what, names }
+        },
+    )
+}
+
+/// The ways of `unsound_declarations`.
+pub const UNSOUND: usize = 14;

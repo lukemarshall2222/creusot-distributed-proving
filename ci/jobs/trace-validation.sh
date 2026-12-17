@@ -1,8 +1,8 @@
 #!/bin/sh
 # ci/trace-validation (R1.5 criteria 10 to 12): the event traces of the runs of
 # ci/sim and ci/integration-cluster are behaviours of Coordinator.tla. A run
-# that this specification does not have (several Sessions, several Jobs of a
-# Race, certification, a component that breaks the protocol on purpose) has its
+# that this specification does not have (several Sessions, the parts of
+# certification, a component that breaks the protocol on purpose) has its
 # records checked, and the trace of its Coordinator against Cluster.tla. A run
 # without traces fails, and so does an action that is not in actions.toml. A
 # changed trace is no behaviour.
@@ -12,10 +12,10 @@ traces=target/traces
 [ -d $traces/integration ] || ci/jobs/integration-cluster.sh
 validate=verification/tla/traces/validate.py
 # A run whose Front_End or Coordinator never starts has no trace: the tests of
-# the Session without the cluster option and of a registry that is not the
+# a Session without the cluster option and of a registry that is not the
 # operator's.
 runs=$(find $traces/sim $traces/integration -mindepth 1 -maxdepth 1 -type d \
-  ! -name off ! -name registry ! -name registry-other | sort)
+  ! -name off ! -name no-cluster-portfolio ! -name registry ! -name registry-other | sort)
 # Simulated components share one clock. Those on a machine read theirs a
 # moment before or after the message.
 python3 $validate --unmodelled $traces/sim.unmodelled $(echo "$runs" | grep "^$traces/sim/")

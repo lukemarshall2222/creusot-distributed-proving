@@ -94,7 +94,17 @@ decides = "whether a stored entry may answer in this Session (R7.5)"
 [[function]]
 path = "config::validate_config"
 kind = "decision"
-decides = "whether a configuration starts a Session (R1.1 criterion 6, R1.2 criterion 7, R2.1 criteria 4 and 5)"
+decides = "whether a configuration starts a Session (R1.1 criterion 6, R1.2 criterion 7)"
+
+[[function]]
+path = "config::validate_solvers"
+kind = "decision"
+decides = "whether the declared Solver_Configurations and Portfolios are accepted (R2.1 criteria 3 to 5)"
+
+[[function]]
+path = "config::select_portfolio"
+kind = "decision"
+decides = "which Portfolio a Session has (R2.1 criterion 2)"
 
 [[function]]
 path = "calibration::scale"
@@ -145,6 +155,55 @@ decides = "whether the Result_Cache keeps a Goal off the Cluster (R1.2 criterion
 path = "escalation::escalate"
 kind = "decision"
 decides = "whether a Goal is escalated (R1.2)"
+
+[[function]]
+path = "race::classify_hard"
+kind = "decision"
+decides = "whether a Goal is a Hard_Goal (R2.2 criteria 1 and 2)"
+
+[[function]]
+path = "race::form_race"
+kind = "decision"
+decides = "which Jobs the Race of a Goal has (R2.2 criterion 3)"
+
+[[function]]
+path = "race::next_submissions"
+kind = "decision"
+decides = "which Jobs of a Race are submitted now (R2.2 criteria 6 and 7)"
+
+[[function]]
+path = "race::on_job_end"
+kind = "decision"
+decides = "whether the end of a Job ends its Race, and how (R2.2)"
+
+[[function]]
+path = "race::on_certificate"
+kind = "decision"
+decides = "whether the label of a certified Result ends its Race (R2.2 criteria 8, 10 and 23)"
+
+[[function]]
+path = "race::on_deadline"
+kind = "decision"
+decides = "what the Race deadline does (R2.2 criteria 12 and 13)"
+
+[[function]]
+path = "race::on_restart"
+kind = "decision"
+decides = "which Jobs replace those that a Coordinator lost (R2.2 criterion 25)"
+
+[[function]]
+path = "race::end_race"
+kind = "decision"
+decides = "how the fallback and the per-goal deadline end a Race (R2.2 criteria 20 and 22)"
+
+[[function]]
+path = "race::verdict"
+kind = "decision"
+decides = "the Verdict that the end of a Race gives (R2.2 criteria 9 and 14)"
+
+[[function]]
+path = "race::open_jobs"
+kind = "helper"
 
 [[function]]
 path = "frontend::of_strategy"

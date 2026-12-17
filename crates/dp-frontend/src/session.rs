@@ -105,6 +105,8 @@ pub struct Member {
     pub name: String,
     /// The prover, as `why3find.json` names it.
     pub prover: String,
+    /// The version that the Solver_Configuration pins.
+    pub version: String,
     pub seed: Option<u64>,
 }
 
@@ -548,10 +550,19 @@ impl<E: Env, W: Why3find> Session<E, W> {
             provers.insert(prover.info.prover.clone(), prover);
         }
         for member in &self.portfolio {
-            if !provers.keys().any(|p: &String| p.split_once('@').map_or(p.as_str(), |(n, _)| n) == member.prover) {
+            let Some((_, prover)) = provers.iter().find(|(p, _)| solver_name(p) == member.prover) else {
                 return Err(SessionError::Unsupported(format!(
                     "portfolio member {}: {} is not a prover of the project",
                     member.name, member.prover
+                )));
+            };
+            // The Goal is printed and the answer is read with the prover
+            // configuration of this project, so its version is the one that
+            // runs.
+            if prover.version != member.version {
+                return Err(SessionError::Unsupported(format!(
+                    "portfolio member {}: version {} of {}, and the project has version {}",
+                    member.name, member.version, member.prover, prover.version
                 )));
             }
         }

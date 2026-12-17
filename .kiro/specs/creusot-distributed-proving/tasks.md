@@ -768,35 +768,45 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
 ### Stage 4: dp-portfolio
 
 - [ ] 19. Implement Solver_Configurations, Portfolios and Races
-  - [-] 19.1 Implement the Solver_Configuration file and its validation (C3, C16)
+  - [x] 19.1 Implement the Solver_Configuration file and its validation (C3, C16)
     - Canonical TOML grammar and codec for Solver_Configurations and Portfolios, extending the `dp.toml` grammar and codec of task 3.2; Portfolio chosen by the portfolio option; `validate_config` for unknown prover-version pairs, parse errors, duplicate names, empty Portfolios, unknown names, duplicate entries and splitting transformations; warning when portfolio racing is on without the cluster option
     - As built: `dp.toml` has `[[solver]]` entries (name, prover, seed) and `[portfolio]` (`race`, the names that race on every prover call that goes to the Cluster, and `first_pass`, local or cluster); `validate_config` rejects unknown and duplicate names, an empty Portfolio, a Portfolio without the cluster option or together with the seeds option, and more than 64 members; a member whose prover the project does not have stops the Session before a solver starts. The seeds slice (`DP_PORTFOLIO_SEEDS`) stays. Open: option lists (OQ-N37; a Worker runs only its own command line and the Job's seed), Hard_Goal classification, the canonical TOML codec with its round-trip and fuzz tests
+    - Since 2026-12-16 the configuration has its final form, which replaces `portfolio.race`: `[[solver]]` entries (`name`, `prover`, `version`, and the optional `seed`, `options`, `driver`, `pipeline`), `[[portfolios]]` entries (`name`, `solvers`), and `[portfolio] use = "NAME"` (or `DP_PORTFOLIO`), which chooses one. `version` is required. Any layout is read; `ProjectConfig::print` writes the canonical text. `config::validate_solvers` in dp-core (Creusot: it accepts exactly the declarations that P2.1.4 allows) judges every declaration, chosen or not, and `dp-shell/src/solver_config.rs` names every entry at fault. The names of drivers and transformations come from `deps/why3-names.toml`, which `deps/gen-why3-names.sh` generates from the pinned Why3; transformations of plugins are not in it
+    - A Portfolio without the cluster option is a warning now, not an error (R2.2 criterion 27). Options, a driver and a pipeline are read and checked, but a Portfolio whose members have them is refused where it would race: carrying them out in a Job is R2.1 criterion 6 (19.7). The hardness rule, the bound on open Jobs and the Race deadline have no option yet, for the same reason
     - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5, 8.7, 9.15, 9.17, 9.27_
     - _Properties: 5, 34_
 
-  - [ ] 19.2 Extend the configuration property and integration tests
+  - [x] 19.2 Extend the configuration property and integration tests
     - **Property 5: Invalid configurations and pin mismatches fail closed** (Solver_Configuration part)
     - `prop_config.rs` and `tests/integration/config/` cases for R2.1 criteria 3 to 5 and R2.2 criterion 17; extends `arb_config_text`
+    - As built (2026-12-16): generated declarations, sound ones and 14 kinds of unsound ones, against `validate_solvers` and the shell; `crates/dp-frontend/tests/config.rs` and `tests/integration/config/solver_configurations.rs` start `dp` with each kind and find no solver process, an error that names the entry, and unchanged files. The integration test also compares `deps/why3-names.toml` with the installed `why3`
     - **Validates: Requirements 8.3, 8.4, 8.5, 9.17**
 
-  - [ ] 19.3 Write round-trip and fuzz tests for the Solver_Configuration codec
+  - [x] 19.3 Write round-trip and fuzz tests for the Solver_Configuration codec
     - **Property 34: Exchanged formats parse strictly and print canonically** (configuration codec)
     - `crates/dp-formats/tests/roundtrip.rs` cases and `fuzz/config_parser/` seeds for the configuration file (`ci/fuzz-smoke`, `sched/fuzz-nightly`)
+    - As built (2026-12-16): `project_configuration` (what is printed reads as the same configuration, and the canonical text as itself) and `the_canonical_text_of_declarations` in `roundtrip.rs`; the fuzz target makes the same round trip of every text that it can read
     - **Validates: Requirements 8.1, 8.7, 39.4**
 
-  - [ ] 19.4 Add the Race actions and invariants to `Coordinator.tla`
+  - [x] 19.4 Add the Race actions and invariants to `Coordinator.tla`
     - **Property 7: Races decide by their first proof label** (model part)
     - Race formation, submission in Race order with at most `<TBD-8>` open, Race deadline `<TBD-9>`, Waiting state, stop and continue policies, fallback, per-goal deadline, late Results
+    - As built (2026-12-16): a Race is a state and the state of each of its Jobs; the Job number `n` is of the entry `(n - 1) % Members`, as in the built machine. Constants stand for `<TBD-8>` (`MaxOpen`) and `<TBD-9>` (`RaceDeadline`); classification is the choice of the length of the configuration list. Certification is one step that gives a Result its label; its parts come with 21.4. Cancellations are one message per Job, as they are sent
+    - Invariants and step properties: `OpenJobBound` (P2.2.3), `LostAwaitsNothing` and `UncheckedNeverWins` (P2.2.5), `RaceDeadlineCancels` (P2.2.7), `LateChangesNothing` (P2.2.8, criterion 23), `ProofWins` (P2.2.15), `FallbackEndsRaces` (P2.2.16), and also `WonIsProved` (P2.2.1), `RaceComposition` (P2.2.10), `StopPolicy` (P2.2.12) and `RaceDeadlineEnds` (criterion 13). P2.2.6 is `RaceEnds`, checked with the clock up to the Race deadline and the end of each certification as its only assumptions, against a Coordinator that sends anything. Six configurations are new: `.race`, `.race_stop`, `.race_restart`, `.race_hostile`, `.live_race`, `.live_members`. Twelve deliberate mistakes in the model are each found
+    - `traces/` follows: runs with Races of several members are validated whole; only Races with the Front_End's own machine as a member are left to the check of the records
     - **Validates: Requirements 9.3, 9.6, 9.7, 9.8, 9.10, 9.11, 9.12, 9.13, 9.14, 9.22**
 
-  - [ ] 19.5 Implement `race.rs` with Creusot contracts (C4)
+  - [x] 19.5 Implement `race.rs` with Creusot contracts (C4)
     - `classify_hard` with the hardness rule `<TBD-10>`, `form_race`, `next_submissions`, `on_job_end`, `end_race`; contracts for P2.2.1, P2.2.2, P2.2.5, P2.2.8, P2.2.12, P2.2.14, P2.2.15, P2.2.17, P2.2.19
+    - As built (2026-12-16): `race.rs` also has `on_certificate`, `on_deadline`, `on_restart` and `verdict`. The contracts cover the nine properties named here, and P2.2.3 and P2.2.7 for submissions. `<TBD-8>`, `<TBD-9>` and `<TBD-10>` are arguments without a value. The Front_End machine does not call it yet: until 19.7 `frontend.rs` decides its Races itself, submits all members at once, and certifies after the Race
     - _Requirements: 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 9.7, 9.8, 9.9, 9.10, 9.11, 9.12, 9.13, 9.14, 9.16, 9.18, 9.20, 9.22, 9.23, 9.24, 9.25, 9.26_
     - _Properties: 7_
 
-  - [ ] 19.6 Write the Race property and fault-simulation tests
+  - [x] 19.6 Write the Race property and fault-simulation tests
     - **Property 7: Races decide by their first proof label**
     - `crates/dp-core/tests/prop_race.rs` with umbrella `property_7_first_proof_label_wins` and the P2.2 tests; Race scenarios in `tests/sim/faults/`
+    - As built (2026-12-16): `prop_race.rs` compares `race.rs` with a model of the requirement over generated event sequences. `tests/sim/` runs the Front_End machine as it is today: new scenarios for Races whose Jobs end by a Coordinator restart, a no-eligible-Worker report, a cancelled report and a refused authentic Result, and a check of every simulated run that a Race has one open Job per entry, submits in the order of the list, and replaces a Job only when its connection is lost (P2.2.3, P2.2.10). What the machine does not do before 19.7 (the bound `<TBD-8>`, the Race deadline `<TBD-9>`, classification) is tested on `race.rs` alone
+    - Run of 2026-12-16 for 19.1 to 19.6, on aarch64-darwin: `ci/tlc` (21 configurations), `ci/sim`, `ci/trace-validation` (82 behaviours), `ci/integration-cluster` (40 tests), `ci/canaries`, `ci/fuzz-smoke`, `ci/creusot` (532 files), purity, traceability, tcb-check and the tests of the touched crates pass. Apalache found nothing in all runs of 3 steps and 40 random runs of up to 10; the full nightly lengths were not run. A mutation run of the functions of `race.rs` and `config.rs` left three mutants of `race.rs`: two are caught by tests added since, and the third is equivalent
     - **Validates: Requirements 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 9.7, 9.8, 9.9, 9.10, 9.11, 9.12, 9.13, 9.14, 9.15, 9.16, 9.18, 9.19, 9.20, 9.22, 9.23, 9.24, 9.25, 9.26, 9.27, 6.8**
 
   - [-] 19.7 Wire Races into the Front_End and `proof.json`

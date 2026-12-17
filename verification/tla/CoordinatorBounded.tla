@@ -22,13 +22,20 @@ ConstInit ==
   /\ Retries = 2
   /\ Deadline = 3
   /\ MaxIncarnation = 2
-  /\ MaxJobs = 2
+  /\ Members = 2
+  /\ RaceSizes = {1, 2}
+  /\ MaxJobs = 4
+  /\ MaxOpen = 2
+  /\ RaceDeadline = 2
+  /\ Answers = {"proof", "uncertified", "invalid", "noproof"}
+  /\ StopOnInvalid \in BOOLEAN
   /\ MaxFaults = 4
   /\ MaxCommands = 3
   /\ Hostile = FALSE
 
 (* The Front_End and the registered Workers are connected, with any offers, and
-   every Goal was escalated and can be submitted. *)
+   every Goal was escalated, with a Race that can be submitted: two members for
+   each but the first. *)
 Connected ==
   /\ ClusterOn
   /\ phase = "running"
@@ -36,7 +43,8 @@ Connected ==
   /\ verdict = [g \in Goals |-> {}]
   /\ solving = [g \in Goals |-> FALSE]
   /\ age = [g \in Goals |-> 0]
-  /\ race = [g \in Goals |-> [n |-> 1, st |-> "new"]]
+  /\ race = [g \in Goals |-> [st |-> "going", job |-> [n \in Numbers |->
+       IF n = 1 \/ (n = 2 /\ g # "g1_OF_GOAL") THEN "waiting" ELSE "none"]]]
   /\ heardJoin = 1 /\ fellBack = FALSE /\ knownRevoked = {}
   /\ up = TRUE /\ inc = 1 /\ session = TRUE /\ joins = 1
   /\ registered = Registered
@@ -59,11 +67,14 @@ Invariants ==
   /\ NoEscalationAfterLocalProof /\ CacheHitStaysLocal /\ FastPassBeforeSubmission
   /\ EligibleIsDefined /\ AttemptBound /\ BoundedVerdict /\ OneJobPerWorker
   /\ FallbackCovers /\ OffMeansLocal
+  /\ OpenJobBound /\ RaceComposition /\ WonIsProved /\ LostAwaitsNothing
+  /\ RaceDeadlineEnds /\ FallbackEndsRaces
 
 StepInvariants ==
   /\ VerdictStableStep /\ AssignmentsAllowedStep /\ UnassignableStaysQueuedStep
   /\ LossFailsJobsStep /\ DrainKeepsJobsStep /\ RefusedRecordsNothingStep
   /\ RevokedNeverDecidesStep /\ CancelIsolatedStep /\ CancelledForwardedStep
   /\ SilentSessionDroppedStep /\ CopyChangesNothingStep /\ FallbackFinalStep
-  /\ ReplacedAfterRestartStep
+  /\ ReplacedAfterRestartStep /\ UncheckedNeverWinsStep /\ RaceDeadlineCancelsStep
+  /\ LateChangesNothingStep /\ ProofWinsStep /\ StopPolicyStep
 ================================================================================

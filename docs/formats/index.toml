@@ -85,7 +85,7 @@ size_limit = "268435456"
 name = "solver-configuration"
 grammar = "docs/formats/solver-configuration.abnf"
 codec = "crates/dp-formats/src/dptoml.rs"
-roundtrip = "crates/dp-formats/tests/prop_config.rs"
+roundtrip = "crates/dp-formats/tests/roundtrip.rs"
 fuzz = "fuzz/config_parser/"
 size_limit = "1048576"
 

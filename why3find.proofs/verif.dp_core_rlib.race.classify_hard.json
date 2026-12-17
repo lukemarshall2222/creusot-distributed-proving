@@ -1,0 +1,9 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_classify_hard": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_elim_FastTimeouts": { "prover": "alt-ergo", "time": 0.014 }
+    }
+  }
+}

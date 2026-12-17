@@ -1,0 +1,18 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_clone_End": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_clone_JobStatus": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_Label": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_Option_End": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_clone_Outcome": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_Race": { "prover": "alt-ergo", "time": 0.023 },
+      "vc_clone_RaceJob": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_Vec_RaceJob_Global": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_bool": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_clone_u64": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_usize": { "prover": "alt-ergo", "time": 0.012 }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_form_race": { "prover": "z3", "time": 0.11 },
+      "vc_new_RaceJob": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_push_RaceJob": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_settle": { "prover": "alt-ergo", "time": 0.011 }
+    }
+  }
+}

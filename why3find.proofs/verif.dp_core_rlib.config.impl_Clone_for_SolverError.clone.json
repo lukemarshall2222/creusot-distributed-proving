@@ -1,0 +1,19 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_clone_SolverError": { "prover": "z3", "time": 0.012 },
+      "vc_clone_usize": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_elim_EmptyPortfolio": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_elim_EqualMembers": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_elim_NotListed": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_elim_SameMember": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_elim_SamePortfolioName": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_elim_SameSolverName": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_elim_SplittingStep": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_elim_UnknownDriver": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_elim_UnknownMember": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_elim_UnknownStep": { "prover": "alt-ergo", "time": 0.013 }
+    }
+  }
+}

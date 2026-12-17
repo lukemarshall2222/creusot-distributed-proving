@@ -338,6 +338,8 @@ pub struct Setup {
     pub fast: BTreeSet<usize>,
     /// Prints of Goals for the other prover, by Goal.
     pub other_prints: BTreeMap<u64, Vec<u8>>,
+    /// The provers that the Workers have.
+    pub offered: Vec<String>,
     /// Certification is on, and no solver is an Unpatched_Solver: every
     /// reported proof needs a certificate.
     pub certify: bool,
@@ -374,6 +376,7 @@ impl Setup {
             first_pass_on_cluster: false,
             fast: BTreeSet::new(),
             other_prints: BTreeMap::new(),
+            offered: vec![PROVER.into(), OTHER_PROVER.into()],
             certify: false,
             local_member: false,
             cache: false,
@@ -403,6 +406,7 @@ pub struct Cluster {
     /// starts.
     pub registry: Registry,
     speeds: Speeds,
+    offered: Vec<String>,
     /// The project directory of the simulated Session.
     pub dir: std::path::PathBuf,
     /// What a Session of this Cluster is started with: a Front_End that
@@ -560,7 +564,7 @@ impl Cluster {
     /// The machines, before any of them took a turn.
     fn build(seed: u64, faults: Faults, workers: u32, strangers: u32, script: Vec<Call>, setup: Setup) -> Cluster {
         let Setup {
-            seeds, speeds, portfolio, first_pass_on_cluster, fast, other_prints, certify, local_member, cache,
+            seeds, speeds, portfolio, first_pass_on_cluster, fast, other_prints, offered, certify, local_member, cache,
             fallback_unresolved, stop_on_invalid, fast_budget, goal_limit, traced, kept, second,
         } = setup;
         // P1.6.15, for the configuration of this run.
@@ -611,7 +615,7 @@ impl Cluster {
             portfolio_seeds: seeds,
             portfolio: portfolio
                 .iter()
-                .map(|p| session::Member { name: p.clone(), prover: p.trim_end_matches('@').to_string(), seed: None })
+                .map(|p| session::Member { name: p.clone(), prover: p.trim_end_matches('@').to_string(), version: "1".into(), seed: None })
                 .collect(),
             fast_remote: first_pass_on_cluster,
             fallback_unresolved,
@@ -648,6 +652,7 @@ impl Cluster {
             checks::Expected {
                 script: script.clone(),
                 prints: prints.clone(),
+                members: if portfolio.is_empty() { seeds } else { portfolio.len() as u64 },
                 portfolio,
                 fast: fast.clone(),
                 first_pass_on_cluster,
@@ -680,6 +685,7 @@ impl Cluster {
             keys,
             registry,
             speeds,
+            offered,
             dir,
             session_config: config,
             script,
@@ -742,7 +748,7 @@ impl Cluster {
         let index = ((node - WORKERS) as usize).min(self.speeds.workers.len() - 1);
         let velocity = self.speeds.workers[index];
         self.world.borrow_mut().set_velocity(node, velocity);
-        let provers = [PROVER, OTHER_PROVER];
+        let provers = self.offered.clone();
         let config = WorkerConfig {
             id: format!("w{node}"),
             key: self.keys[&node].clone(),

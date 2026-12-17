@@ -1,0 +1,9 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_find_solver": { "prover": "alt-ergo", "time": 0.023 },
+      "vc_len_SolverFacts": { "prover": "alt-ergo", "time": 0.012 }
+    }
+  }
+}

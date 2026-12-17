@@ -1,0 +1,19 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_best": { "prover": "alt-ergo", "time": 0.106 },
+      "vc_deref_Vec_Outcome_Global": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_elim_Ended": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_elim_NonProof": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_index_Vec_RaceJob_Global'0": {
+        "prover": "alt-ergo",
+        "time": 0.012
+      },
+      "vc_len_RaceJob": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_most_informative": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_new_Outcome": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_push_Outcome": { "prover": "alt-ergo", "time": 0.012 }
+    }
+  }
+}

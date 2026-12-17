@@ -1,13 +1,22 @@
 // Feature: creusot-distributed-proving, Property 5: Invalid configurations and pin mismatches fail closed
-// P-ID: P1.1.6, P1.1.8, P1.1.9, P2.1.3
+// P-ID: P1.1.6, P1.1.8, P1.1.9, P2.1.1, P2.1.3, P2.1.4
 
 //! The `dp.toml` format over generated texts: a text of the format reads
 //! back as what was written, and a text with an option that the format
 //! does not have, a value of the wrong type or an impossible time is
-//! refused with a message that names it.
+//! refused with a message that names it. And the declared
+//! Solver_Configurations and Portfolios against a Lock_File: what is
+//! accepted is what R2.1 allows, and an error names the entries that it is
+//! about.
 
-use dp_formats::dptoml::{cluster_address, cluster_option, ClusterSource, ProjectConfig};
-use dp_testkit::gen::config_text::{print, project_config, refused_text};
+use std::collections::BTreeSet;
+
+use dp_formats::{
+    dptoml::{cluster_address, cluster_option, ClusterSource, ProjectConfig, SolverOption},
+    why3names,
+};
+use dp_shell::solver_config;
+use dp_testkit::gen::config_text::{project_config, refused_text, sound_declarations, test_lock, unsound_declarations, UNSOUND};
 use proptest::prelude::*;
 
 proptest! {
@@ -15,7 +24,7 @@ proptest! {
 
     #[test]
     fn a_text_of_the_format_reads_back(config in project_config()) {
-        let text = print(&config);
+        let text = config.print();
         let parsed = ProjectConfig::parse(&text);
         prop_assert_eq!(parsed.as_ref(), Ok(&config), "{}", text);
     }
@@ -33,6 +42,140 @@ proptest! {
     fn no_text_makes_the_reader_panic(text in "\\PC{0,200}") {
         let _ = ProjectConfig::parse(&text);
     }
+}
+
+// ---- Declared Solver_Configurations and Portfolios (R2.1) -------------------
+
+/// What R2.1 criteria 3 to 5 and P2.1.4 ask of declarations, restated from
+/// the requirement and not from the validator.
+fn allowed(config: &ProjectConfig) -> bool {
+    let lock = test_lock();
+    let why3 = why3names::pinned();
+    let listed = |s: &SolverOption| {
+        lock.tool.iter().any(|t| t.prover.as_ref() == Some(&s.prover) && t.version == s.version)
+    };
+    let solvers_ok = config.solver.iter().all(|s| {
+        listed(s)
+            && s.driver.iter().all(|d| why3.drivers.contains(d))
+            && s.pipeline.iter().all(|t| why3.transformations.contains(t) && !why3.splitting.contains(t))
+    });
+    let distinct = |names: Vec<&String>| names.iter().collect::<BTreeSet<_>>().len() == names.len();
+    let portfolios_ok = config.portfolios.iter().all(|p| {
+        let runs: Vec<String> = p
+            .solvers
+            .iter()
+            .filter_map(|n| config.solver.iter().find(|s| &s.name == n))
+            .map(|s| format!("{:?}", SolverOption { name: String::new(), ..s.clone() }))
+            .collect();
+        // Every member is declared, there is one, and no two are one run;
+        // two of one name are one run too.
+        !p.solvers.is_empty() && runs.len() == p.solvers.len() && distinct(runs.iter().collect())
+    });
+    let selected_ok = config.portfolio.selected.iter().all(|n| config.portfolios.iter().any(|p| &p.name == n));
+    solvers_ok
+        && distinct(config.solver.iter().map(|s| &s.name).collect())
+        && distinct(config.portfolios.iter().map(|p| &p.name).collect())
+        && portfolios_ok
+        && selected_ok
+}
+
+fn chosen(config: &ProjectConfig) -> Result<Vec<SolverOption>, String> {
+    let shown = format!("portfolio.use = {:?}", config.portfolio.selected.as_deref().unwrap_or_default());
+    let option = config.portfolio.selected.as_deref().map(|name| (name, shown.as_str()));
+    solver_config::portfolio(config, option, &test_lock(), &why3names::pinned())
+        .map(|members| members.into_iter().cloned().collect())
+}
+
+proptest! {
+    #![proptest_config(dp_testkit::config::cases("prop_config_solvers", 500))]
+
+    /// Sound declarations are accepted, also from their text, and the
+    /// Session's Portfolio is the one that the option names: its members as
+    /// they were declared, in its order (R2.1 criteria 1 and 2).
+    #[test]
+    fn sound_declarations_give_the_portfolio_that_the_option_names(config in sound_declarations()) {
+        prop_assert!(allowed(&config), "the generator: {:?}", config);
+        let read = ProjectConfig::parse(&config.print()).unwrap();
+        let members = match chosen(&read) {
+            Ok(members) => members,
+            Err(e) => return Err(TestCaseError::fail(format!("refused: {e}\n{}", config.print()))),
+        };
+        match &config.portfolio.selected {
+            None => prop_assert!(members.is_empty()),
+            Some(name) => {
+                let portfolio = config.portfolios.iter().find(|p| &p.name == name).unwrap();
+                let names: Vec<&String> = members.iter().map(|m| &m.name).collect();
+                prop_assert_eq!(names, portfolio.solvers.iter().collect::<Vec<_>>());
+                prop_assert!(members.iter().all(|m| config.solver.contains(m)));
+            }
+        }
+    }
+
+    /// P2.1.3 (the decision), P2.1.4: each way of breaking a condition of
+    /// criteria 3 to 5 is refused, and the error names the entries.
+    #[test]
+    fn unsound_declarations_are_refused_and_the_entries_are_named(unsound in unsound_declarations()) {
+        prop_assert!(!allowed(&unsound.config), "the generator: {:?}", unsound);
+        let read = ProjectConfig::parse(&unsound.config.print()).unwrap();
+        match chosen(&read) {
+            Ok(_) => return Err(TestCaseError::fail(format!("{}: accepted\n{}", unsound.what, unsound.config.print()))),
+            Err(error) => for name in &unsound.names {
+                prop_assert!(error.contains(&format!("{name:?}")), "{}: {:?} does not name {:?}", unsound.what, error, name);
+            }
+        }
+    }
+
+    /// Any declarations at all: accepted exactly when R2.1 allows them.
+    #[test]
+    fn declarations_are_accepted_exactly_when_the_requirement_allows_them(
+        config in prop_oneof![project_config(), sound_declarations(), unsound_declarations().prop_map(|u| u.config)],
+    ) {
+        prop_assert_eq!(chosen(&config).is_ok(), allowed(&config), "{:?}", chosen(&config));
+    }
+}
+
+/// Every way of `unsound_declarations` is tried, and each is reported as
+/// an error of its own.
+#[test]
+fn every_unsound_declaration_is_reached() {
+    use proptest::{strategy::ValueTree, test_runner::TestRunner};
+    let mut runner = TestRunner::deterministic();
+    let mut seen = BTreeSet::new();
+    for _ in 0..2_000 {
+        seen.insert(unsound_declarations().new_tree(&mut runner).unwrap().current().what);
+    }
+    assert_eq!(seen.len(), UNSOUND, "{seen:?}");
+}
+
+/// Two members that differ in one field only, whichever it is, are two
+/// Solver_Configurations (criterion 5): no field is left out of the
+/// comparison.
+#[test]
+fn members_that_differ_in_one_field_are_accepted_together() {
+    let base = SolverOption { name: "a".into(), prover: "z3".into(), version: "5.3.2".into(), ..SolverOption::default() };
+    let b = || SolverOption { name: "b".into(), ..base.clone() };
+    let others = [
+        SolverOption { prover: "cvc5".into(), version: "1.4.1".into(), ..b() },
+        SolverOption { version: "4.12.2".into(), ..b() },
+        SolverOption { seed: Some(0), ..b() },
+        SolverOption { options: vec!["-a b".into()], ..b() },
+        SolverOption { driver: Some("z3".into()), ..b() },
+        SolverOption { pipeline: vec!["inline_trivial".into()], ..b() },
+    ];
+    let with = |other: &SolverOption| ProjectConfig {
+        solver: vec![base.clone(), other.clone()],
+        portfolios: vec![dp_formats::dptoml::PortfolioDeclaration { name: "p".into(), solvers: vec!["a".into(), "b".into()] }],
+        ..ProjectConfig::default()
+    };
+    for other in &others {
+        assert_eq!(chosen(&with(other)), Ok(Vec::new()), "{other:?}");
+    }
+    assert!(chosen(&with(&b())).unwrap_err().contains("equal in prover"));
+    // One option of two words is not two options.
+    let (mut one, mut two) = (with(&others[3]), others[3].clone());
+    two.options = vec!["-a".into(), "b".into()];
+    one.solver[0] = SolverOption { name: "a".into(), ..two };
+    assert!(chosen(&one).is_ok());
 }
 
 // ---- The cluster option (P1.1.8) and the address grammar (P1.1.9) ------------

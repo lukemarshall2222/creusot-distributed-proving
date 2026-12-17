@@ -24,6 +24,7 @@ use dp_core::{
     frontend,
     labels::{self, Outcome, ProverAnswer},
     machine::Machine,
+    race,
     trace::TlaAction,
     verdict::{self, CheckFacts, Context, Hash, Label, RemoteFacts, ResultFields, UnpatchedSolver, Verdict, Verdicts},
     worker,
@@ -292,6 +293,68 @@ fn generated<S: Strategy>(strategy: S, count: usize) -> Vec<S::Value> {
     (0..count).map(|_| strategy.new_tree(&mut runner).expect("a value").current()).collect()
 }
 
+fn declarations(r: &mut Rng) -> (Vec<config::SolverFacts>, Vec<config::PortfolioFacts>) {
+    let solvers = (0..r.below(4))
+        .map(|k| config::SolverFacts {
+            name: if r.below(6) == 0 { r.below(3) } else { k },
+            prover: r.below(2),
+            version: r.below(2),
+            seed: if r.flag() { Some(r.below(2)) } else { None },
+            options: r.below(2),
+            driver: r.below(2),
+            pipeline: r.below(2),
+            listed: r.below(12) > 0,
+            driver_provided: r.below(12) > 0,
+            steps: match r.below(16) {
+                0 => config::Steps::Unknown,
+                1 => config::Steps::Splitting,
+                _ => config::Steps::Provided,
+            },
+        })
+        .collect();
+    let portfolios = (0..r.below(3))
+        .map(|k| config::PortfolioFacts {
+            name: if r.below(6) == 0 { 0 } else { k },
+            members: (0..r.below(4)).map(|_| r.below(4)).collect(),
+        })
+        .collect();
+    (solvers, portfolios)
+}
+
+fn hardness_rule(r: &mut Rng) -> race::HardnessRule {
+    if r.flag() { race::HardnessRule::EveryEscalated } else { race::HardnessRule::FastTimeouts { at_least: r.number() } }
+}
+
+fn some_label(r: &mut Rng) -> Label {
+    match r.below(6) {
+        0 => Label::ProvedStandalone,
+        1 => Label::Certified,
+        _ => Label::NonProof(outcome(r)),
+    }
+}
+
+/// A Race of one to four Jobs in any states.
+fn a_race(r: &mut Rng) -> race::Race {
+    let jobs = (0..1 + r.below(4))
+        .map(|_| race::RaceJob {
+            config: r.below(3),
+            status: match r.below(5) {
+                0 => race::JobStatus::Waiting,
+                1 | 2 => race::JobStatus::Open,
+                3 => race::JobStatus::Awaiting,
+                _ => race::JobStatus::Ended(some_label(r)),
+            },
+        })
+        .collect();
+    let end = match r.below(6) {
+        0 => Some(race::End::Lost(outcome(r))),
+        1 => Some(race::End::GoalDeadline),
+        2 => Some(race::End::Won { job: 0, label: Label::Certified }),
+        _ => None,
+    };
+    race::Race { hard: r.flag(), jobs, deadline: r.number(), cancelled: r.flag(), end }
+}
+
 fn frontend_config() -> frontend::Config {
     frontend::Config {
         local_jobs: 2,
@@ -351,7 +414,7 @@ type Call = fn(&mut Rng) -> String;
 const CALLS: u64 = 300;
 
 /// Every function of the registry, by its path there.
-const FUNCTIONS: [(&str, Call); 54] = [
+const FUNCTIONS: [(&str, Call); 66] = [
     ("verdict::ends_job", |r| format!("{:?}", verdict::ends_job(remote(r)))),
     ("verdict::registry_in_use", |r| {
         let held: Vec<verdict::HeldRegistry> =
@@ -413,6 +476,52 @@ const FUNCTIONS: [(&str, Call); 54] = [
         let which = r.below(64) as usize;
         SETTINGS.with(|settings| format!("{:?}", config::validate_config(&settings[which])))
     }),
+    ("config::validate_solvers", |r| {
+        let (solvers, portfolios) = declarations(r);
+        format!("{:?}", config::validate_solvers(&solvers, &portfolios))
+    }),
+    ("config::select_portfolio", |r| {
+        let (_, portfolios) = declarations(r);
+        format!("{:?}", config::select_portfolio(&portfolios, r.below(4)))
+    }),
+    ("race::classify_hard", |r| {
+        let rule = hardness_rule(r);
+        format!("{:?}", race::classify_hard(r.flag(), r.flag(), rule, race::GoalFacts { fast_timeouts: r.number() }))
+    }),
+    ("race::form_race", |r| {
+        format!("{:?}", race::form_race(r.flag(), r.below(5), r.below(5), r.number(), r.number(), r.below(5) == 0))
+    }),
+    ("race::next_submissions", |r| {
+        let race = a_race(r);
+        format!("{:?}", race::next_submissions(race, r.number(), r.below(5) as usize, r.below(5) > 0))
+    }),
+    ("race::on_job_end", |r| {
+        let race = a_race(r);
+        let what = match r.below(4) {
+            0 => race::JobEnd::Failed,
+            1 => race::JobEnd::NeedsCertificate,
+            _ => race::JobEnd::Labelled(some_label(r)),
+        };
+        let policy = if r.flag() { race::Policy::Stop } else { race::Policy::Continue };
+        let job = r.below(race.jobs.len() as u64) as usize;
+        format!("{:?}", race::on_job_end(race, job, what, policy, r.number()))
+    }),
+    ("race::on_certificate", |r| {
+        let race = a_race(r);
+        let (job, label) = (r.below(race.jobs.len() as u64) as usize, some_label(r));
+        format!("{:?}", race::on_certificate(race, job, label, r.number()))
+    }),
+    ("race::on_deadline", |r| {
+        let race = a_race(r);
+        format!("{:?}", race::on_deadline(race, r.number()))
+    }),
+    ("race::on_restart", |r| format!("{:?}", race::on_restart(a_race(r)))),
+    ("race::end_race", |r| {
+        let race = a_race(r);
+        format!("{:?}", race::end_race(race, if r.flag() { race::End::Fallback } else { race::End::GoalDeadline }))
+    }),
+    ("race::verdict", |r| format!("{:?}", race::verdict(&a_race(r)))),
+    ("race::open_jobs", |r| format!("{:?}", race::open_jobs(&a_race(r).jobs))),
     ("calibration::scale", |r| {
         let (micros, velocity) = (r.number().wrapping_mul(r.next() | 1), r.number().wrapping_mul(r.next() | 1));
         format!("{:?}", calibration::scale(micros, velocity))

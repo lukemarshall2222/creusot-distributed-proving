@@ -20,9 +20,9 @@ Every run is checked in two ways.
    put a step before another one that is more than the slack later
    (CoordinatorTrace.tla).
 
-The specification has one Session, one Job per Race and no certification. A run
-with more, or with a component that does not follow the protocol on purpose, is
-listed with the reason, and only its records are checked.
+The specification has one Session, and the parts of certification are not in it
+yet. A run with more, or with a component that does not follow the protocol on
+purpose, is listed with the reason, and only its records are checked.
 
 Exit status 0: every run passed, and at least one is a behaviour. 1: a run did
 not pass. 2: there was nothing to check, or a directory without traces.
@@ -171,6 +171,11 @@ class Run:
     # What the Front_End's trace says about each of its calls.
     def read_calls(self):
         self.submitted, self.answers, self.proved_jobs = {}, {}, set()
+        # The Results whose Invalid answer ended a Race (the policy `stop`).
+        self.stopping_jobs = set()
+        # The length of the configuration list: what one step submits for a
+        # call. The Front_End submits them all at once.
+        self.members = 1
         self.unmodelled_calls = set()
         opened = {}
         cluster = False
@@ -189,8 +194,8 @@ class Run:
             if r.name == "SessionStart":
                 cluster = self.cluster_on = "cluster: true" in r.input
             submits = collections.Counter(e["rid"] for name, e in effects if name == "Submit")
-            if any(count > 1 for count in submits.values()):
-                raise Unmodelled("a Race of more than one Job (task 19.4)")
+            if r.action == "PrintFacts":
+                self.members = max([self.members, *submits.values()])
             if any(name == "StartLocal" and e["rid"] in submits for name, e in effects):
                 raise Unmodelled("a Race with a local member")
             for name, e in effects:
@@ -227,6 +232,8 @@ class Run:
                     self.unmodelled_calls.add(rid)
             if r.action == "RemoteResult" and "reply: Valid" in r.effects:
                 self.proved_jobs.add((rid, r.number("seed")))
+            elif r.action == "RemoteResult" and "CancelJob" in names:
+                self.stopping_jobs.add((rid, r.number("seed")))
         for rid in opened:
             answer = self.answers.get(rid)
             # A local run without a proof: the Goal's next call is another Goal
@@ -282,6 +289,9 @@ class Run:
         speed = tuple(found[p][1] for p, _ in sorted(self.provers, key=lambda p: p[0]))
         return self.speeds.setdefault(speed, len(self.speeds) + 1)
 
+    def answer_of(self, job):
+        return "proof" if job in self.proved_jobs else "invalid" if job in self.stopping_jobs else "noproof"
+
     def front_end_events(self):
         name = self.starts["front-end"][0]
         out = self.events[name] = []
@@ -321,9 +331,10 @@ class Run:
             mode = self.mode[rid]
             if mode == "fast":
                 return [event("ProverCall", g)]
-            steps = [event("ProverCall", g), event("Escalate", g)]
+            seeds = [int(e["seed"]) for name, e in effects if name == "Submit"]
+            steps = [event("ProverCall", g), event("Escalate", g, max(len(seeds), 1))]
             if mode == "cluster":
-                return steps + [event("PrintFacts", g, 1)]
+                return steps + [event("PrintFacts", g, seed + 1) for seed in seeds]
             late = rid in answered and self.fallback == "local"
             return steps + ([event("TickGoal", g)] if late else [])
         if r.name == "LocalRun":
@@ -331,7 +342,7 @@ class Run:
                 return [event("FastPassProof", g)]
             return [event("FallbackExit", g, x="proof" if "reply: Valid" in r.effects else "noproof")]
         if r.name == "RemoteResult":
-            return [event("RemoteResult", g, r.number("seed") + 1, x="proof" if "reply: Valid" in r.effects else "noproof")]
+            return [event("RemoteResult", g, r.number("seed") + 1, x=self.answer_of((rid, r.number("seed"))))]
         if r.name in ("JobNotRun", "NoEligibleWorker"):
             return [event("NotRun" if r.name == "JobNotRun" else "NoWorker", g, r.number("seed") + 1)]
         if r.name == "CancelCall":
@@ -369,7 +380,7 @@ class Run:
                     jobs[r.number("job")] = self.job(about)
                     steps.append(event("Submit", *self.job(about)))
                 elif r.action == "CancelCall":
-                    steps.append(event("Cancel", self.job(about)[0]))
+                    steps.append(event("Cancel", *self.job(about)))
                 elif r.action in ("Forward", "JobNotRun", "ForwardCancelled"):
                     steps.append(event(r.action, *self.job(about), w=peers[peer]))
                 elif r.action == "Registry":
@@ -423,8 +434,7 @@ class Run:
                     steps.append(event("WorkerCancel", *self.job(r.received.about), w=w, x=stops))
                 elif r.action == "LocalExit":
                     g, n = jobs[r.number("job")]
-                    proof = (int(g[1:]), n - 1) in self.proved_jobs
-                    steps.append(event("WorkerExit", g, n, w, "proof" if proof else "noproof"))
+                    steps.append(event("WorkerExit", g, n, w, self.answer_of((int(g[1:]), n - 1))))
                 elif r.action == "JobNotRun":
                     steps.append(event("WorkerNotRun", *jobs[r.number("job")], w=w))
                 elif r.action == "PeerLost":
@@ -526,7 +536,13 @@ CONSTANTS
   Retries = %d
   Deadline = 1
   MaxIncarnation = %d
+  Members = %d
+  RaceSizes = {%d}
   MaxJobs = %d
+  MaxOpen = %d
+  RaceDeadline = 1
+  Answers = {"proof", "invalid", "noproof"}
+  StopOnInvalid = %s
   MaxFaults = 1000000
   MaxCommands = 1000000
   Hostile = FALSE
@@ -542,8 +558,14 @@ INVARIANTS
   OneJobPerWorker
   FallbackCovers
   OffMeansLocal
+  RaceComposition
+  WonIsProved
+  LostAwaitsNothing
+  RaceDeadlineEnds
+  FallbackEndsRaces
 CONSTRAINT Progress
-""" % ("TRUE" if run.cluster_on else "FALSE", run.fallback, run.retries, len(run.starts["coordinator"]), jobs)
+""" % ("TRUE" if run.cluster_on else "FALSE", run.fallback, run.retries, len(run.starts["coordinator"]),
+       run.members, run.members, max(jobs, run.members), run.members, "TRUE" if run.stopping_jobs else "FALSE")
     return tla, cfg
 
 

@@ -17,3 +17,4 @@ pub mod proofjson;
 pub mod dptoml;
 pub mod trace;
 pub mod tcb;
+pub mod why3names;

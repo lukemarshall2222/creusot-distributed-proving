@@ -1,5 +1,5 @@
 ------------------------------ MODULE Coordinator ------------------------------
-(* The protocol of a Session (R1.1, R1.2, R1.4 to R1.7): the Front_End, the
+(* The protocol of a Session (R1.1, R1.2, R1.4 to R1.7, R2.2): the Front_End, the
    Coordinator, the Workers, the network between them, the operator, and the
    faults of R1.6. It models what the requirements ask for. Cluster.tla models
    the Coordinator machine as it is built, and Acceptance.tla which Results
@@ -23,11 +23,19 @@
 
    Faults. `faults` bounds them, so a fault schedule is finite (P1.6.1).
 
-   Not modelled: the members of a Race beyond the first (a Race has one Job,
-   and one more for each new incarnation; task 19.4), certification (21.4),
-   Lemma traffic (27.1), a registry that does not list a connected Worker any
-   more (for the Coordinator the loss of that Worker, as a timeout is), and
-   steps that change no state: a status report, and a command that is not the
+   Races (R2.2). A Race has a Job for each entry of its configuration list, and
+   one more for each Job that a new incarnation replaces. The classification of
+   a Goal is the choice of the size of that list: the Portfolio's or the one of
+   the proof strategy. What an outcome says is not modelled, but whether there
+   is one: a Race that ends without a winner gives a Verdict without a proof.
+
+   Certification is one step here, which says whether a Result that needs a
+   certificate gets a proof label; its parts come with task 21.4.
+
+   Not modelled: the machine of the Front_End as a member of a Race, Lemma
+   traffic (27.1), a registry that does not list a connected Worker any more
+   (for the Coordinator the loss of that Worker, as a timeout is), and steps
+   that change no state: a status report, and a command that is not the
    operator's or that names an unknown Worker.
 
    A Goal here stands for a pair of a Session and a Goal_Version. *)
@@ -64,10 +72,31 @@ CONSTANTS
   \* How many incarnations of the Coordinator there can be.
   \* @type: Int;
   MaxIncarnation,
-  \* How many Jobs a Race can have: the first, and one more for each time that
+  \* The length of the longest configuration list.
+  \* @type: Int;
+  Members,
+  \* The lengths that a configuration list can have.
+  \* @type: Set(Int);
+  RaceSizes,
+  \* How many Jobs a Race can have: Members, and as many more for each time that
   \* the Session joins again.
   \* @type: Int;
   MaxJobs,
+  \* How many Jobs of a Race can be open (TBD-8).
+  \* @type: Int;
+  MaxOpen,
+  \* The Race deadline, in ticks since the escalation (TBD-9). The per-goal
+  \* deadline goes first where both come.
+  \* @type: Int;
+  RaceDeadline,
+  \* What a solver can answer: "proof", a proof with a label of its own;
+  \* "uncertified", a proof that needs a certificate; "invalid", which no Lemma
+  \* had a part in; "noproof", everything else.
+  \* @type: Set(Str);
+  Answers,
+  \* The invalid-answer policy is `stop`.
+  \* @type: Bool;
+  StopOnInvalid,
   \* @type: Int;
   MaxFaults,
   \* How many commands the operator gives.
@@ -80,6 +109,8 @@ CONSTANTS
 ASSUME Fallback \in {"local", "unresolved"}
 ASSUME Deadline > 0 /\ MaxIncarnation > 0 /\ MaxJobs > 0 /\ Retries >= 0
 ASSUME Registered \subseteq Workers
+ASSUME Members \in 1..MaxJobs /\ RaceSizes \subseteq 1..Members /\ MaxOpen > 0 /\ RaceDeadline > 0
+ASSUME Answers \subseteq {"proof", "uncertified", "invalid", "noproof"}
 
 (* Offers that are no Calibration: the prover is not offered, its solver
    binary has no hash in the Lock_File (R1.1 criterion 4), or it has no
@@ -94,9 +125,16 @@ Uncalibrated == 101
 Reference   == 2
 Scale(v, r) == v * r
 
-(* A Job identifier: its Goal and its number in the Goal's Race. *)
-JobIds == Goals \X (1..MaxJobs)
-NoJob  == <<NoGoal, 0>>
+(* A Job identifier: its Goal and its number in the Goal's Race. The Job that
+   replaces number n has the number n + Members, so that the number gives the
+   entry of the configuration list. *)
+Numbers == 1..MaxJobs
+JobIds  == Goals \X Numbers
+NoJob   == <<NoGoal, 0>>
+Entry(n) == (n - 1) % Members
+
+(* Race order: by the entry, and by age for the same entry. *)
+Before(a, b) == Entry(a) < Entry(b) \/ (Entry(a) = Entry(b) /\ a < b)
 
 (* What a Worker runs: a Job and the number of the attempt. *)
 NoRun == [j |-> NoJob, a |-> 0]
@@ -106,7 +144,7 @@ NoRun == [j |-> NoJob, a |-> 0]
    @typeAlias: verdict = { label: Str, src: Str, w: WORKER, c: Int };
    @typeAlias: held = { st: Str, w: WORKER, tries: Int, told: Bool };
    @typeAlias: run = { j: $job, a: Int };
-   @typeAlias: race = { n: Int, st: Str }; *)
+   @typeAlias: race = { st: Str, job: Int -> Str }; *)
 Coordinator_aliases == TRUE
 
 VARIABLES
@@ -127,8 +165,12 @@ VARIABLES
   \* Ticks since the escalation.
   \* @type: GOAL -> Int;
   age,
-  \* The newest Job of the Goal's Race: "none", "new" (not submitted), "open"
-  \* or "ended".
+  \* The Goal's Race: "none", "going", or how it ended: "won" (criterion 8 of
+  \* R2.2), "lost" (11 and 13), "stopped" (16), "fallback" (20) or "deadline"
+  \* (22). Each of its Jobs is "none", "waiting" (not submitted), "open",
+  \* "awaiting" (its Result awaits certification), or over: "outcome" (with a Job
+  \* outcome), "notrun" (nobody ran it) or "replaced". When a Race ends, only
+  \* what awaits certification is kept.
   \* @type: GOAL -> $race;
   race,
   \* The number of the join that the Front_End last heard of; 0 before the
@@ -214,7 +256,7 @@ environment == <<faults, commands>>
 vars == <<frontEnd, operator, peers, jobs, workers, net, environment>>
 
 --------------------------------------------------------------------------------
-(* Messages. `j` is the Job, or the Goal with the number 0; `a` an attempt, an
+(* Messages. `j` is the Job; `a` an attempt, an
    incarnation or a credential; `l` a local time limit, or the credential that
    a Result is signed with; `x` an answer. *)
 \* @type: (Str, $job, WORKER, Int, Int, Str) => $msg;
@@ -225,7 +267,7 @@ ToFrontEnd    == {"beat", "fresult", "ffailed", "fnoworker", "fcancelled", "frev
 ToWorker      == {"assign", "cancelat"}
 
 SubmitMsg(j)            == Msg("submit", j, NoWorker, 0, 0, "")
-CancelMsg(g)            == Msg("cancel", <<g, 0>>, NoWorker, 0, 0, "")
+CancelMsg(j)            == Msg("cancel", j, NoWorker, 0, 0, "")
 AssignMsg(j, w, try, l) == Msg("assign", j, w, try, l, "")
 CancelAtMsg(j, w, try)  == Msg("cancelat", j, w, try, 0, "")
 BeatMsg(i)              == Msg("beat", NoJob, NoWorker, i, 0, "")
@@ -245,14 +287,57 @@ Verdict(label, src, w, c) == [label |-> label, src |-> src, w |-> w, c |-> c]
 
 Open(g) == stage[g] = "escalated" /\ verdict[g] = {}
 
-(* The cancellations that go out when these Goals get their Verdicts (R1.5
-   criterion 3). *)
-\* @type: Set(GOAL) => Set($msg);
-Cancellations(gs) == {CancelMsg(g) : g \in gs \cap submitted}
+(* ---- Races *)
 
-(* The Race of a Goal that has its Verdict is over. *)
-\* @type: $race => $race;
-Over(r) == [r EXCEPT !.st = IF r.st = "none" THEN "none" ELSE "ended"]
+NoRace   == [st |-> "none", job |-> [n \in Numbers |-> "none"]]
+Going(g) == race[g].st = "going"
+
+\* @type: ($race, Str) => Set(Int);
+With(r, st) == {n \in Numbers : r.job[n] = st}
+\* @type: ($race, Int, Str) => $race;
+SetJob(r, n, st) == [r EXCEPT !.job = [r.job EXCEPT ![n] = st]]
+\* @type: ($race, Str) => $race;
+Ended(r, st) == [st |-> st, job |-> [n \in Numbers |-> IF r.job[n] = "awaiting" THEN "awaiting" ELSE "none"]]
+
+(* The cancellation of a Race: a message for every Job that the Coordinator may
+   have (R1.5 criterion 3, R2.2 criterion 12). That can be one that was
+   replaced: PrintFacts does not wait for a welcome, also where the built
+   Front_End does. *)
+\* @type: (GOAL, $race) => Set($msg);
+Cancellations(g, r) == {CancelMsg(<<g, n>>) : n \in With(r, "open") \cup With(r, "replaced")}
+
+\* The Race deadline has passed; what was open then was cancelled then.
+Passed(g) == age[g] >= RaceDeadline
+\* @type: (GOAL, $race) => Set($msg);
+EndCancels(g, r) == IF Passed(g) THEN {} ELSE Cancellations(g, r)
+
+(* A Goal's Race goes on with the Jobs of `r`, or ends without a winner if
+   nothing is left to wait for or its deadline has passed, unless a Result
+   awaits certification (R2.2 criteria 10, 11 and 13). The Verdict is the most
+   informative outcome (criterion 14). If nobody ran any of its Jobs, the
+   fallback option decides, as after the switch (R1.6 criteria 5 and 6). `ms` is
+   the net without the message that brought this step, and with what else it
+   sends. *)
+\* @type: (GOAL, $race, Set($msg)) => Bool;
+GoOn(g, r, ms) ==
+  LET over  == /\ With(r, "awaiting") = {}
+               /\ (With(r, "waiting") = {} /\ With(r, "open") = {}) \/ Passed(g)
+      local == Fallback = "local" /\ With(r, "outcome") = {} /\ ~Passed(g)
+  IN /\ race' = [race EXCEPT ![g] = IF over THEN Ended(r, "lost") ELSE r]
+     /\ solving' = [solving EXCEPT ![g] = @ \/ (over /\ local)]
+     /\ verdict' = [verdict EXCEPT ![g] = @ \cup
+          (IF over /\ ~local THEN {Verdict("nonproof", "race", NoWorker, 0)} ELSE {})]
+     /\ net' = ms \cup Sent(IF over THEN EndCancels(g, r) ELSE {})
+
+(* The Race ends at this step with this Verdict. *)
+\* @type: (GOAL, $race, Str, $verdict, Set($msg)) => Bool;
+EndsWith(g, r, st, v, ms) ==
+  /\ race' = [race EXCEPT ![g] = Ended(r, st)]
+  /\ verdict' = [verdict EXCEPT ![g] = @ \cup {v}]
+  /\ net' = ms \cup Sent(EndCancels(g, r))
+  /\ UNCHANGED solving
+
+(* ---- The steps *)
 
 FrontEndSessionStart ==
   /\ phase = "idle"
@@ -297,35 +382,38 @@ FastPassProof(g) ==
   /\ UNCHANGED <<phase, age, race, heardJoin, fellBack, knownRevoked, submitted>>
   /\ UNCHANGED <<operator, peers, jobs, workers, net, environment>>
 
-(* It ends without one: the Goal is escalated (R1.2 criterion 3). Its Race has
-   one Job. After the switch to the fallback, and without the cluster option
-   (R1.1 criterion 8), the Race ends as it is formed (R2.2 criterion 20), and
-   the fallback option decides (R1.6 criteria 5 and 6). *)
-Escalate(g) ==
+(* It ends without one: the Goal is escalated (R1.2 criterion 3) and classified,
+   and its Race is formed with one Job for each of the `size` entries of its
+   configuration list (R2.2 criteria 1 and 3). After the switch to the fallback,
+   and without the cluster option (R1.1 criterion 8), the Race ends as it is
+   formed (R2.2 criterion 20), and the fallback option decides (R1.6 criteria 5
+   and 6). *)
+Escalate(g, size) ==
   /\ solving[g] /\ stage[g] = "fast"
   /\ stage' = [stage EXCEPT ![g] = "escalated"]
   /\ IF ~fellBack /\ ClusterOn
-       THEN /\ race' = [race EXCEPT ![g] = [n |-> 1, st |-> "new"]]
+       THEN /\ race' = [race EXCEPT ![g] = [st |-> "going",
+                 job |-> [n \in Numbers |-> IF n <= size THEN "waiting" ELSE "none"]]]
             /\ solving' = [solving EXCEPT ![g] = FALSE]
             /\ UNCHANGED verdict
-       ELSE IF ClusterOn /\ Fallback = "unresolved"
-         THEN /\ verdict' = [verdict EXCEPT ![g] = @ \cup {Verdict("nonproof", "fallback", NoWorker, 0)}]
-              /\ solving' = [solving EXCEPT ![g] = FALSE]
-              /\ UNCHANGED race
-         \* The next local run starts in the same step.
-         ELSE UNCHANGED <<verdict, solving, race>>
+       ELSE /\ race' = [race EXCEPT ![g].st = "fallback"]
+            /\ IF ClusterOn /\ Fallback = "unresolved"
+                 THEN /\ verdict' = [verdict EXCEPT ![g] = @ \cup {Verdict("nonproof", "fallback", NoWorker, 0)}]
+                      /\ solving' = [solving EXCEPT ![g] = FALSE]
+                 \* The next local run starts in the same step.
+                 ELSE UNCHANGED <<verdict, solving>>
   /\ UNCHANGED <<phase, age, heardJoin, fellBack, knownRevoked, submitted, localProof>>
   /\ UNCHANGED <<operator, peers, jobs, workers, net, environment>>
 
-(* A local run of the fallback ends (R1.6 criterion 20, R1.5 criterion 13). *)
+(* A local run of the fallback ends (R1.6 criterion 20, R1.5 criterion 13). No
+   Race goes on then, so nothing is left to cancel. *)
 FallbackExit(g, x) ==
   /\ solving[g] /\ stage[g] = "escalated" /\ verdict[g] = {}
   /\ solving' = [solving EXCEPT ![g] = FALSE]
   /\ verdict' = [verdict EXCEPT ![g] = @ \cup {Verdict(IF x = "proof" THEN "proved" ELSE "nonproof", "fallback", NoWorker, 0)}]
   /\ localProof' = [localProof EXCEPT ![g] = IF x = "proof" THEN "fallback" ELSE @]
-  /\ net' = net \cup Sent(Cancellations({g}))
   /\ UNCHANGED <<phase, stage, age, race, heardJoin, fellBack, knownRevoked, submitted>>
-  /\ UNCHANGED <<operator, peers, jobs, workers, environment>>
+  /\ UNCHANGED <<operator, peers, jobs, workers, net, environment>>
 
 (* A local run of a Goal that has its Verdict is ended, or ends by itself, and
    changes nothing (R1.5 criteria 8 and 17). *)
@@ -336,65 +424,78 @@ LateExit(g) ==
   /\ UNCHANGED <<operator, peers, jobs, workers, net, environment>>
 
 FrontEndLocalExit(g) ==
-  \/ FastPassProof(g) \/ Escalate(g) \/ LateExit(g)
+  \/ FastPassProof(g) \/ LateExit(g)
+  \/ \E size \in RaceSizes : Escalate(g, size)
   \/ \E x \in {"proof", "noproof"} : FallbackExit(g, x)
 
-(* The Front_End submits the open place of a Race (R1.1 criterion 1). It does
-   not wait for the Coordinator's welcome: on one connection the Coordinator
-   reads the submission after the hello. *)
+(* The Front_End submits the first Job in Race order that it has not submitted
+   (R1.1 criterion 1, R2.2 criterion 6), while there is room (criterion 7) and
+   before the Race deadline. It does not wait for the Coordinator's welcome: on
+   one connection the Coordinator reads the submission after the hello. *)
 PrintFacts(g) ==
   /\ phase = "running" /\ ClusterOn /\ ~fellBack
-  /\ Open(g) /\ race[g].st = "new"
-  /\ race' = [race EXCEPT ![g].st = "open"]
+  /\ Going(g) /\ ~Passed(g)
+  /\ Cardinality(With(race[g], "open")) < MaxOpen
+  /\ \E n \in With(race[g], "waiting") :
+       /\ \A i \in With(race[g], "waiting") : i = n \/ Before(n, i)
+       /\ race' = [race EXCEPT ![g] = SetJob(race[g], n, "open")]
+       /\ net' = net \cup Sent({SubmitMsg(<<g, n>>)})
   /\ submitted' = submitted \cup {g}
-  /\ net' = net \cup Sent({SubmitMsg(<<g, race[g].n>>)})
   /\ UNCHANGED <<phase, stage, verdict, solving, age, heardJoin, fellBack, knownRevoked, localProof>>
   /\ UNCHANGED <<operator, peers, jobs, workers, environment>>
 
 (* The steps below receive the message m; `rest` is what stays in the net. *)
-IsOpenJob(j) ==
-  /\ j \in JobIds
-  /\ Open(j[1]) /\ race[j[1]].st = "open" /\ race[j[1]].n = j[2]
+IsOpenJob(j) == j \in JobIds /\ Going(j[1]) /\ race[j[1]].job[j[2]] = "open"
 
-(* A Result from the Cluster. A Result with a revoked credential proves nothing
-   (R1.7 criterion 6), and its Job has failed: it is over at the Coordinator, so
-   nobody would run it again (R2.2 criterion 24). One for a Job that is not open
-   is late or a copy and changes nothing (R1.6 criterion 13, R2.2 criterion 18).
-   With one Job, a Result without a proof ends the Race as well (R2.2 criteria
-   11 and 14). *)
+(* A Result from the Cluster for an open Job. A proof label wins the Race
+   (R2.2 criterion 8), also after its deadline; a proof that needs a certificate
+   awaits it. A Result with a revoked credential proves nothing (R1.7 criterion
+   6), and its Job has failed: it is over at the Coordinator, so nobody would run
+   it again (R2.2 criterion 24). One for a Job that is not open is late or a copy
+   and changes nothing (R1.6 criterion 13, R2.2 criterion 18). *)
 \* @type: ($msg, Set($msg)) => Bool;
 RemoteResult(m, rest) ==
   /\ m.k = "fresult"
   /\ IF IsOpenJob(m.j)
-       THEN LET g == m.j[1] IN
-            /\ verdict' = [verdict EXCEPT ![g] = @ \cup
-                 {IF <<m.w, m.l>> \in knownRevoked
-                    THEN Verdict("nonproof", "report", NoWorker, 0)
-                    ELSE Verdict(IF m.x = "proof" THEN "proved" ELSE "nonproof", "cluster", m.w, m.l)}]
-            /\ race' = [race EXCEPT ![g] = Over(@)]
-            /\ net' = rest \cup Sent(Cancellations({g}))
-       ELSE net' = rest /\ UNCHANGED <<verdict, race>>
-  /\ UNCHANGED <<phase, stage, solving, age, heardJoin, fellBack, knownRevoked, submitted, localProof>>
+       THEN LET g == m.j[1]
+                n == m.j[2]
+                revokedNow == <<m.w, m.l>> \in knownRevoked
+                after == SetJob(race[g], n, "outcome")
+            IN IF m.x = "proof" /\ ~revokedNow
+                 THEN EndsWith(g, after, "won", Verdict("proved", "cluster", m.w, m.l), rest)
+               ELSE IF m.x = "uncertified" /\ ~revokedNow
+                 THEN GoOn(g, SetJob(race[g], n, "awaiting"), rest)
+               ELSE IF m.x = "invalid" /\ StopOnInvalid /\ ~revokedNow
+                 THEN EndsWith(g, after, "stopped", Verdict("nonproof", "race", NoWorker, 0), rest)
+               ELSE GoOn(g, after, rest)
+       ELSE net' = rest /\ UNCHANGED <<verdict, race, solving>>
+  /\ UNCHANGED <<phase, stage, age, heardJoin, fellBack, knownRevoked, submitted, localProof>>
 
 (* A Job ended without a Result: a failure report, a no-eligible-Worker
-   report or a cancelled report (R1.5 criterion 16, R1.6 criteria 3 and 8). No
-   Job of the Race is left, and none gave an outcome: the fallback option
-   decides, as after the switch (R1.6 criteria 5 and 6). A Job that no Worker
-   can run is still queued at the Coordinator, so it is cancelled. *)
+   report or a cancelled report (R1.5 criterion 16, R1.6 criteria 3 and 8, R2.2
+   criterion 4). A Job that no Worker can run is still queued at the
+   Coordinator, so it is cancelled. *)
 \* @type: ($msg, Set($msg)) => Bool;
 FrontEndJobNotRun(m, rest) ==
   /\ m.k \in {"ffailed", "fnoworker", "fcancelled"}
   /\ IF IsOpenJob(m.j)
-       THEN LET g == m.j[1] IN
-            /\ race' = [race EXCEPT ![g] = Over(@)]
-            /\ IF Fallback = "local"
-                 THEN solving' = [solving EXCEPT ![g] = TRUE] /\ UNCHANGED verdict
-                 ELSE /\ verdict' = [verdict EXCEPT ![g] = @ \cup {Verdict("nonproof", "report", NoWorker, 0)}]
-                      /\ UNCHANGED solving
-            /\ net' = rest \cup Sent(IF m.k = "fnoworker" \/ Fallback = "unresolved"
-                                      THEN Cancellations({g}) ELSE {})
+       THEN GoOn(m.j[1], SetJob(race[m.j[1]], m.j[2], "notrun"),
+                 rest \cup Sent(IF m.k = "fnoworker" THEN {CancelMsg(m.j)} ELSE {}))
        ELSE net' = rest /\ UNCHANGED <<verdict, race, solving>>
   /\ UNCHANGED <<phase, stage, age, heardJoin, fellBack, knownRevoked, submitted, localProof>>
+
+(* Certification gives a Result its label. One whose Race has ended decides
+   nothing any more (R2.2 criterion 23). *)
+CertificateOf(g, n, x) ==
+  /\ phase = "running" /\ race[g].job[n] = "awaiting"
+  /\ IF ~Going(g)
+       THEN race' = [race EXCEPT ![g] = SetJob(race[g], n, "none")] /\ UNCHANGED <<verdict, solving, net>>
+     ELSE IF x = "proof"
+       THEN EndsWith(g, SetJob(race[g], n, "outcome"), "won", Verdict("proved", "certificate", NoWorker, 0), net)
+     ELSE GoOn(g, SetJob(race[g], n, "outcome"), net)
+  /\ UNCHANGED <<phase, stage, age, heardJoin, fellBack, knownRevoked, submitted, localProof>>
+  /\ UNCHANGED <<operator, peers, jobs, workers, environment>>
+Certificate == \E g \in Goals, n \in Numbers, x \in {"proof", "noproof"} : CertificateOf(g, n, x)
 
 (* why3find withdraws the prover call that the Goal stands for, because
    another call has proved it: no more is asked of the Cluster. For the Goal this
@@ -403,16 +504,18 @@ Withdraw(g) ==
   /\ phase = "running" /\ Open(g)
   /\ verdict' = [verdict EXCEPT ![g] = @ \cup {Verdict("nonproof", "deadline", NoWorker, 0)}]
   /\ age' = [age EXCEPT ![g] = Deadline]
-  /\ race' = [race EXCEPT ![g] = Over(@)]
-  /\ net' = net \cup Sent(Cancellations({g}))
+  /\ race' = [race EXCEPT ![g] = IF Going(g) THEN Ended(race[g], "deadline") ELSE race[g]]
+  /\ net' = net \cup Sent(EndCancels(g, race[g]))
   /\ UNCHANGED <<phase, stage, solving, heardJoin, fellBack, knownRevoked, submitted, localProof>>
   /\ UNCHANGED <<operator, peers, jobs, workers, environment>>
 
 (* A sign of life of the Coordinator with its incarnation, which the
    implementation says when it welcomes the Session on a connection. A new one
-   ends every open Job and puts a replacement Job in its place (R1.6
-   criterion 9): the Coordinator dropped the Jobs of the connection before. The
-   first join ends none. A welcome of an older connection is not read. *)
+   ends every open Job and puts a replacement Job in its place, which is
+   submitted as every other is (R1.6 criterion 9, R2.2 criterion 25): the
+   Coordinator dropped the Jobs of the connection before. The first join ends
+   none. A welcome of an older connection is not read. *)
+Replaceable(g) == {n \in With(race[g], "open") : n + Members <= MaxJobs}
 \* @type: Int => Bool;
 JoinedAnew(i) == i # heardJoin /\ ~(heardJoin = 0 /\ i = 1)
 \* @type: ($msg, Set($msg)) => Bool;
@@ -422,8 +525,10 @@ ClusterJoined(m, rest) ==
   /\ IF fellBack \/ (m.a < heardJoin /\ ~Hostile) THEN UNCHANGED <<heardJoin, race>>
      ELSE /\ heardJoin' = m.a
           /\ race' = IF ~JoinedAnew(m.a) THEN race
-                     ELSE [g \in Goals |-> IF Open(g) /\ race[g].st = "open" /\ race[g].n < MaxJobs
-                             THEN [n |-> race[g].n + 1, st |-> "new"] ELSE race[g]]
+                     ELSE [g \in Goals |-> IF ~Going(g) THEN race[g] ELSE [race[g] EXCEPT !.job =
+                             [n \in Numbers |-> IF n \in Replaceable(g) THEN "replaced"
+                                                ELSE IF n - Members \in Replaceable(g) THEN "waiting"
+                                                ELSE race[g].job[n]]]]
   /\ UNCHANGED <<phase, stage, verdict, solving, age, fellBack, knownRevoked, submitted, localProof>>
 
 (* A revocation with the operator's signature (R1.7 criterion 6). *)
@@ -448,40 +553,48 @@ FrontEndReceives(m, rest) ==
 Hostilities ==
   {BeatMsg(i) : i \in 1..MaxJobs}
     \cup {Msg(k, j, NoWorker, 0, 0, "") : k \in {"ffailed", "fnoworker", "fcancelled"}, j \in JobIds}
-    \cup {Msg("fresult", j, w, 1, 1, x) : j \in JobIds, w \in Registered, x \in {"proof", "noproof"}}
+    \cup {Msg("fresult", j, w, 1, 1, x) : j \in JobIds, w \in Registered, x \in Answers}
 
 Inject == Hostile /\ \E m \in Hostilities : FrontEndReceives(m, net)
 
 (* The Front_End switches to the fallback (R1.6 criterion 4, R1.1 criterion
    5): the Coordinator is silent, or the connection was not made in time.
-   Every Race ends. Switching away from a Coordinator that is up is a fault. *)
+   Every Race ends (R2.2 criterion 20). Switching away from a Coordinator that
+   is up is a fault. *)
 ClusterLost ==
   /\ phase = "running" /\ ClusterOn /\ ~fellBack
   /\ IF up THEN faults < MaxFaults /\ faults' = faults + 1 ELSE UNCHANGED faults
   /\ fellBack' = TRUE
   /\ LET gs == {g \in Goals : Open(g)} IN
-       /\ race' = [g \in Goals |-> IF g \in gs THEN Over(race[g]) ELSE race[g]]
+       /\ race' = [g \in Goals |-> IF Going(g) THEN Ended(race[g], "fallback") ELSE race[g]]
+       /\ net' = net \cup Sent(UNION {EndCancels(g, race[g]) : g \in {h \in Goals : Going(h)}})
        /\ IF Fallback = "local"
             THEN /\ solving' = [g \in Goals |-> solving[g] \/ g \in gs]
-                 /\ UNCHANGED <<verdict, net>>
+                 /\ UNCHANGED verdict
             ELSE /\ verdict' = [g \in Goals |-> IF g \in gs
                       THEN verdict[g] \cup {Verdict("nonproof", "fallback", NoWorker, 0)} ELSE verdict[g]]
-                 /\ net' = net \cup Sent(Cancellations(gs))
                  /\ UNCHANGED solving
   /\ UNCHANGED <<phase, stage, age, heardJoin, knownRevoked, submitted, localProof, commands>>
   /\ UNCHANGED <<operator, peers, jobs, workers>>
 
 (* The Front_End's clock. A Goal that reaches its deadline gets its Verdict in
-   this step (R1.5 criterion 9), whatever the Cluster does. Every Goal has its
-   own deadline, so each has its own ticks. *)
+   this step (R1.5 criterion 9), whatever the Cluster does, and its Race ends
+   (R2.2 criterion 22). A Race that reaches its own deadline has its open Jobs
+   cancelled (criterion 12), and ends unless a Result awaits certification
+   (criterion 13). Every Goal has its own deadlines, so each has its own ticks. *)
 TickGoal(g) ==
   /\ phase = "running" /\ Open(g)
   /\ age' = [age EXCEPT ![g] = @ + 1]
   /\ IF age[g] + 1 >= Deadline
        THEN /\ verdict' = [verdict EXCEPT ![g] = @ \cup {Verdict("nonproof", "deadline", NoWorker, 0)}]
-            /\ race' = [race EXCEPT ![g] = Over(@)]
-            /\ net' = net \cup Sent(Cancellations({g}))
-       ELSE UNCHANGED <<verdict, race, net>>
+            /\ race' = [race EXCEPT ![g] = IF Going(g) THEN Ended(race[g], "deadline") ELSE race[g]]
+            /\ net' = net \cup Sent(EndCancels(g, race[g]))
+     ELSE IF Going(g) /\ age[g] + 1 = RaceDeadline
+       THEN /\ net' = net \cup Sent(Cancellations(g, race[g]))
+            /\ IF With(race[g], "awaiting") # {} THEN UNCHANGED <<verdict, race>>
+               ELSE /\ race' = [race EXCEPT ![g] = Ended(race[g], "lost")]
+                    /\ verdict' = [verdict EXCEPT ![g] = @ \cup {Verdict("nonproof", "race", NoWorker, 0)}]
+     ELSE UNCHANGED <<verdict, race, net>>
   /\ UNCHANGED <<phase, stage, solving, heardJoin, fellBack, knownRevoked, submitted, localProof>>
   /\ UNCHANGED <<operator, peers, jobs, workers, environment>>
 Tick == \E g \in Goals : TickGoal(g)
@@ -493,9 +606,6 @@ FinalWrite ==
   /\ phase' = "finished"
   /\ UNCHANGED <<stage, verdict, solving, age, race, heardJoin, fellBack, knownRevoked, submitted, localProof>>
   /\ UNCHANGED <<operator, peers, jobs, workers, net, environment>>
-
-(* Certification is not modelled yet (task 21.4). *)
-Certificate == FALSE /\ UNCHANGED vars
 
 --------------------------------------------------------------------------------
 (* The Coordinator. *)
@@ -588,11 +698,12 @@ ReportNoWorker(j) ==
   /\ net' = net \cup {NoWorkerMsg(j)}
   /\ UNCHANGED <<frontEnd, operator, peers, workers, environment, assigned>>
 
-(* The Front_End cancels a Goal: its Jobs and no others (R1.5 criterion 4). *)
+(* The Front_End cancels a Goal: its Jobs and no others (R1.5 criterion 4), with
+   one message for each. *)
 \* @type: $msg => Bool;
 CoordinatorCancel(m) ==
   /\ m.k = "cancel" /\ up
-  /\ LET js == {j \in JobIds : j[1] = m.j[1] /\ held[j].st \in {"queued", "running"}} IN
+  /\ LET js == {j \in {m.j} : held[j].st \in {"queued", "running"}} IN
        /\ held' = AfterCancel(js)
        /\ net' = (net \ {m}) \cup CancelOrders(js)
   /\ UNCHANGED <<frontEnd, operator, peers, workers, environment, assigned>>
@@ -836,7 +947,7 @@ Discard ==
 
 LocalExit ==
   \/ \E g \in Goals : FrontEndLocalExit(g)
-  \/ \E w \in Workers, x \in {"proof", "noproof"} : WorkerLocalExit(w, x)
+  \/ \E w \in Workers, x \in Answers : WorkerLocalExit(w, x)
 
 Assign ==
   \/ \E w \in Workers, j \in JobIds : CoordinatorAssign(w, j)
@@ -875,7 +986,7 @@ Init ==
   /\ verdict = [g \in Goals |-> {}]
   /\ solving = [g \in Goals |-> FALSE]
   /\ age = [g \in Goals |-> 0]
-  /\ race = [g \in Goals |-> [n |-> 0, st |-> "none"]]
+  /\ race = [g \in Goals |-> NoRace]
   /\ heardJoin = 0 /\ fellBack = FALSE /\ knownRevoked = {}
   /\ up = TRUE /\ inc = 1 /\ session = FALSE /\ joins = 0
   /\ registered = Registered
@@ -904,14 +1015,18 @@ Next ==
 Spec == Init /\ [][Next]_vars
 
 --------------------------------------------------------------------------------
-(* Safety: invariants (Properties 4, 6 and 8). *)
+(* Safety: invariants (Properties 4, 6, 7 and 8). *)
 
 TypeOK ==
   /\ phase \in {"idle", "running", "finished"}
   /\ \A g \in Goals :
        /\ stage[g] \in {"unknown", "announced", "fast", "local", "escalated"}
        /\ age[g] \in 0..Deadline
-       /\ race[g].n \in 0..MaxJobs /\ race[g].st \in {"none", "new", "open", "ended"}
+       /\ race[g].st \in {"none", "going", "won", "lost", "stopped", "fallback", "deadline"}
+       /\ \A n \in Numbers : race[g].job[n] \in
+            (IF Going(g) THEN {"none", "waiting", "open", "awaiting", "outcome", "notrun", "replaced"}
+                         ELSE {"none", "awaiting"})
+       /\ Going(g) => Open(g) /\ ~solving[g]
   /\ heardJoin \in 0..joins \/ Hostile
   /\ connected \subseteq Workers /\ eligible \subseteq connected /\ timedOut \subseteq connected
   /\ \A j \in JobIds :
@@ -951,6 +1066,30 @@ BoundedVerdict == \A g \in Goals : stage[g] = "escalated" /\ age[g] >= Deadline 
 (* A Worker has one Job, and none that runs is queued as well. *)
 OneJobPerWorker == \A w \in Workers : Cardinality(JobsOf(w)) <= 1
 
+(* P2.2.3 and criterion 7. *)
+OpenJobBound == \A g \in Goals : Cardinality(With(race[g], "open")) <= MaxOpen
+
+(* P2.2.10: one open Job per entry of the list, and no entry is submitted
+   before the one that precedes it. *)
+RaceComposition == \A g \in Goals :
+  /\ \A a, b \in With(race[g], "open") : Entry(a) = Entry(b) => a = b
+  /\ \A n \in 1..(Members - 1) : race[g].job[n] = "waiting" => race[g].job[n + 1] \in {"none", "waiting"}
+
+(* P2.2.1: the Cluster proves a Goal exactly by winning its Race. *)
+WonIsProved == \A g \in Goals :
+  (race[g].st = "won") = (\E v \in verdict[g] : v.label = "proved" /\ v.src \in {"cluster", "certificate"})
+
+(* P2.2.5, the second half: a Race that was given up has waited for every
+   certification. *)
+LostAwaitsNothing == \A g \in Goals : race[g].st = "lost" => With(race[g], "awaiting") = {}
+
+(* Criterion 13, the safety half of P2.2.6: after its deadline a Race goes on
+   for a certification alone. *)
+RaceDeadlineEnds == \A g \in Goals : Going(g) /\ Passed(g) => With(race[g], "awaiting") # {}
+
+(* P2.2.16: no Race goes on after the switch. *)
+FallbackEndsRaces == fellBack => \A g \in Goals : ~Going(g)
+
 --------------------------------------------------------------------------------
 (* Safety: what single steps do. `<Name>Step` is the property of one step, which
    Apalache checks as an action invariant. *)
@@ -976,7 +1115,7 @@ AssignmentsAllowed == [][AssignmentsAllowedStep]_vars
 UnassignableStaysQueuedStep == \A j \in JobIds :
   (held[j].st = "queued" /\ held'[j].st # "queued" /\ up' /\ session')
      => \/ \E w \in Candidates : NewlyRunning(w, j)
-        \/ \E m \in net : m.k = "cancel" /\ m.j[1] = j[1] /\ m \notin net'
+        \/ \E m \in net : m.k = "cancel" /\ m.j = j /\ m \notin net'
 UnassignableStaysQueued == [][UnassignableStaysQueuedStep]_vars
 
 (* P1.6.5, P1.6.11 and P1.7.5: a timeout, a reconnection and a revocation fail
@@ -1004,9 +1143,9 @@ RevokedNeverDecidesStep == \A g \in Goals : \A v \in verdict'[g] \ verdict[g] :
   v.src = "cluster" => <<v.w, v.c>> \notin knownRevoked
 RevokedNeverDecides == [][RevokedNeverDecidesStep]_vars
 
-(* P1.5.12: a cancellation ends Jobs of its Goal alone. *)
+(* P1.5.12: a cancellation ends no Job but its own. *)
 CancelIsolatedStep == \A m \in net : (m.k = "cancel" /\ m \notin net' /\ up' /\ faults' = faults) =>
-  \A j \in JobIds : held'[j] # held[j] => j[1] = m.j[1]
+  \A j \in JobIds : held'[j] # held[j] => j = m.j
 CancelIsolated == [][CancelIsolatedStep]_vars
 
 (* P1.5.13: a cancelled report reaches the Front_End's side of the net. *)
@@ -1032,7 +1171,7 @@ CopyChangesNothing == [][CopyChangesNothingStep]_vars
 (* R1.1 criterion 5 and P1.6.6: the switch is final, and nothing is submitted
    after it. *)
 FallbackFinalStep == fellBack => fellBack' /\ submitted' = submitted
-                                /\ \A g \in Goals : race'[g].st = "open" => race[g].st = "open"
+                                /\ \A m \in net' : m.k = "submit" => [m EXCEPT !.copy = 1] \in net \/ m \in net
 FallbackFinal == [][FallbackFinalStep]_vars
 
 (* P1.6.6: with the option `local` every open Goal has a local run right after
@@ -1040,12 +1179,56 @@ FallbackFinal == [][FallbackFinalStep]_vars
 FallbackCovers == fellBack =>
   \A g \in Goals : Open(g) => Fallback = "local" /\ solving[g]
 
-(* P1.6.7: a new incarnation, like every join after the first, gives each open
-   Job a replacement with an identifier of its own. *)
+(* P1.6.7 and R2.2 criterion 25: a new incarnation, like every join after the
+   first, gives each open Job a replacement with an identifier of its own, for
+   the same entry of the list. *)
 ReplacedAfterRestartStep == (heardJoin' # heardJoin /\ JoinedAnew(heardJoin')) =>
-  \A g \in Goals : (Open(g) /\ race[g].st = "open" /\ race[g].n < MaxJobs)
-     => race'[g] = [n |-> race[g].n + 1, st |-> "new"]
+  \A g \in Goals : Going(g) => \A n \in With(race[g], "open") : n + Members <= MaxJobs =>
+     /\ race[g].job[n + Members] = "none"
+     /\ race'[g].job[n] = "replaced" /\ race'[g].job[n + Members] = "waiting"
 ReplacedAfterRestart == [][ReplacedAfterRestartStep]_vars
+
+(* P2.2.5, the first half: a proof that needs a certificate does not win until
+   it was certified. What a hostile Coordinator sends is never in the net. *)
+UncheckedNeverWinsStep == \A g \in Goals : \A v \in verdict'[g] \ verdict[g] : v.label = "proved" =>
+  /\ v.src = "cluster" => Hostile \/ \E m \in net : /\ m \notin net'
+                                                   /\ m.k = "fresult" /\ m.x = "proof" /\ m.j[1] = g
+  /\ v.src = "certificate" => With(race[g], "awaiting") # {}
+UncheckedNeverWins == [][UncheckedNeverWinsStep]_vars
+
+(* P2.2.7: at its deadline a Race has its open Jobs cancelled, and none is
+   submitted from then on. *)
+RaceDeadlineCancelsStep == \A g \in Goals : Going(g) =>
+  /\ (~Passed(g) /\ age'[g] >= RaceDeadline /\ up) =>
+       \A n \in With(race[g], "open") : CancelMsg(<<g, n>>) \in net'
+  /\ Passed(g) => \A n \in With(race[g], "waiting") : race'[g].job[n] # "open"
+RaceDeadlineCancels == [][RaceDeadlineCancelsStep]_vars
+
+(* P2.2.8 and criterion 23: a Race that has ended stays as it ended, and no
+   Verdict comes from a Result or a certificate after that. *)
+LateChangesNothingStep == \A g \in Goals : race[g].st \notin {"none", "going"} =>
+  /\ race'[g].st = race[g].st
+  /\ \A v \in verdict'[g] \ verdict[g] : v.src \in {"fallback", "deadline"}
+LateChangesNothing == [][LateChangesNothingStep]_vars
+
+(* P2.2.15 and criterion 8: a proof label that comes while the Race goes on wins
+   it, also after the Race deadline and whatever else could end the Race. *)
+ProofWinsStep == \A m \in net :
+  (/\ m.k = "fresult" /\ m.x = "proof" /\ m \notin net' /\ faults' = faults
+   /\ IsOpenJob(m.j) /\ <<m.w, m.l>> \notin knownRevoked)
+     => race'[m.j[1]].st = "won"
+ProofWins == [][ProofWinsStep]_vars
+
+(* P2.2.12: with the policy `stop` an Invalid ends the Race, and with `continue`
+   it does not while a Job is left. *)
+StopPolicyStep == \A m \in net :
+  (/\ m.k = "fresult" /\ m.x = "invalid" /\ m \notin net' /\ faults' = faults
+   /\ IsOpenJob(m.j) /\ <<m.w, m.l>> \notin knownRevoked)
+     => LET r == race[m.j[1]] IN
+        IF StopOnInvalid THEN race'[m.j[1]].st = "stopped"
+        ELSE (~Passed(m.j[1]) /\ With(r, "waiting") \cup (With(r, "open") \ {m.j[2]}) # {})
+               => race'[m.j[1]].st = "going"
+StopPolicy == [][StopPolicyStep]_vars
 
 (* R1.1 criterion 8 and P1.1.4: without the cluster option nothing is sent. *)
 OffMeansLocal == ~ClusterOn => submitted = {} /\ net = {} /\ ~session
@@ -1053,8 +1236,9 @@ OffMeansLocal == ~ClusterOn => submitted = {} /\ net = {} /\ ~session
 --------------------------------------------------------------------------------
 (* Liveness (Property 9). Each assumption is a weak fairness of the steps that
    it is about: F1 messages arrive, F2 the Workers' solvers end, F3 the
-   Front_End's clock runs, F4 the Coordinator follows its specification. The
-   Front_End's own steps go with F3. None of them makes a Worker connect, a
+   Front_End's clock runs, F4 the Coordinator follows its specification.
+   Certifying says that every certification ends (R5.1). The Front_End's own
+   steps go with F3. None of them makes a Worker connect, a
    lost message come back or a stopped Coordinator start again. *)
 
 FrontEndSteps ==
@@ -1070,7 +1254,7 @@ FrontEndSteps ==
 F1 == WF_vars(FrontEndReceipt \/ CancelReceipt \/ Discard
                 \/ \E m \in net : \/ Submit(m) \/ Forward(m)
                                   \/ CoordinatorJobNotRun(m) \/ WorkerAssign(m))
-F2 == \A w \in Workers : WF_vars(\E x \in {"proof", "noproof"} : WorkerLocalExit(w, x))
+F2 == \A w \in Workers : WF_vars(\E x \in Answers : WorkerLocalExit(w, x))
 F3 == \A g \in Goals : WF_vars(TickGoal(g))
 F4 ==
   /\ WF_vars(FrontEndJoined)
@@ -1079,13 +1263,19 @@ F4 ==
   /\ \A w \in Workers : WF_vars(~online[w] /\ HeartbeatTimeout(w))
   /\ WF_vars((phase = "finished" \/ fellBack) /\ SessionSilent)
 
-Live     == Spec /\ FrontEndSteps /\ F1 /\ F2 /\ F3 /\ F4
+Certifying == \A g \in Goals, n \in Numbers : WF_vars(\E x \in {"proof", "noproof"} : CertificateOf(g, n, x))
+
+Live     == Spec /\ FrontEndSteps /\ F1 /\ F2 /\ F3 /\ F4 /\ Certifying
 (* The Front_End and its clock alone: nothing is assumed of the others. *)
 LiveF3   == Spec /\ FrontEndSteps /\ F3
 (* The Front_End without its clock: what is decided before any deadline. *)
-LiveNoF3 == Spec /\ FrontEndSteps /\ F1 /\ F2 /\ F4
+LiveNoF3 == Spec /\ FrontEndSteps /\ F1 /\ F2 /\ F4 /\ Certifying
 (* Solvers that never end: only a cancellation stops a Job. *)
-LiveNoF2 == Spec /\ FrontEndSteps /\ F1 /\ F3 /\ F4
+LiveNoF2 == Spec /\ FrontEndSteps /\ F1 /\ F3 /\ F4 /\ Certifying
+(* The clock until the Race deadline alone, so that no per-goal deadline helps
+   a Race, and certification. *)
+LiveRace == /\ Spec /\ FrontEndSteps /\ Certifying
+            /\ \A g \in Goals : WF_vars(age[g] < RaceDeadline /\ TickGoal(g))
 
 (* P1.5.3 and P1.6.1. *)
 EventualVerdict == \A g \in Goals : (stage[g] # "unknown") ~> (verdict[g] # {})
@@ -1114,9 +1304,12 @@ EscalatedGetsVerdict == \A g \in Goals : (stage[g] = "escalated") ~> (verdict[g]
 (* P1.1.1: once the Front_End is connected, every Escalated_Goal is submitted,
    unless it has its Verdict or the Front_End falls back first. P1.6.7: so is
    every replacement Job. *)
-SubmittedWhenConnected == \A g \in Goals :
-  (Open(g) /\ race[g].st = "new" /\ ~fellBack)
-     ~> (race[g].st = "open" \/ verdict[g] # {} \/ fellBack)
+SubmittedWhenConnected == \A g \in Goals, n \in Numbers :
+  (race[g].job[n] = "waiting") ~> (race[g].job[n] # "waiting")
+
+(* P2.2.6: every Race ends, by its own deadline and the certifications that it
+   waits for. The bound itself is RaceDeadlineEnds. *)
+RaceEnds == \A g \in Goals : Going(g) ~> ~Going(g)
 
 (* Without faults the Cluster decides every Escalated_Goal before any deadline;
    checked without the clock. This includes a Goal whose Result the Front_End

@@ -455,6 +455,12 @@ fn project(t: &Tools, name: &str, provers: &str, fast: &str) -> PathBuf {
 }
 
 /// A Lock_File of this run, by name.
+/// The version that the Lock_File pins for a prover.
+fn version(t: &Tools, prover: &str) -> String {
+    let lock = dp_formats::lockfile::LockFile::parse(&t.lock).unwrap();
+    lock.tool.iter().find(|tool| tool.prover.as_deref() == Some(prover)).unwrap().version.clone()
+}
+
 fn lock_file(t: &Tools, name: &str, text: &str) -> PathBuf {
     let path = t.scratch.join(format!("{name}.lock.toml"));
     fs::write(&path, text).unwrap();
@@ -1134,8 +1140,12 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
             fs::write(
                 dir.join("dp.toml"),
                 format!(
-                    "[[solver]]\nname = \"ae\"\nprover = \"alt-ergo\"\nseed = {seed}\n\n[[solver]]\nname = \"z3\"\nprover = \"z3\"\nseed = {seed}\n\n\
-                     [portfolio]\nrace = [\"ae\", \"z3\"]\nfirst_pass = \"cluster\"\n"
+                    "[portfolio]\nuse = \"both\"\nfirst_pass = \"cluster\"\n\n\
+                     [[solver]]\nname = \"ae\"\nprover = \"alt-ergo\"\nversion = \"{}\"\nseed = {seed}\n\n\
+                     [[solver]]\nname = \"z3\"\nprover = \"z3\"\nversion = \"{}\"\nseed = {seed}\n\n\
+                     [[portfolios]]\nname = \"both\"\nsolvers = [\"ae\", \"z3\"]\n",
+                    version(&t, "alt-ergo"),
+                    version(&t, "z3")
                 ),
             )
             .unwrap();

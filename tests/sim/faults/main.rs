@@ -7,7 +7,7 @@
 
 use dp_formats::cluster::{Message, Operation, Registry};
 use dp_sim::{command_key, credential, operator_key, revocation, truth, Call, Cluster, Reply, Setup, Speeds, COORDINATOR, MARGIN, OTHER_PROVER, PROVER, SILENCE, WORKERS};
-use dp_testkit::sim::Faults;
+use dp_testkit::sim::{Faults, Happened};
 use proptest::prelude::*;
 
 /// A call of the first prover; `numbered` gives each call its own Goal.
@@ -236,7 +236,7 @@ proptest! {
         script in calls(),
         schedule in schedule(),
         forging in prop::bool::weighted(0.2),
-        seeds in 1u64..3,
+        seeds in 1u64..4,
         // Machines as fast as the reference machine or slower.
         front_end in 1_000_000u64..3_000_000,
         workers in proptest::collection::vec(1_000_000u64..4_000_000, 3),
@@ -362,6 +362,168 @@ fn a_conflict_inside_a_race_is_recorded() {
     assert!(entry.conflict);
     assert_eq!(entry.invalid[0].prover, "stub");
     assert_eq!(entry.replay[0].prover, "cvc5");
+}
+
+// ---- Races of several members whose Jobs end without a Result that counts
+// (R2.2 criteria 4, 24 and 25). `checks.rs` looks at the composition of every
+// race, here and in every other scenario (P2.2.3, P2.2.10).
+
+/// A race of both provers on each call; `other` prints the Goals for the
+/// second one.
+fn both(other: &[&str]) -> Setup {
+    Setup {
+        portfolio: vec![PROVER.into(), OTHER_PROVER.into()],
+        other_prints: other.iter().enumerate().map(|(i, text)| (i as u64, text.as_bytes().to_vec())).collect(),
+        ..Setup::plain()
+    }
+}
+
+/// The Jobs that were submitted, in order.
+fn submitted(cluster: &Cluster) -> Vec<String> {
+    let world = cluster.world.borrow();
+    let jobs = world.log.iter().filter_map(|(_, what)| match what {
+        Happened::Sent { message: Message::Submit(job), .. } => Some(job.job_id.clone()),
+        _ => None,
+    });
+    jobs.collect()
+}
+
+/// The number that each of them has in its race.
+fn numbers(cluster: &Cluster) -> Vec<String> {
+    submitted(cluster).iter().map(|id| id.rsplit_once('/').unwrap().1.to_string()).collect()
+}
+
+/// The Front_End reads this message in the Coordinator's name.
+fn as_coordinator(cluster: &mut Cluster, message: &Message) {
+    use dp_shell::env::Env;
+    cluster.unmodelled("a message in the Coordinator's name that it did not send");
+    let front_end = cluster.coordinator.as_ref().unwrap().state().front_ends[0].peer;
+    dp_testkit::sim::SimEnv::new(&cluster.world, COORDINATOR).send(front_end, message);
+}
+
+// P-ID: P2.2.3, P2.2.10
+#[test]
+fn a_restart_replaces_every_open_job_of_a_race() {
+    let script = vec![call(0, "unsat 150000", 400_000)];
+    let mut cluster = Cluster::with(13, Faults::none(), 2, 0, script.clone(), both(&["unknown 20000"]));
+    // The second member has ended, and the first runs.
+    cluster.run_until(40_000);
+    assert_eq!(cluster.front_end.state().calls[0].jobs, [0]);
+    cluster.crash(COORDINATOR, true);
+    cluster.run_until(60_000);
+    cluster.start_coordinator();
+    cluster.run_until(60_000 + SILENCE);
+    // What has ended is not run again (R1.6 criterion 9).
+    assert_eq!(cluster.front_end.state().calls[0].jobs, [2]);
+    cluster.run_until(horizon(&script));
+    assert_eq!(cluster.answer(0).unwrap().0, Reply::Valid);
+    assert_eq!(cluster.local_runs(), 0);
+    assert_eq!(numbers(&cluster), ["0", "1", "2"]);
+
+    // With both members open, both are replaced, in the order of the list.
+    let mut cluster = Cluster::with(14, Faults::none(), 2, 0, script.clone(), both(&["unknown 100000"]));
+    cluster.run_until(40_000);
+    cluster.crash(COORDINATOR, true);
+    cluster.run_until(60_000);
+    cluster.start_coordinator();
+    cluster.run_until(horizon(&script));
+    assert_eq!(cluster.answer(0).unwrap().0, Reply::Valid);
+    assert_eq!(numbers(&cluster), ["0", "1", "2", "3"]);
+}
+
+// P-ID: P2.2.10, P1.5.4
+#[test]
+fn a_job_of_the_moment_before_the_welcome_of_a_restarted_coordinator_is_sent_once() {
+    // The Front_End is on a new connection, and has not read the welcome on
+    // it, when the call comes: its Job is not sent, and the welcome replaces
+    // it. If it were sent, the new Coordinator would have both.
+    let mut replaced = 0;
+    for at in (60_000..90_000).step_by(250) {
+        let script = vec![call(at, "unsat 20000", 100_000)];
+        let mut cluster = Cluster::new(19, Faults::none(), 1, 0, script.clone(), 1);
+        cluster.run_until(40_000);
+        cluster.crash(COORDINATOR, true);
+        cluster.run_until(60_000);
+        cluster.start_coordinator();
+        while cluster.answer(0).is_none() && cluster.now() < horizon(&script) {
+            cluster.run_until(cluster.now() + 500);
+        }
+        assert_eq!(cluster.answer(0).unwrap().0, Reply::Valid, "a call at {at}");
+        // The Goal has its Verdict: none of its Jobs stays (P1.5.4).
+        cluster.run_until(cluster.now() + 2_000);
+        assert_eq!(cluster.coordinator.as_ref().unwrap().held(), 0, "a call at {at}");
+        assert!(cluster.workers.values().all(|w| w.state().running.is_none()), "a call at {at}");
+        replaced += usize::from(numbers(&cluster) == ["1"]);
+        assert!(numbers(&cluster).len() == 1, "a call at {at}");
+    }
+    assert!(replaced > 0, "no call came in that moment");
+}
+
+// P-ID: P2.2.3, P2.2.17
+#[test]
+fn a_member_that_no_worker_offers_ends_its_job_and_not_the_race() {
+    let script = numbered(vec![call(0, "unsat 30000", 100_000), call(1_000, "unknown 30000", 100_000)]);
+    let other = ["unsat 5000", "unsat 5000"];
+    let setup = Setup { offered: vec![PROVER.into()], ..both(&other) };
+    let mut cluster = Cluster::with(15, Faults::none(), 2, 0, script.clone(), setup);
+    cluster.run_until(10_000);
+    assert!(cluster.front_end.state().calls.iter().all(|c| c.jobs == [0]), "the second Jobs have ended");
+    cluster.run_until(horizon(&script));
+    // The member that ran decides, with a proof and without one.
+    assert_eq!(cluster.answer(0).unwrap().0, Reply::Valid);
+    assert_eq!(cluster.answer(1).unwrap().0, Reply::Unknown);
+    assert_eq!(cluster.local_runs(), 0);
+    // The Coordinator was told to drop what nobody can run.
+    assert_eq!(cluster.coordinator.as_ref().unwrap().held(), 0);
+
+    // No member can run: the fallback option decides, here the local run.
+    let setup = Setup { offered: Vec::new(), ..both(&other) };
+    let mut cluster = Cluster::with(16, Faults::none(), 2, 0, script.clone(), setup);
+    cluster.run_until(horizon(&script));
+    assert_eq!(cluster.answer(0).unwrap().0, Reply::Valid);
+    assert_eq!(cluster.answer(1).unwrap().0, Reply::Unknown);
+    assert_eq!(cluster.local_runs(), 2);
+}
+
+// P-ID: P2.2.3, P2.2.8
+#[test]
+fn a_cancelled_report_ends_its_job_and_not_the_race() {
+    let script = vec![call(0, "unsat 20000", 100_000)];
+    let mut cluster = Cluster::with(17, Faults::none(), 2, 0, script.clone(), both(&["unknown 60000"]));
+    cluster.run_until(10_000);
+    let job_id = submitted(&cluster).remove(0);
+    as_coordinator(&mut cluster, &Message::Cancelled { job_id });
+    cluster.run_until(15_000);
+    assert_eq!(cluster.front_end.state().calls[0].jobs, [1]);
+    // The Result of the Job that has ended proves the Goal, and comes while
+    // the race goes on: it is for no open Job, so it decides nothing.
+    cluster.run_until(50_000);
+    assert_eq!(cluster.answer(0), None);
+    cluster.run_until(horizon(&script));
+    assert_eq!(cluster.answer(0).unwrap().0, Reply::Unknown);
+    assert_eq!(cluster.local_runs(), 0);
+}
+
+// P-ID: P2.2.3, P1.7.2
+#[test]
+fn a_refused_result_ends_its_job_and_not_the_race() {
+    let script = vec![call(0, "unsat 20000", 100_000)];
+    let mut cluster = Cluster::with(18, Faults::none(), 2, 0, script.clone(), both(&["unsat 60000"]));
+    cluster.run_until(5_000);
+    // The Front_End alone learns that the first Worker's credential is revoked.
+    as_coordinator(&mut cluster, &Message::Revocation(revocation(WORKERS, &operator_key())));
+    cluster.run_until(40_000);
+    // Its Result was refused, and its Job has ended.
+    assert_eq!(cluster.answer(0), None);
+    assert_eq!(cluster.front_end.state().calls[0].jobs.len(), 1);
+    cluster.run_until(horizon(&script));
+    let (reply, at) = cluster.answer(0).unwrap();
+    assert_eq!(reply, Reply::Valid);
+    assert!(at > 60_000, "answered at {at}");
+    let labels = cluster.front_end.labels();
+    let replay = &labels["sim.mlw"][0].entry.replay[0];
+    assert_eq!(replay.prover, "cvc5");
+    assert_eq!(replay.place, dp_formats::proofjson::Place::Worker("w11".into()));
 }
 
 // P-ID: P1.2.1 (the option that moves the first pass)

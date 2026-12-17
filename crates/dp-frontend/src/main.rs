@@ -70,10 +70,13 @@ fn main() -> ExitCode {
         Ok(dir) => dir,
         Err(e) => return fail(e),
     };
-    let options = match config::load(&dir, cluster_flag.as_deref()) {
+    let options = match config::load(&dir, cluster_flag.as_deref(), &lock) {
         Ok(options) => options,
         Err(e) => return fail(format!("configuration: {e}")),
     };
+    for warning in &options.warnings {
+        eprintln!("dp-frontend: warning: {warning}");
+    }
     let config = Config {
         why3find: why3find.into(),
         lock,

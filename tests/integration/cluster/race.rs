@@ -40,8 +40,12 @@ fn a_portfolio_of_provers_races_and_its_winners_replay() {
     .unwrap();
     fs::write(
         s.dir.join("dp.toml"),
-        "[[solver]]\nname = \"ae\"\nprover = \"alt-ergo\"\n\n[[solver]]\nname = \"z3\"\nprover = \"z3\"\n\n\
-         [portfolio]\nrace = [\"ae\", \"z3\"]\nfirst_pass = \"cluster\"\n",
+        format!(
+            "[portfolio]\nuse = \"both\"\nfirst_pass = \"cluster\"\n{}{}{}",
+            solver_configurations::entry("ae", "alt-ergo", ""),
+            solver_configurations::entry("z3", "z3", ""),
+            solver_configurations::declared("both", &["ae", "z3"]),
+        ),
     )
     .unwrap();
     sign_registry(&e, &s, &[("w1", &s.worker_keys[0]), ("w2", &s.worker_keys[1])]);

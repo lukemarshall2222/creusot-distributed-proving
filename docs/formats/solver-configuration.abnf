@@ -2,14 +2,23 @@
 ; Solver_Configuration file (R2.1) and every option of a Session (design
 ; decision D-13). Codec: crates/dp-formats/src/dptoml.rs
 ; (`ProjectConfig`). The file is TOML 1.0; this grammar says which tables
-; and keys it may have and what their values are. Every key is optional,
-; and a key or a table that is not here is refused with its name.
+; and keys it may have and what their values are. Every key is optional
+; where nothing else is said, and a key or a table that is not here is
+; refused with its name.
+;
+; People write this file, so every TOML layout is read. The canonical form,
+; which `ProjectConfig::print` writes (R2.1 criterion 7), has the tables
+; and their keys in the order of this grammar, the [[solver]] and
+; [[portfolios]] tables in the order of their declaration, and one empty
+; line before every table but the first. A key that is not set, an empty
+; `options` or `pipeline` and a table without a key are left out; a string
+; is a basic string, a time is the shortest float that reads back as it.
 ;
 ; For each option the Session takes the environment variable if it is
 ; set, then this file, then the default; for the cluster option the
 ; command-line flag `--cluster` goes before both (R1.1 criterion 9).
 
-dp-toml        = *( table / solver )
+dp-toml        = *( table / solver / portfolios )
 
 table          = cluster / local / tracing / certification / portfolio / sharing
 
@@ -41,7 +50,7 @@ cert-key       = "enabled" "=" boolean                ; DP_CERTIFY
                / "proof_megabytes" "=" integer        ; 1 to 4096; DP_PROOF_MEGABYTES
 
 portfolio      = "[portfolio]" *portfolio-key
-portfolio-key  = "race" "=" "[" string *( "," string ) "]"   ; names of solver tables, none twice
+portfolio-key  = "use" "=" string                     ; the name of a [[portfolios]] table; DP_PORTFOLIO
                / "first_pass" "=" ( %s"\"local\"" / %s"\"cluster\"" )    ; DP_FIRST_PASS
                / "local_member" "=" boolean           ; DP_LOCAL_MEMBER
                / "invalid_answer" "=" ( %s"\"continue\"" / %s"\"stop\"" ) ; DP_INVALID_ANSWER
@@ -50,10 +59,28 @@ sharing        = "[sharing]" *sharing-key             ; not part of this build: 
 sharing-key    = "within_goal" "=" boolean            ; DP_SHARING_WITHIN_GOAL
                / "cross_goal" "=" boolean             ; only with within_goal; DP_SHARING_CROSS_GOAL
 
-; One Solver_Configuration: a prover of why3find.json under a name, with
-; an optional random seed.
-solver         = "[[solver]]" "name" "=" string "prover" "=" string [ "seed" "=" integer ]
+; One Solver_Configuration. `name`, `prover` and `version` are required: the
+; Lock_File has to list the prover with that version. `driver` is one of the
+; `drivers` of deps/why3-names.toml and a step of `pipeline` one of its
+; `transformations`; a step of its `splitting` list is refused. No two have
+; one name.
+solver         = "[[solver]]" *solver-key
+solver-key     = "name" "=" string                    ; required
+               / "prover" "=" string                  ; required
+               / "version" "=" string                 ; required
+               / "seed" "=" integer                   ; absent: that of the prover configuration
+               / "options" "=" strings
+               / "driver" "=" string                  ; absent: that of the prover configuration
+               / "pipeline" "=" strings
 
+; One Portfolio: a name that no other one has, and the names of one or more
+; [[solver]] tables in Race order, no two of them equal by name or by
+; everything but their names.
+portfolios     = "[[portfolios]]" *portfolios-key
+portfolios-key = "name" "=" string                    ; required
+               / "solvers" "=" strings                ; required
+
+strings        = "[" [ string *( "," string ) ] "]"
 time           = <a TOML integer or float from 0 to 86400: seconds>
 integer        = <a TOML integer that is not negative>
 boolean        = %s"true" / %s"false"

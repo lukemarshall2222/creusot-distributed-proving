@@ -9,7 +9,8 @@
 //! Worker registry and the revocations, the Result_Cache entry, the
 //! `proof.json` extension, the two directions of `dispatch`, the event
 //! trace record, the Lock_File, and the metadata and the exclusion list
-//! of a corpus release (P6.1.3).
+//! of a corpus release (P6.1.3). The project configuration `dp.toml`, which
+//! people write, has laws of its own below.
 //!
 //! For any value v and any input t of a format:
 //!
@@ -31,6 +32,7 @@ use dp_formats::{
     cluster::{Envelope, Message, Revocation, SignedRegistry},
     corpus::{Exclusions, Metadata},
     dispatch::{FromWhy3find, ToWhy3find},
+    dptoml::ProjectConfig,
     lockfile::LockFile,
     proofjson::DpEntry,
     sexp::{self, Sexp},
@@ -605,6 +607,99 @@ proptest! {
             prop_assert!(LockFile::parse(&twice).is_err() && LockFile::parse_lenient(&twice).is_err(), "a key twice: {}", twice);
         }
         laws(&LOCK, v, c, &j)?;
+    }
+}
+
+/// The text with comments, empty lines and other spacing, and its keys in
+/// another order: what a person may write for the same configuration.
+fn another_layout(text: &str, turn: usize) -> String {
+    let mut out = String::from("# a comment\n\n");
+    let mut keys: Vec<&str> = Vec::new();
+    let flush = |keys: &mut Vec<&str>, out: &mut String| {
+        if !keys.is_empty() {
+            let by = turn % keys.len();
+            keys.rotate_left(by);
+        }
+        for line in keys.drain(..) {
+            let (key, value) = line.split_once(" = ").unwrap();
+            out.push_str(&format!("  {key}   =\t{value} # of {key}\n"));
+        }
+    };
+    for line in text.lines() {
+        if line.starts_with('[') || line.is_empty() {
+            flush(&mut keys, &mut out);
+            out.push_str(line);
+            out.push('\n');
+        } else {
+            keys.push(line);
+        }
+    }
+    flush(&mut keys, &mut out);
+    out
+}
+
+// The configuration file (R2.1 criterion 7, P2.1.1). It is the one format
+// that people write, so a layout that is not the canonical one is read; the
+// print of what was read is canonical.
+proptest! {
+    #![proptest_config(dp_testkit::config::cases("roundtrip_dp_toml", 300))]
+
+    #[test]
+    fn project_configuration(
+        v in prop_oneof![gen::config_text::project_config(), gen::config_text::sound_declarations()],
+        turn in any::<usize>(), (at, kind, byte) in change(), j in junk(),
+    ) {
+        let printed = v.print();
+        // parse(print(v)) = v, and print(parse(print(v))) = print(v).
+        let read = ProjectConfig::parse(&printed);
+        prop_assert_eq!(read.as_ref(), Ok(&v), "{}", printed);
+        prop_assert_eq!(read.unwrap().print(), printed.as_str());
+
+        // The same configuration in another layout.
+        let written = another_layout(&printed, turn);
+        let read = ProjectConfig::parse(&written);
+        prop_assert_eq!(read.as_ref(), Ok(&v), "{}", written);
+
+        // Any accepted text t: parse(print(parse(t))) = parse(t). An error
+        // names an offset within the text.
+        for input in [changed(printed.as_bytes(), &at, kind, byte), j, [printed.as_bytes(), b"[[solver]]\n"].concat()] {
+            let Ok(text) = std::str::from_utf8(&input) else { continue };
+            match ProjectConfig::parse(text) {
+                Ok(other) => prop_assert_eq!(ProjectConfig::parse(&other.print()), Ok(other), "{}", text),
+                Err(error) => prop_assert!(error.offset <= text.len(), "{}", error),
+            }
+        }
+
+        // A key twice in a table, and a name that is there twice among the
+        // options, are refused.
+        if let Some(at) = printed.find(" = ") {
+            let start = printed[..at].rfind('\n').map_or(0, |n| n + 1);
+            let end = at + printed[at..].find('\n').unwrap() + 1;
+            let twice = format!("{}{}{}", &printed[..end], &printed[start..end], &printed[end..]);
+            prop_assert!(ProjectConfig::parse(&twice).is_err(), "a key twice: {}", twice);
+        }
+    }
+}
+
+/// The canonical text, once in full: the order of the tables and keys is
+/// part of the format (docs/formats/solver-configuration.abnf).
+#[test]
+fn the_canonical_text_of_declarations() {
+    let text = "[cluster]\naddress = \"tcp://host:7000\"\nbeat_seconds = 0.5\n\n\
+        [portfolio]\nuse = \"hard\"\nfirst_pass = \"cluster\"\n\n\
+        [[solver]]\nname = \"a\"\nprover = \"z3\"\nversion = \"5.3.2\"\nseed = 3\noptions = [\"smt.arith.solver=2\", \"\\\"\\\\\\u0001\"]\n\
+        driver = \"z3_4_12\"\npipeline = [\"inline_trivial\", \"eliminate_epsilon\"]\n\n\
+        [[solver]]\nname = \"b\"\nprover = \"cvc5\"\nversion = \"1.4.1\"\n\n\
+        [[portfolios]]\nname = \"hard\"\nsolvers = [\"b\", \"a\"]\n\n\
+        [[portfolios]]\nname = \"none\"\nsolvers = []\n";
+    let config = ProjectConfig::parse(text).unwrap();
+    assert_eq!(config.print(), text);
+    assert_eq!(config.solver[0].options[1], "\"\\\u{1}");
+    assert_eq!(ProjectConfig::default().print(), "");
+    // An error says where: the byte of a syntax error, the value of a wrong
+    // type, the key that the format does not have.
+    for (text, offset) in [("[[solver]\nname = 1\n", 8), ("[[solver]]\nname = 1\n", 18), ("[portfolio]\nrace = []\n", 12)] {
+        assert_eq!(ProjectConfig::parse(text).unwrap_err().offset, offset, "{text:?}: {}", ProjectConfig::parse(text).unwrap_err());
     }
 }
 
