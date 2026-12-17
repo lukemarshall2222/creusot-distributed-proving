@@ -54,6 +54,9 @@ portfolio-key  = "use" "=" string                     ; the name of a [[portfoli
                / "first_pass" "=" ( %s"\"local\"" / %s"\"cluster\"" )    ; DP_FIRST_PASS
                / "local_member" "=" boolean           ; DP_LOCAL_MEMBER
                / "invalid_answer" "=" ( %s"\"continue\"" / %s"\"stop\"" ) ; DP_INVALID_ANSWER
+               / "hard_after_timeouts" "=" integer    ; 0: every Escalated_Goal is hard; DP_HARD_AFTER_TIMEOUTS
+               / "max_open_jobs" "=" integer          ; at least 1; DP_MAX_OPEN_JOBS
+               / "race_seconds" "=" time              ; 0: follows from the time limit of the call; DP_RACE_SECONDS
 
 sharing        = "[sharing]" *sharing-key             ; not part of this build: both must be false
 sharing-key    = "within_goal" "=" boolean            ; DP_SHARING_WITHIN_GOAL

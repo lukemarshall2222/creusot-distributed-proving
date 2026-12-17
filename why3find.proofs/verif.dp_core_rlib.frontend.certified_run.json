@@ -1,0 +1,17 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_certified_run": { "prover": "alt-ergo", "time": 0.055 },
+      "vc_index_Vec_Call_Global": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_new_Effect": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_new_LogEntry": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_push_Effect": { "prover": "alt-ergo", "time": 0.019 },
+      "vc_push_LogEntry": { "prover": "alt-ergo", "time": 0.023 },
+      "vc_remove_Call": { "prover": "alt-ergo", "time": 0.022 },
+      "vc_reply_of": { "prover": "alt-ergo", "time": 0.021 },
+      "vc_win": { "prover": "alt-ergo", "time": 0.021 },
+      "vc_without_proof": { "prover": "alt-ergo", "time": 0.017 }
+    }
+  }
+}

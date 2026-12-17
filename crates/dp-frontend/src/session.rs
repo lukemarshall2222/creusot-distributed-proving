@@ -37,18 +37,19 @@ use std::{
 use dp_core::{
     cache_key::{self, LookupFields, Validation, ValidationFacts},
     calibration,
-    frontend::{self, CallId, Effect, Evidence, Input, Reply, State},
+    frontend::{self, CallId, Effect, Evidence, Input, Reply, Run, State},
     labels::{Outcome, ProverAnswer},
     machine::{LogEntry, Machine},
+    race::HardnessRule,
     verdict::{self, Label, RemoteFacts, ResultFields, UnpatchedSolver},
 };
 use dp_formats::{
     cache::{Entry, Origin},
-    cluster::{Job, JobKind, Message, Registry, SignedResult, TaskBlob},
+    cluster::{Configuration, Job, JobKind, Message, Registry, SignedResult, TaskBlob},
     dispatch::{DriverAnswer, FromWhy3find, ProverInfo, ProverResult, StrategyStep, ToWhy3find},
     hash::{self, Hash},
     lockfile::{current_platform, Kind, LockFile},
-    proofjson::{DpEntry, InvalidEntry, Place, ReplayFields},
+    proofjson::{ConflictEntry, DpEntry, Place, ReplayFields, RunEntry},
     trace::MessageRef,
 };
 use crate::{
@@ -99,15 +100,33 @@ pub struct Certification {
     pub rules: std::sync::Arc<BTreeSet<String>>,
 }
 
-/// A member of the Portfolio: a Solver_Configuration by name.
+/// A member of the Portfolio: a Solver_Configuration as it was parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Member {
-    pub name: String,
     /// The prover, as `why3find.json` names it.
     pub prover: String,
-    /// The version that the Solver_Configuration pins.
-    pub version: String,
     pub seed: Option<u64>,
+    /// Its name, the version that it pins, and the rest of it.
+    pub config: Configuration,
+}
+
+/// What a run of a call runs: a Solver_Configuration with the prover as the
+/// prover configuration of the project names it (`name@version`). One that
+/// the project does not declare, the call's own prover with or without a
+/// seed, is named after its prover.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Planned {
+    prover: String,
+    seed: Option<u64>,
+    config: Configuration,
+}
+
+impl Planned {
+    /// The same run, whatever the name of the Solver_Configuration.
+    fn runs_the_same(&self, other: &Planned) -> bool {
+        let named = Configuration { name: self.config.name.clone(), ..other.config.clone() };
+        self.prover == other.prover && self.seed == other.seed && self.config == named
+    }
 }
 
 #[derive(Clone)]
@@ -144,8 +163,16 @@ pub struct Config {
     /// call on the Cluster (R2.2). One means no racing.
     pub portfolio_seeds: u64,
     /// The Portfolio: the Solver_Configurations that race on every prover
-    /// call that goes to the Cluster. Empty: the seeds above race.
+    /// call on a Hard_Goal. Empty: portfolio racing is off, and the seeds
+    /// above race.
     pub portfolio: Vec<Member>,
+    /// The hardness rule (R2.2 criterion 1, `<TBD-10>`).
+    pub hardness: HardnessRule,
+    /// How many Jobs of one race are open at most (`<TBD-8>`).
+    pub max_open: usize,
+    /// The time from the start of a race to its deadline (`<TBD-9>`); zero:
+    /// it follows from the time limit of the call and `job_margin`.
+    pub race_limit: Duration,
     /// The first sequential pass goes to the Cluster too.
     pub fast_remote: bool,
     /// The call's own prover also runs here as a member of its race.
@@ -270,8 +297,10 @@ struct Goal {
     outcomes: Vec<Outcome>,
     /// The replay fields of the run that proved the Goal.
     replay: Option<ReplayFields>,
-    /// The runs on the Goal that answered Invalid.
-    invalid: Vec<InvalidEntry>,
+    /// The accepted Results of the Goal that answered Invalid, and those
+    /// that got a proof label.
+    invalid: Vec<RunEntry>,
+    proofs: Vec<ConflictEntry>,
     /// The entry of the Certificate_Store for the label certified.
     certificate: Option<Hash>,
 }
@@ -296,18 +325,44 @@ struct LocalRun {
 
 /// Where a finished run came from, with what a cache entry needs of it.
 enum Source {
-    Local { binary_hash: Hash, mismatch: bool, velocity: u64, local_micros: u64 },
-    Worker { seed: u64, signed: SignedResult, facts: RemoteFacts, prover_id: u64 },
+    Local { result_id: Hash, binary_hash: Hash, mismatch: bool, velocity: u64, local_micros: u64 },
+    /// `seed` is the number of the Job in its race, and `config` the position
+    /// of its Solver_Configuration in the configuration list.
+    Worker { seed: u64, config: u64, signed: SignedResult, facts: RemoteFacts, prover_id: u64 },
     /// A Result_Cache entry; nothing is stored again.
-    Cache { binary_hash: Hash, place: Place, seed: Option<u64>, velocity: Option<u64>, local_micros: Option<u64> },
+    Cache { origin: Origin, binary_hash: Hash, velocity: u64, local_micros: u64 },
+}
+
+/// A Job that was submitted on this connection and has had no Result.
+struct OpenJob {
+    call: CallId,
+    /// Its number in the race.
+    seed: u64,
+    config: u64,
+    planned: Planned,
+    /// The goal path that it names.
+    goal: String,
+    /// The Coordinator was told to cancel it. A Result that was on its way
+    /// is still taken: a late one (R2.2 criteria 18 and 26).
+    cancelled: bool,
+}
+
+/// Which certification of a call: the one for its own run, or the one for
+/// a Job of its race, which can outlive the race.
+type CertKey = (CallId, Option<u64>);
+
+fn cert_key(call: CallId, run: Run) -> CertKey {
+    (call, match run {
+        Run::Own => None,
+        Run::Job(job) => Some(job),
+    })
 }
 
 /// A finished run, from the local machine, a Worker or the Result_Cache.
 struct Finished {
     call: CallId,
-    /// The prover that ran, as why3find names it: the call's prover, or the
-    /// prover of the Portfolio member whose Job this is.
-    prover: String,
+    /// What ran: the call's own prover, or what the Job said.
+    planned: Planned,
     source: Source,
     task_hash: Hash,
     status: Option<u32>,
@@ -347,8 +402,10 @@ pub struct Session<E: Env, W: Why3find> {
     reconnect_at: Option<u64>,
     /// The Printed_Goals that went out on this connection.
     blobs: BTreeSet<Hash>,
-    /// The number of Jobs of a race.
+    /// The length of the configuration list of a Goal that is no Hard_Goal.
     seeds: u64,
+    hardness: HardnessRule,
+    fast_remote: bool,
     /// The operator's word: the Worker registry in use and the revocations.
     /// It is kept when the Coordinator is not reachable: stored Results of
     /// Workers are still checked against it. No Result of a revoked Worker
@@ -374,10 +431,16 @@ pub struct Session<E: Env, W: Why3find> {
     goals: BTreeMap<String, Goal>,
     call_ids: BTreeMap<String, CallId>,
     calls: BTreeMap<CallId, Call>,
-    prints: BTreeMap<(String, String), (Printed, Hash)>,
+    /// Calls that are answered, for the late Results of their races.
+    past: BTreeMap<CallId, Call>,
+    /// The prints of this machine, by Goal, prover and
+    /// Transformation_Pipeline; nothing where Why3 cannot apply the pipeline.
+    prints: BTreeMap<(String, String, Vec<String>), Option<(Printed, Hash)>>,
     local: BTreeMap<CallId, LocalRun>,
-    /// Open Jobs on the Cluster, by Job identifier.
-    jobs: BTreeMap<String, (CallId, u64)>,
+    /// Number of Results of this machine.
+    local_results: u64,
+    /// Jobs on the Cluster without a Result, by Job identifier.
+    jobs: BTreeMap<String, OpenJob>,
     /// Finished runs by the identifier of their open `read-answer` request.
     awaiting: BTreeMap<String, Awaiting>,
     /// (goal, prover) pairs whose Result was labelled proved-standalone;
@@ -414,9 +477,17 @@ pub struct Session<E: Env, W: Why3find> {
     cert_sources: BTreeMap<&'static str, u64>,
     job_margin: u64,
     /// Store entries of certificates whose check the machine has not
-    /// labelled yet, by call.
-    stored: BTreeMap<CallId, Hash>,
+    /// labelled yet.
+    stored: BTreeMap<CertKey, Hash>,
+    /// The runs that reported a proof which has no certificate yet.
+    reported: BTreeMap<CertKey, (ReplayFields, RunEntry)>,
+    /// The classified Goals, and the Hard_Goals among them.
+    classified: (u64, u64),
 }
+
+/// The mark local, where the identifier of a Result or of a Calibration has
+/// the name of a Worker.
+const LOCAL: &str = "local";
 
 /// Identifiers of the runs of certification start here.
 const CERT_BASE: u64 = 1 << 41;
@@ -427,12 +498,14 @@ enum CertStage {
     /// this machine (`run`).
     Producing { run: Option<u64>, job: Option<String>, deadline: u64 },
     /// The checker runs on the certificate.
-    Checking { run: u64, proof: Vec<u8> },
+    Checking { run: u64, proof: Vec<u8>, checker_hash: Hash },
 }
 
 /// One certification of the Goal of a call.
 struct Cert {
     call: CallId,
+    /// The run that asked for it.
+    asked_by: Run,
     gid: String,
     /// The proof producer, as why3find names it, and its executable.
     prover: String,
@@ -553,16 +626,16 @@ impl<E: Env, W: Why3find> Session<E, W> {
             let Some((_, prover)) = provers.iter().find(|(p, _)| solver_name(p) == member.prover) else {
                 return Err(SessionError::Unsupported(format!(
                     "portfolio member {}: {} is not a prover of the project",
-                    member.name, member.prover
+                    member.config.name, member.prover
                 )));
             };
             // The Goal is printed and the answer is read with the prover
             // configuration of this project, so its version is the one that
             // runs.
-            if prover.version != member.version {
+            if prover.version != member.config.version {
                 return Err(SessionError::Unsupported(format!(
                     "portfolio member {}: version {} of {}, and the project has version {}",
-                    member.name, member.version, member.prover, prover.version
+                    member.config.name, member.config.version, member.prover, prover.version
                 )));
             }
         }
@@ -570,27 +643,40 @@ impl<E: Env, W: Why3find> Session<E, W> {
         Ok(())
     }
 
-    /// What Job number `k` of a call runs: the prover, as why3find names
-    /// it, and the seed. Without a Portfolio the Jobs are seeds of the
-    /// call's prover, and number 0 is the seed of the prover configuration.
-    /// The numbers from `seeds` on are those of replacement Jobs (R1.6
-    /// criterion 9): a Job and its replacement run the same.
-    fn member(&self, call_prover: &str, k: u64) -> (String, Option<u64>) {
-        let k = k % self.seeds;
-        match self.portfolio.get(k as usize) {
-            Some(member) => {
-                let prover = self
+    /// The call's own prover as a Solver_Configuration: with the seed of the
+    /// prover configuration, or with `seed`.
+    fn own(&self, prover: &str, seed: Option<u64>) -> Planned {
+        let version = self.provers.as_ref().and_then(|p| p.get(prover)).map(|p| p.version.clone()).unwrap_or_default();
+        let name = match seed {
+            Some(seed) => format!("{prover} seed {seed}"),
+            None => prover.to_string(),
+        };
+        Planned { prover: prover.to_string(), seed, config: Configuration { name, version, ..Configuration::default() } }
+    }
+
+    /// What entry `config` of the configuration list of a race runs: a
+    /// member of the Portfolio on a Hard_Goal, and otherwise the call's own
+    /// prover, where entry 0 has the seed of the prover configuration.
+    fn planned(&self, call_prover: &str, config: u64, hard: bool) -> Planned {
+        let member = if hard { self.portfolio.get(config as usize) } else { None };
+        match member {
+            Some(member) => Planned {
+                prover: self
                     .provers
                     .as_ref()
-                    .and_then(|ps| {
-                        ps.keys().find(|p| p.split_once('@').map_or(p.as_str(), |(n, _)| n) == member.prover)
-                    })
+                    .and_then(|ps| ps.keys().find(|p| solver_name(p) == member.prover))
                     .cloned()
-                    .unwrap_or_else(|| member.prover.clone());
-                (prover, member.seed)
-            }
-            None => (call_prover.to_string(), (k != 0).then_some(k)),
+                    .unwrap_or_else(|| member.prover.clone()),
+                seed: member.seed,
+                config: member.config.clone(),
+            },
+            None => self.own(call_prover, (config != 0).then_some(config)),
         }
+    }
+
+    /// The call, also when it has its answer.
+    fn call(&self, id: CallId) -> Option<&Call> {
+        self.calls.get(&id).or_else(|| self.past.get(&id))
     }
 
     fn prover(&self, name: &str) -> Result<&Prover, SessionError> {
@@ -631,16 +717,35 @@ impl<E: Env, W: Why3find> Session<E, W> {
 
     /// `print_local` of the Goal for the prover's Driver, with its Task_Hash.
     fn print_local(&mut self, gid: &str, prover: &str) -> Result<(Printed, Hash), SessionError> {
-        let key = (gid.to_string(), prover.to_string());
+        match self.print_after(gid, prover, &[])? {
+            Some(print) => Ok(print),
+            None => Err(SessionError::Bridge(BridgeError::Protocol(format!("no print of goal {gid} for {prover}")))),
+        }
+    }
+
+    /// `print_local` of the Goal after a Transformation_Pipeline. Nothing
+    /// when Why3 cannot apply the pipeline to the Goal.
+    fn print_after(&mut self, gid: &str, prover: &str, pipeline: &[String]) -> Result<Option<(Printed, Hash)>, SessionError> {
+        let key = (gid.to_string(), prover.to_string(), pipeline.to_vec());
         if !self.prints.contains_key(&key) {
             let t = Instant::now();
-            let printed = self.bridge.print(gid, prover, &[])?;
+            let printed = match self.bridge.print(gid, prover, pipeline) {
+                Ok(printed) => Some(printed),
+                Err(BridgeError::Refused(reason)) if !pipeline.is_empty() => {
+                    eprintln!("dp-frontend: goal {gid}: the pipeline {pipeline:?} does not apply: {reason}");
+                    None
+                }
+                Err(e) => return Err(e.into()),
+            };
             *self.spent.entry("print").or_default() += t.elapsed();
             // The Driver is identified by why3find's digest of the prover
-            // configuration and driver files; no further transformations.
+            // configuration and driver files.
             let digest = self.prover(prover)?.info.digest.clone();
-            let task_hash = hash::task_hash(&printed.bytes, digest.as_bytes(), b"");
-            self.prints.insert(key.clone(), (printed, task_hash));
+            let print = printed.map(|printed| {
+                let task_hash = hash::task_hash(&printed.bytes, digest.as_bytes(), &hash::pipeline_hash(pipeline));
+                (printed, task_hash)
+            });
+            self.prints.insert(key.clone(), print);
         }
         Ok(self.prints[&key].clone())
     }
@@ -652,22 +757,19 @@ impl<E: Env, W: Why3find> Session<E, W> {
         call: CallId,
         answer: ProverAnswer,
         task_hash: Hash,
+        planned: &Planned,
         result_prover: &str,
         binary_hash: Hash,
         mismatch: bool,
     ) -> Result<Evidence, SessionError> {
-        let (gid, prover) = {
-            let c = &self.calls[&call];
-            (c.gid.clone(), c.prover.clone())
+        let Some(gid) = self.call(call).map(|c| c.gid.clone()) else {
+            return Err(SessionError::Bridge(BridgeError::Protocol(format!("a run of the unknown call {call}"))));
         };
-        // The local print for the prover that ran, when the project has it:
-        // a Portfolio member may be another prover than the call's.
-        let printer = if self.provers.as_ref().is_some_and(|p| p.contains_key(result_prover)) {
-            result_prover.to_string()
-        } else {
-            prover
+        // The local print for what was to run.
+        let (tasks, local_task_hash) = match self.print_after(&gid, &planned.prover, &planned.config.pipeline)? {
+            Some((printed, hash)) => (u64::from(printed.tasks), hash),
+            None => (0, Hash([0; 32])),
         };
-        let (printed, local_task_hash) = self.print_local(&gid, &printer)?;
         // The prover and version of the Result's Solver_Configuration: the
         // pinned ones of the prover that the Result names, if the project
         // has it.
@@ -689,7 +791,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 binary_hash: core_hash(binary_hash),
             },
             local_task_hash: core_hash(local_task_hash),
-            task_count: u64::from(printed.tasks),
+            task_count: tasks,
             binary_mismatch: mismatch,
         })
     }
@@ -697,15 +799,11 @@ impl<E: Env, W: Why3find> Session<E, W> {
     // ---- The Result_Cache (R7.5) -------------------------------------------
 
     /// The lookup fields of the run description of a run on the Goal of a
-    /// call (R7.5 criterion 1): the call's own prover, or the prover and
-    /// seed of a Portfolio member.
-    fn lookup_fields(&mut self, call: CallId, prover: &str, seed: Option<u64>) -> Result<LookupFields, SessionError> {
-        let (gid, micros) = {
-            let c = &self.calls[&call];
-            (c.gid.clone(), c.micros)
-        };
-        let prover = prover.to_string();
-        let (_, task_hash) = self.print_local(&gid, &prover)?;
+    /// call (R7.5 criterion 1). Nothing when the Goal has no print for it.
+    fn lookup_fields(&mut self, call: CallId, planned: &Planned) -> Result<Option<LookupFields>, SessionError> {
+        let Some((gid, micros)) = self.call(call).map(|c| (c.gid.clone(), c.micros)) else { return Ok(None) };
+        let prover = planned.prover.clone();
+        let Some((_, task_hash)) = self.print_after(&gid, &prover, &planned.config.pipeline)? else { return Ok(None) };
         let goal = &self.goals[&gid];
         let goal_path = dp_formats::sexp::print(&dp_formats::sexp::Sexp::list([
             dp_formats::sexp::Sexp::atom(&goal.file),
@@ -715,19 +813,23 @@ impl<E: Env, W: Why3find> Session<E, W> {
         ]));
         let p = self.prover(&prover)?;
         let name = p.info.prover.split_once('@').map_or(p.info.prover.as_str(), |(n, _)| n);
-        Ok(LookupFields {
+        Ok(Some(LookupFields {
             goal_path,
             task_hash: core_hash(task_hash),
             driver: p.info.digest.clone().into_bytes(),
-            pipeline: Vec::new(),
+            pipeline: planned.config.pipeline_hash(),
             prover: name.as_bytes().to_vec(),
             version: p.version.clone().into_bytes(),
-            seed,
+            seed: planned.seed,
             micros,
             import_mark: false,
-            // The option list is the command line of the prover configuration.
-            options: vec![p.info.command.clone().into_bytes()],
-        })
+            // The command line of the prover configuration, and the option
+            // list of the Solver_Configuration.
+            options: std::iter::once(&p.info.command)
+                .chain(&planned.config.options)
+                .map(|o| o.clone().into_bytes())
+                .collect(),
+        }))
     }
 
     /// Looks the run description of a call up in the Result_Cache. A hit is
@@ -738,34 +840,53 @@ impl<E: Env, W: Why3find> Session<E, W> {
         if !self.use_cache {
             return Ok(None);
         }
-        let call_prover = self.calls[&call].prover.clone();
-        if self.portfolio.is_empty() {
-            return Ok(self.cache_entry(call, &call_prover, None)?.map(|(input, finished, _)| (input, finished)));
-        }
-        // With a Portfolio, a call is a race of its members. A stored proof
-        // of any member answers it. Stored non-proofs answer it only if
-        // every member has one: otherwise the members without one may
-        // still prove the Goal, and the race runs.
-        let mut members: Vec<(String, Option<u64>)> = Vec::new();
-        for k in 0..self.portfolio.len() as u64 {
-            let member = self.member(&call_prover, k);
-            if !members.contains(&member) {
-                members.push(member);
+        // A stored proof of anything that could run for the call answers
+        // it. Stored non-proofs answer it only if each run that it would
+        // get has one: one without could still prove the Goal.
+        let (would_run, others) = self.candidates(call);
+        let (mut first, mut missing) = (None, false);
+        for (planned, needed) in would_run.iter().map(|p| (p, true)).chain(others.iter().map(|p| (p, false))) {
+            match self.cache_entry(call, planned)? {
+                Some((input, finished, DriverAnswer::Valid)) => return Ok(Some((input, finished))),
+                Some((input, finished, _)) if needed => first = first.or(Some((input, finished))),
+                Some(_) => {}
+                None => missing |= needed,
             }
         }
-        let mut hits = Vec::new();
-        for (prover, seed) in &members {
-            if let Some(hit) = self.cache_entry(call, prover, *seed)? {
-                if hit.2 == DriverAnswer::Valid {
-                    return Ok(Some((hit.0, hit.1)));
-                }
-                hits.push(hit);
+        Ok(first.filter(|_| !missing))
+    }
+
+    /// What would run for the call if the Result_Cache had nothing, and what
+    /// else could run for a call on its Goal in this Session.
+    fn candidates(&self, call: CallId) -> (Vec<Planned>, Vec<Planned>) {
+        let c = &self.calls[&call];
+        let own = vec![self.own(&c.prover, None)];
+        let state = self.state();
+        let derived: Vec<Planned> = (0..self.seeds).map(|k| self.planned(&c.prover, k, false)).collect();
+        let portfolio: Vec<Planned> = (0..self.portfolio.len() as u64).map(|k| self.planned(&c.prover, k, true)).collect();
+        let goal = self.goals[&c.gid].id;
+        let (escalated, hard) = (state.routes.escalated.contains(&goal), state.hard.contains(&goal));
+        let here = strategy_step(c.step) == frontend::StrategyStep::Fast && !self.fast_remote && !escalated;
+        let would_run = if !state.cluster || here {
+            own
+        } else if portfolio.is_empty() || (escalated && !hard) {
+            derived.clone()
+        } else if hard || self.hardness == HardnessRule::EveryEscalated {
+            portfolio.clone()
+        } else {
+            // Its classification comes with its escalation.
+            derived.iter().chain(&portfolio).cloned().collect()
+        };
+        let mut others: Vec<Planned> = Vec::new();
+        for planned in derived.into_iter().chain(portfolio) {
+            // Without a Portfolio the seeds of a race are looked up only
+            // for a race.
+            let of_a_race = planned.seed.is_some() && self.portfolio.is_empty();
+            if !of_a_race && !would_run.iter().chain(&others).any(|p| p.runs_the_same(&planned)) {
+                others.push(planned);
             }
         }
-        if hits.len() == members.len() {
-            return Ok(hits.into_iter().next().map(|(input, finished, _)| (input, finished)));
-        }
-        Ok(None)
+        (would_run, others)
     }
 
     /// The Result_Cache entry of one run description, as a cache-hit input,
@@ -773,11 +894,11 @@ impl<E: Env, W: Why3find> Session<E, W> {
     fn cache_entry(
         &mut self,
         call: CallId,
-        prover: &str,
-        seed: Option<u64>,
+        planned: &Planned,
     ) -> Result<Option<(Input, Finished, DriverAnswer)>, SessionError> {
-        let prover = prover.to_string();
-        let wanted = cache_key::encode_key(&self.lookup_fields(call, &prover, seed)?);
+        let prover = planned.prover.clone();
+        let Some(fields) = self.lookup_fields(call, planned)? else { return Ok(None) };
+        let wanted = cache_key::encode_key(&fields);
         let path = result_cache::file(&self.dir, &formats_atoms(&wanted));
         let miss = |reason: &str| {
             eprintln!("dp-frontend: Result_Cache entry {} is a miss: {reason}", path.display());
@@ -809,7 +930,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
             imports: 0,
             imports_hash: core_hash(entry.imports_hash),
             recomputed_imports_hash: core_hash(empty),
-            local: entry.origin == Origin::Local,
+            local: matches!(entry.origin, Origin::Local { .. }),
         };
         let pins = self.pins(&[Kind::UnpatchedSolver, Kind::SharingSolver]);
         match cache_key::validate_entry(&facts, &pins) {
@@ -827,11 +948,11 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 return Ok(None);
             }
         }
-        let (_, local_task_hash) = self.print_local(&gid, &prover)?;
+        let Some((_, local_task_hash)) = self.print_after(&gid, &prover, &planned.config.pipeline)? else { return Ok(None) };
         // A stored Worker Result is checked again with the registry of this
         // Session (criterion 4).
         let (task_hash, result_prover, remote) = match &entry.origin {
-            Origin::Local => (local_task_hash, prover.clone(), None),
+            Origin::Local { .. } => (local_task_hash, prover.clone(), None),
             Origin::Worker(signed) => {
                 // The Worker signed its run, not the answer field of the
                 // entry: the answer is what the pinned driver reads from
@@ -859,31 +980,20 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     return Ok(None);
                 }
                 let facts =
-                    accept::stored_result_facts(signed, &self.authority, &prover, seed, micros, &entry);
+                    accept::stored_result_facts(signed, &self.authority, &prover, planned.seed, &planned.config, micros, &entry);
                 (signed.fields.task_hash, signed.fields.prover.clone(), Some(facts))
             }
         };
         let evidence =
-            self.evidence(call, core_answer(entry.answer), task_hash, &result_prover, entry.binary_hash, false)?;
+            self.evidence(call, core_answer(entry.answer), task_hash, planned, &result_prover, entry.binary_hash, false)?;
         let finished = Finished {
             call,
-            prover: prover.clone(),
-            // Where the stored run took place, for the replay fields.
-            source: match &entry.origin {
-                Origin::Local => Source::Cache {
-                    binary_hash: entry.binary_hash,
-                    place: Place::Local,
-                    seed: None,
-                    velocity: Some(entry.velocity),
-                    local_micros: Some(entry.local_micros),
-                },
-                Origin::Worker(signed) => Source::Cache {
-                    binary_hash: entry.binary_hash,
-                    place: Place::Worker(signed.fields.worker.clone()),
-                    seed: signed.fields.seed,
-                    velocity: Some(signed.fields.velocity),
-                    local_micros: Some(signed.fields.local_micros),
-                },
+            planned: planned.clone(),
+            source: Source::Cache {
+                origin: entry.origin.clone(),
+                binary_hash: entry.binary_hash,
+                velocity: entry.velocity,
+                local_micros: entry.local_micros,
             },
             task_hash,
             status: None,
@@ -900,19 +1010,13 @@ impl<E: Env, W: Why3find> Session<E, W> {
         if !self.use_cache || matches!(answer, ProverAnswer::Failure | ProverAnswer::HighFailure) {
             return Ok(());
         }
-        // The run description is that of the run: the prover that ran,
-        // and the seed of its Solver_Configuration.
-        let seed = match &finished.source {
-            Source::Worker { signed, .. } => signed.fields.seed,
-            _ => None,
-        };
         let (binary_hash, velocity, local_micros, origin) = match &finished.source {
             Source::Cache { .. } => return Ok(()),
-            Source::Local { binary_hash, mismatch, velocity, local_micros } => {
+            Source::Local { result_id, binary_hash, mismatch, velocity, local_micros } => {
                 if *mismatch {
                     return Ok(());
                 }
-                (*binary_hash, *velocity, *local_micros, Origin::Local)
+                (*binary_hash, *velocity, *local_micros, Origin::Local { result_id: Some(*result_id) })
             }
             // The Calibration and the local limit that the Worker signed.
             Source::Worker { signed, .. } => (
@@ -922,11 +1026,9 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 Origin::Worker(signed.clone()),
             ),
         };
-        if !self.calls.contains_key(&finished.call) {
-            return Ok(());
-        }
-        let lookup =
-            formats_atoms(&cache_key::encode_key(&self.lookup_fields(finished.call, &finished.prover, seed)?));
+        // The run description is that of what ran.
+        let Some(fields) = self.lookup_fields(finished.call, &finished.planned)? else { return Ok(()) };
+        let lookup = formats_atoms(&cache_key::encode_key(&fields));
         let entry = Entry {
             lookup,
             binary_hash,
@@ -1006,9 +1108,9 @@ impl<E: Env, W: Why3find> Session<E, W> {
 
     /// Sends a Job, after its Printed_Goal if that has not gone out on this
     /// connection yet.
-    fn send_job(&mut self, peer: Peer, job: Job, driver: &[u8], goal: &[u8]) {
+    fn send_job(&mut self, peer: Peer, job: Job, driver: &[u8], pipeline: Vec<u8>, goal: &[u8]) {
         if self.blobs.insert(job.task_hash) {
-            self.trace.send(&mut self.env, peer, &Message::Blob(TaskBlob { driver: driver.to_vec(), goal: goal.to_vec() }));
+            self.trace.send(&mut self.env, peer, &Message::Blob(TaskBlob { driver: driver.to_vec(), pipeline, goal: goal.to_vec() }));
         }
         self.trace.send(&mut self.env, peer, &Message::Submit(job));
     }
@@ -1016,14 +1118,15 @@ impl<E: Env, W: Why3find> Session<E, W> {
     /// The Coordinator needs a Printed_Goal again: one of this Session's
     /// prints, or the reference of a certification.
     fn blob_requested(&mut self, peer: Peer, wanted: Hash) {
-        let print = self.prints.iter().find(|(_, (_, hash))| *hash == wanted).and_then(|((_, prover), (printed, _))| {
+        let print = self.prints.iter().find_map(|((_, prover, pipeline), print)| {
+            let (printed, _) = print.as_ref().filter(|(_, hash)| *hash == wanted)?;
             let driver = self.provers.as_ref()?.get(prover)?.info.digest.clone().into_bytes();
-            Some(TaskBlob { driver, goal: printed.bytes.clone() })
+            Some(TaskBlob { driver, pipeline: hash::pipeline_hash(pipeline), goal: printed.bytes.clone() })
         });
         let certified = || {
             self.certs
                 .iter()
-                .map(|c| TaskBlob { driver: c.driver.clone(), goal: c.goal.clone() })
+                .map(|c| TaskBlob { driver: c.driver.clone(), pipeline: Vec::new(), goal: c.goal.clone() })
                 .find(|blob| blob.task_hash() == wanted)
         };
         if let Some(blob) = print.or_else(certified) {
@@ -1031,40 +1134,50 @@ impl<E: Env, W: Why3find> Session<E, W> {
         }
     }
 
-    fn submit(&mut self, call: CallId, seed: u64) -> Result<(), SessionError> {
-        let (gid, prover_name, micros) = {
+    /// Whether the race of a Job goes on: also when the Job was cancelled at
+    /// the Race deadline, and the race waits for a certificate.
+    fn waits(&self, job: &OpenJob) -> bool {
+        self.state.as_ref().is_some_and(|s| s.calls.iter().any(|c| c.rid == job.call))
+    }
+
+    /// Submits Job number `seed` of the race of a call, with entry `config`
+    /// of its configuration list, exactly as the project declares it (R2.1
+    /// criterion 6).
+    fn submit(&mut self, call: CallId, seed: u64, config: u64, hard: bool) -> Result<(), SessionError> {
+        let (gid, call_prover, micros) = {
             let c = &self.calls[&call];
             (c.gid.clone(), c.prover.clone(), c.micros)
         };
-        // `seed` is the number of the Job in its race.
-        let (prover_name, solver_seed) = self.member(&prover_name, seed);
-        let (printed, task_hash) = self.print_local(&gid, &prover_name)?;
-        if printed.tasks != 1 {
-            // This member's driver does not print the Goal as one task.
+        let planned = self.planned(&call_prover, config, hard);
+        let print = self.print_after(&gid, &planned.prover, &planned.config.pipeline)?;
+        let Some((printed, task_hash)) = print.filter(|(printed, _)| printed.tasks == 1) else {
+            // This member does not print the Goal as one task.
             let now = self.now();
             self.inputs.push_back((Input::JobNotRun { now, rid: call, seed }, None));
             return Ok(());
-        }
+        };
         let (goal, goal_hash) = self.goal_version(&gid);
-        let prover = self.prover(&prover_name)?;
+        let prover = self.prover(&planned.prover)?;
         let driver = prover.info.digest.clone().into_bytes();
         let job = Job {
             kind: JobKind::Prove,
             job_id: format!("{}/{call}/{seed}", self.session_id),
-            goal,
+            goal: goal.clone(),
             goal_hash,
-            prover: prover_name.clone(),
-            binaries: self.lock.listed(solver_name(&prover_name), &prover.version),
+            prover: planned.prover.clone(),
+            binaries: self.lock.listed(solver_name(&planned.prover), &prover.version),
             task_hash,
             extension: prover.info.extension.clone(),
             micros,
-            seed: solver_seed,
+            seed: planned.seed,
+            config: planned.config.clone(),
         };
         let job_id = job.job_id.clone();
         // A failed send shows up as a closed connection.
         if let Some(peer) = self.coordinator() {
-            self.send_job(peer, job, &driver, &printed.bytes);
-            self.jobs.insert(job_id, (call, seed));
+            let pipeline = planned.config.pipeline_hash();
+            self.send_job(peer, job, &driver, pipeline, &printed.bytes);
+            self.jobs.insert(job_id, OpenJob { call, seed, config, planned, goal, cancelled: false });
         }
         Ok(())
     }
@@ -1154,7 +1267,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 Ok(())
             }
             Effect::StartLocal { rid } => self.start_local(rid),
-            Effect::Submit { rid, seed } => self.submit(rid, seed),
+            Effect::Submit { rid, seed, config, hard } => self.submit(rid, seed, config, hard),
             Effect::CancelLocal { rid } => {
                 if self.local.remove(&rid).is_some() {
                     self.env.kill(rid);
@@ -1163,14 +1276,19 @@ impl<E: Env, W: Why3find> Session<E, W> {
             }
             Effect::CancelJob { rid, seed } => {
                 let job_id = format!("{}/{rid}/{seed}", self.session_id);
-                if self.jobs.remove(&job_id).is_some() {
+                if let Some(job) = self.jobs.get_mut(&job_id).filter(|job| !job.cancelled) {
+                    job.cancelled = true;
                     if let Some(peer) = &self.cluster {
                         self.trace.send(&mut self.env, *peer, &Message::Cancel { job_id });
                     }
                 }
                 Ok(())
             }
-            Effect::Certify { rid, local } => self.cert_begin(rid, local),
+            Effect::Certify { rid, run, local } => self.cert_begin(rid, run, local),
+            Effect::CancelCertificate { rid, run } => {
+                self.cert_abort(rid, run);
+                Ok(())
+            }
             Effect::Beat => {
                 if let Some(peer) = self.cluster {
                     // Without a welcome, the hello may have been lost.
@@ -1194,9 +1312,6 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 Ok(())
             }
             Effect::Answer { rid, reply } => {
-                // A call that is answered while its Goal is being certified
-                // was cancelled.
-                self.cert_abort(rid);
                 let Some(call) = self.calls.remove(&rid) else { return Ok(()) };
                 self.call_ids.remove(&call.rid);
                 // The time of the run that settled the call, if this step
@@ -1209,9 +1324,13 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     Reply::Failed => ProverResult::Failed,
                     Reply::NoResult => ProverResult::NoResult,
                 };
-                let answer = ToWhy3find::Answer { rid: call.rid, result };
-                if self.matrix.open.get(&call.gid).is_some_and(|n| *n > 0) {
-                    self.matrix.held.push((call.gid, answer));
+                let answer = ToWhy3find::Answer { rid: call.rid.clone(), result };
+                let measured = self.matrix.open.get(&call.gid).is_some_and(|n| *n > 0);
+                let gid = call.gid.clone();
+                // Results of its race that are still to come are for it.
+                self.past.insert(rid, call);
+                if measured {
+                    self.matrix.held.push((gid, answer));
                     return Ok(());
                 }
                 Ok(self.bridge.send(&answer)?)
@@ -1230,17 +1349,18 @@ impl<E: Env, W: Why3find> Session<E, W> {
 
     fn cert_finish(&mut self, cert: Cert) {
         let now = self.now();
-        self.inputs.push_back((Input::Certificate { now, rid: cert.call, facts: cert.facts }, None));
+        self.inputs.push_back((Input::Certificate { now, rid: cert.call, run: cert.asked_by, facts: cert.facts }, None));
     }
 
     fn cert_index(&self, task_hash: Hash) -> PathBuf {
         self.dir.join(".dp-certs").join("by-task").join(task_hash.to_hex())
     }
 
-    /// Starts the certification of the Goal of a call.
+    /// Starts the certification of the Goal of a call, which `asked_by` asks
+    /// for.
     /// `local`: the proof producer runs on this machine, also when there is
     /// a Cluster (R1.2 criterion 8).
-    fn cert_begin(&mut self, call: CallId, local: bool) -> Result<(), SessionError> {
+    fn cert_begin(&mut self, call: CallId, asked_by: Run, local: bool) -> Result<(), SessionError> {
         let facts = verdict::CheckFacts {
             produced: false,
             checker_pinned: false,
@@ -1252,7 +1372,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
         };
         let now = self.now();
         let refuse = |session: &mut Self| {
-            session.inputs.push_back((Input::Certificate { now, rid: call, facts }, None));
+            session.inputs.push_back((Input::Certificate { now, rid: call, run: asked_by, facts }, None));
             Ok(())
         };
         let Some((gid, micros)) = self.calls.get(&call).map(|c| (c.gid.clone(), c.micros)) else {
@@ -1294,6 +1414,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
         }
         let mut cert = Cert {
             call,
+            asked_by,
             gid,
             prover,
             exe,
@@ -1339,7 +1460,10 @@ impl<E: Env, W: Why3find> Session<E, W> {
             let (goal, goal_hash) = self.goal_version(&cert.gid);
             let job = Job {
                 kind: JobKind::Certify,
-                job_id: format!("{}/cert/{}", self.session_id, cert.call),
+                job_id: match cert.asked_by {
+                    Run::Own => format!("{}/cert/{}", self.session_id, cert.call),
+                    Run::Job(job) => format!("{}/cert/{}/{job}", self.session_id, cert.call),
+                },
                 goal,
                 goal_hash,
                 prover: cert.prover.clone(),
@@ -1353,9 +1477,10 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 extension: cert.extension.clone(),
                 micros: cert.micros,
                 seed: None,
+                config: self.own(&cert.prover, None).config,
             };
             let job_id = job.job_id.clone();
-            self.send_job(peer, job, &cert.driver, &cert.goal);
+            self.send_job(peer, job, &cert.driver, Vec::new(), &cert.goal);
             let deadline = self.now().saturating_add(2 * cert.micros).saturating_add(self.job_margin);
             cert.stage = CertStage::Producing { run: None, job: Some(job_id), deadline };
             return Ok(());
@@ -1440,8 +1565,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
             output_limit: 1 << 16,
         };
         self.env.start(run, &exe, &spec)?;
-        cert.stage = CertStage::Checking { run, proof };
-        self.stored.insert(cert.call, checker_hash);
+        cert.stage = CertStage::Checking { run, proof, checker_hash };
         self.certs.push(cert);
         Ok(())
     }
@@ -1460,8 +1584,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 *self.cert_sources.entry("produced here").or_insert(0) += 1;
                 self.cert_produced(cert, (!done.timed_out).then_some(done.output))
             }
-            CertStage::Checking { proof, .. } => {
-                let checker_hash = self.stored.remove(&cert.call);
+            CertStage::Checking { proof, checker_hash, .. } => {
                 // What the checker did is read by the checker-output table
                 // of the TCB_Document. An acceptance with steps taken on
                 // trust is an acceptance of a certificate that is not
@@ -1486,8 +1609,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
                         if done.timed_out { "its time limit ended".to_string() } else { format!("{said:?}") }
                     );
                 }
-                if let (true, Some(checker_hash), Some(certification)) =
-                    (outcome == dp_cert::CheckerOutcome::Accept, checker_hash, self.certification.clone())
+                if let (true, Some(certification)) =
+                    (outcome == dp_cert::CheckerOutcome::Accept, self.certification.clone())
                 {
                     let certificate = dp_cert::Certificate {
                         goal: cert.goal.clone(),
@@ -1503,7 +1626,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     match certificate.store(&self.dir.join(".dp-certs"), &mut |dir, files| env.write_dir(dir, files)) {
                         Ok(content) => {
                             cert.facts.stored = true;
-                            self.stored.insert(cert.call, content);
+                            self.stored.insert(cert_key(cert.call, cert.asked_by), content);
                             // For later Sessions: the certificate of this print.
                             let index = self.cert_index(cert.task_hash);
                             let _ = self.env.write_file(&index, content.to_hex().as_bytes());
@@ -1562,9 +1685,10 @@ impl<E: Env, W: Why3find> Session<E, W> {
         Ok(())
     }
 
-    /// The call of a certification was answered without it: stop its runs.
-    fn cert_abort(&mut self, call: CallId) {
-        let Some(at) = self.certs.iter().position(|c| c.call == call) else { return };
+    /// Nothing waits for a certification any more: stop its runs.
+    fn cert_abort(&mut self, call: CallId, asked_by: Run) {
+        self.stored.remove(&cert_key(call, asked_by));
+        let Some(at) = self.certs.iter().position(|c| c.call == call && c.asked_by == asked_by) else { return };
         let cert = self.certs.remove(at);
         match cert.stage {
             CertStage::Producing { run, job, .. } => {
@@ -1577,7 +1701,6 @@ impl<E: Env, W: Why3find> Session<E, W> {
             }
             CertStage::Checking { run, .. } => self.env.kill(run),
         }
-        self.stored.remove(&call);
     }
 
     // ---- Corpus export ------------------------------------------------------
@@ -1764,45 +1887,126 @@ impl<E: Env, W: Why3find> Session<E, W> {
         Ok(())
     }
 
+    /// The replay fields of a finished run (R2.3 criterion 1), and the run
+    /// as the conflict field and the Invalid field name it.
+    fn described(&self, finished: &Finished, micros: u64) -> Result<(ReplayFields, RunEntry), SessionError> {
+        let p = self.prover(&finished.planned.prover)?;
+        let of = |worker: &str, binary: &Hash, velocity: u64| {
+            hash::calibration_id(worker, &finished.planned.prover, binary, velocity)
+        };
+        let signed = |r: &SignedResult| {
+            (Some(r.fields.result_id), r.fields.binary_hash, Place::Worker(r.fields.worker.clone()), r.fields.calibration_id)
+        };
+        let ((result_id, binary_hash, place, calibration_id), velocity, local_micros) = match &finished.source {
+            Source::Local { result_id, binary_hash, velocity, local_micros, .. } => {
+                ((Some(*result_id), *binary_hash, Place::Local, of(LOCAL, binary_hash, *velocity)), *velocity, *local_micros)
+            }
+            Source::Worker { signed: r, .. } => (signed(r), r.fields.velocity, r.fields.local_micros),
+            // The Result as it was accepted first.
+            Source::Cache { origin: Origin::Worker(r), .. } => (signed(r), r.fields.velocity, r.fields.local_micros),
+            Source::Cache { origin: Origin::Local { result_id }, binary_hash, velocity, local_micros } => {
+                ((*result_id, *binary_hash, Place::Local, of(LOCAL, binary_hash, *velocity)), *velocity, *local_micros)
+            }
+        };
+        let prover = solver_name(&p.info.prover).to_string();
+        let config = Configuration { version: p.version.clone(), ..finished.planned.config.clone() };
+        let run = RunEntry {
+            result_id,
+            config: config.name.clone(),
+            prover: prover.clone(),
+            version: p.version.clone(),
+            binary_hash,
+            place: place.clone(),
+            lemma_dependent: false,
+        };
+        let replay = ReplayFields {
+            task_hash: finished.task_hash,
+            result_id,
+            driver: p.info.digest.clone().into_bytes(),
+            prover,
+            seed: finished.planned.seed,
+            config,
+            binary_hash,
+            place,
+            calibration_id: Some(calibration_id),
+            velocity: Some(velocity),
+            local_micros: Some(local_micros),
+            reference_micros: micros,
+        };
+        Ok((replay, run))
+    }
+
+    /// The run whose reported proof a certificate is for: the first one, in
+    /// the order of the race, of those that waited for it. They wait no more.
+    fn certified_run(&mut self, call: CallId, run: Run) -> Option<(ReplayFields, RunEntry)> {
+        let of_jobs = run != Run::Own;
+        let keys: Vec<CertKey> =
+            self.reported.keys().filter(|(c, job)| *c == call && job.is_some() == of_jobs).copied().collect();
+        let mut first = None;
+        for key in keys {
+            let reported = self.reported.remove(&key);
+            first = first.or(reported);
+        }
+        first
+    }
+
     /// Acts on what the machine decided about a run: counts, the record
     /// file, the legacy-cache set and the Result_Cache.
     fn logged(&mut self, entry: LogEntry, input: &Input, finished: &Option<Finished>) -> Result<(), SessionError> {
-        let (call, name) = match entry {
+        let (call, label, name) = match entry {
             LogEntry::Discarded => return Ok(()),
-            LogEntry::Proved { call } => (call, "proved-standalone".to_string()),
-            LogEntry::Certified { call } => {
-                *self.counts.entry("certified".to_string()).or_insert(0) += 1;
-                let content = self.stored.remove(&call);
-                if let Some(gid) = self.calls.get(&call).map(|c| c.gid.clone()) {
-                    if let Some(goal) = self.goals.get_mut(&gid) {
+            LogEntry::Classified { hard, .. } => {
+                self.classified.0 += 1;
+                self.classified.1 += u64::from(hard);
+                return Ok(());
+            }
+            LogEntry::Proved { call } => (call, Some(Label::ProvedStandalone), "proved-standalone".to_string()),
+            LogEntry::Certified { call } => (call, Some(Label::Certified), "certified".to_string()),
+            LogEntry::Lost { call, outcome } => (call, Some(Label::NonProof(outcome)), outcome_name(outcome).to_string()),
+            LogEntry::Late { call, label } => (call, Some(label), format!("late {}", label_name(label))),
+            LogEntry::Rejected { call, reason } => {
+                if let Some(c) = self.call(call) {
+                    eprintln!("dp-frontend: Result of {} for goal {} discarded: {reason:?}", c.prover, c.gid);
+                }
+                (call, None, "discarded".to_string())
+            }
+        };
+        let late = matches!(entry, LogEntry::Late { .. });
+        *self.counts.entry(name.clone()).or_insert(0) += 1;
+        let Some(c) = self.call(call) else { return Ok(()) };
+        let (gid, prover, step, micros) = (c.gid.clone(), c.prover.clone(), c.step, c.micros);
+        if let (true, Some(label)) = (late, label) {
+            eprintln!(
+                "dp-frontend: goal {gid}: a late Result is labelled {}; the Verdict of the Goal stays",
+                label_name(label)
+            );
+        }
+        // A certification ended: the label is for the runs that waited.
+        if let Input::Certificate { run, .. } = input {
+            let content = self.stored.remove(&cert_key(call, *run));
+            let reported = self.certified_run(call, *run);
+            let Some(goal) = self.goals.get_mut(&gid) else { return Ok(()) };
+            match label {
+                Some(Label::Certified) => {
+                    if let Some((replay, run)) = reported {
+                        goal.proofs.push(ConflictEntry { said: label_name(Label::Certified).to_string(), run });
+                        if !late && goal.replay.is_none() {
+                            goal.replay = Some(replay);
+                        }
+                    }
+                    if !late {
                         goal.certificate = content;
                     }
                 }
-                return Ok(());
+                // checked-incomplete when the checker accepted and the
+                // certificate has a trusted step or is not stored (R7.2
+                // criterion 5).
+                Some(Label::NonProof(outcome)) if !late => goal.outcomes.push(outcome),
+                _ => {}
             }
-            LogEntry::Lost { call, outcome } => (call, outcome_name(outcome).to_string()),
-            LogEntry::Rejected { call, reason } => {
-                if let Some(c) = self.calls.get(&call) {
-                    eprintln!("dp-frontend: Result of {} for goal {} discarded: {reason:?}", c.prover, c.gid);
-                }
-                (call, "discarded".to_string())
-            }
-        };
-        *self.counts.entry(name.clone()).or_insert(0) += 1;
-        // The outcome of a certificate that gave no proof label is an
-        // outcome of its Goal: checked-incomplete when the checker
-        // accepted and the certificate has a trusted step or is not stored
-        // (R7.2 criterion 5). It comes with no run.
-        if let (LogEntry::Lost { outcome, .. }, Input::Certificate { .. }) = (&entry, input) {
-            if let Some(gid) = self.calls.get(&call).map(|c| c.gid.clone()) {
-                if let Some(goal) = self.goals.get_mut(&gid) {
-                    goal.outcomes.push(*outcome);
-                }
-            }
+            return Ok(());
         }
         let Some(finished) = finished else { return Ok(()) };
-        let Some(c) = self.calls.get(&call) else { return Ok(()) };
-        let (gid, prover, step, micros) = (c.gid.clone(), c.prover.clone(), c.step, c.micros);
         let answer = match input {
             Input::LocalRun { evidence, .. }
             | Input::RemoteResult { evidence, .. }
@@ -1811,80 +2015,51 @@ impl<E: Env, W: Why3find> Session<E, W> {
         };
         let (place, seed) = match &finished.source {
             Source::Local { .. } => ("local", self.run_seeds.get(&finished.call).copied()),
-            Source::Worker { seed, .. } => ("worker", Some(*seed % self.seeds)),
+            Source::Worker { config, .. } => ("worker", Some(*config)),
             Source::Cache { .. } => ("cache", None),
         };
-        match entry {
-            LogEntry::Proved { .. } => {
-                self.standalone.borrow_mut().insert((gid.clone(), prover.clone()));
-                match finished.source {
-                    Source::Worker { .. } => self.remote_proofs += 1,
-                    Source::Cache { .. } => self.cache_hits += 1,
-                    Source::Local { .. } => {}
-                }
-                let (binary_hash, place, velocity, local_micros) = match &finished.source {
-                    Source::Local { binary_hash, velocity, local_micros, .. } => {
-                        (*binary_hash, Place::Local, Some(*velocity), Some(*local_micros))
-                    }
-                    Source::Worker { signed, .. } => (
-                        signed.fields.binary_hash,
-                        Place::Worker(signed.fields.worker.clone()),
-                        Some(signed.fields.velocity),
-                        Some(signed.fields.local_micros),
-                    ),
-                    Source::Cache { binary_hash, place, velocity, local_micros, .. } => {
-                        (*binary_hash, place.clone(), *velocity, *local_micros)
-                    }
-                };
-                let seed = match &finished.source {
-                    Source::Cache { seed, .. } => *seed,
-                    Source::Worker { signed, .. } => signed.fields.seed,
-                    Source::Local { .. } => None,
-                };
-                let p = self.prover(&finished.prover)?;
-                let replay = ReplayFields {
-                    task_hash: finished.task_hash,
-                    driver: p.info.digest.clone().into_bytes(),
-                    prover: p.info.prover.split_once('@').map_or(p.info.prover.as_str(), |(n, _)| n).to_string(),
-                    version: p.version.clone(),
-                    binary_hash,
-                    place,
-                    seed,
-                    velocity,
-                    local_micros,
-                    reference_micros: micros,
-                };
-                if let Some(goal) = self.goals.get_mut(&gid) {
+        match label {
+            Some(Label::ProvedStandalone) => {
+                let (replay, run) = self.described(finished, micros)?;
+                let Some(goal) = self.goals.get_mut(&gid) else { return Ok(()) };
+                goal.proofs.push(ConflictEntry { said: name.trim_start_matches("late ").to_string(), run });
+                // The Verdict of the Goal rests on the first proof.
+                if !late {
                     goal.replay.get_or_insert(replay);
+                    self.standalone.borrow_mut().insert((gid.clone(), prover.clone()));
+                    match finished.source {
+                        Source::Worker { .. } => self.remote_proofs += 1,
+                        Source::Cache { .. } => self.cache_hits += 1,
+                        Source::Local { .. } => {}
+                    }
                 }
             }
-            LogEntry::Lost { outcome, .. } => {
+            Some(Label::NonProof(outcome)) => {
                 if matches!(finished.source, Source::Cache { .. }) {
                     self.cache_hits += 1;
                 }
-                let invalid = if matches!(outcome, Outcome::StandaloneInvalid | Outcome::DependentInvalid) {
-                    let p = self.prover(&finished.prover)?;
-                    Some(InvalidEntry {
-                        prover: p.info.prover.split_once('@').map_or(p.info.prover.as_str(), |(n, _)| n).to_string(),
-                        version: p.version.clone(),
-                        binary_hash: match &finished.source {
-                            Source::Local { binary_hash, .. } | Source::Cache { binary_hash, .. } => *binary_hash,
-                            Source::Worker { signed, .. } => signed.fields.binary_hash,
-                        },
-                        place: match &finished.source {
-                            Source::Local { .. } => Place::Local,
-                            Source::Worker { signed, .. } => Place::Worker(signed.fields.worker.clone()),
-                            Source::Cache { place, .. } => place.clone(),
-                        },
-                    })
-                } else {
-                    None
+                let described = match outcome {
+                    Outcome::StandaloneInvalid | Outcome::DependentInvalid | Outcome::Unchecked => {
+                        Some(self.described(finished, micros)?)
+                    }
+                    _ => None,
                 };
                 if let Some(goal) = self.goals.get_mut(&gid) {
-                    goal.outcomes.push(outcome);
-                    goal.invalid.extend(invalid);
+                    if !late {
+                        goal.outcomes.push(outcome);
+                    }
+                    if let (Some((_, run)), true) = (&described, outcome != Outcome::Unchecked) {
+                        goal.invalid.push(run.clone());
+                    }
                 }
                 if outcome == Outcome::Unchecked {
+                    if let (Some(described), false) = (described, late) {
+                        let job = match &finished.source {
+                            Source::Worker { seed, .. } => Some(*seed),
+                            _ => None,
+                        };
+                        self.reported.insert((call, job), described);
+                    }
                     eprintln!(
                         "dp-frontend: {prover} reports a proof of goal {gid}, labelled unchecked \
                          (its binary is not an Unpatched_Solver of the Lock_File)"
@@ -1899,7 +2074,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
             }
             _ => {}
         }
-        if !matches!(entry, LogEntry::Rejected { .. }) {
+        if label.is_some() {
             self.cache_store(finished, answer)?;
         }
         if let Some(path) = self.record.clone() {
@@ -1933,14 +2108,20 @@ impl<E: Env, W: Why3find> Session<E, W> {
         if finished.timed_out {
             return self.answered(finished, ProverAnswer::Timeout);
         }
-        if !self.calls.contains_key(&finished.call) {
+        // A Result of a race that has ended is labelled too; a run of this
+        // machine that its call does not wait for is not.
+        let wanted = match &finished.source {
+            Source::Worker { .. } => self.call(finished.call).is_some(),
+            _ => self.calls.contains_key(&finished.call),
+        };
+        if !wanted {
             return Ok(());
         }
         // A run that died from a signal has no exit status; the driver still
         // reads its output, as a failed run. The driver is that of the
         // prover that ran.
         let status = finished.status.unwrap_or(1);
-        let qid = self.bridge.ask_answer(&finished.prover, status, &finished.output)?;
+        let qid = self.bridge.ask_answer(&finished.planned.prover, status, &finished.output)?;
         self.awaiting.insert(qid, Awaiting { finished, asked: Instant::now() });
         Ok(())
     }
@@ -1951,8 +2132,9 @@ impl<E: Env, W: Why3find> Session<E, W> {
         if finished.status.is_none() && answer == ProverAnswer::Valid {
             answer = ProverAnswer::HighFailure;
         }
-        let Some(call) = self.calls.get(&finished.call) else { return Ok(()) };
-        let call_prover = call.prover.clone();
+        if self.call(finished.call).is_none() {
+            return Ok(());
+        }
         let now = self.now();
         let input = match &finished.source {
             Source::Local { binary_hash, mismatch, .. } => {
@@ -1960,17 +2142,19 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     finished.call,
                     answer,
                     finished.task_hash,
-                    &call_prover,
+                    &finished.planned,
+                    &finished.planned.prover,
                     *binary_hash,
                     *mismatch,
                 )?;
                 Input::LocalRun { now, rid: finished.call, evidence }
             }
-            Source::Worker { seed, signed, facts, prover_id } => {
+            Source::Worker { seed, signed, facts, prover_id, .. } => {
                 let evidence = self.evidence(
                     finished.call,
                     answer,
                     finished.task_hash,
+                    &finished.planned,
                     &signed.fields.prover,
                     signed.fields.binary_hash,
                     false,
@@ -1999,22 +2183,24 @@ impl<E: Env, W: Why3find> Session<E, W> {
     /// A Result that the Coordinator forwarded. Everything in it is
     /// untrusted; the shell only computes facts about it.
     fn result(&mut self, signed: SignedResult) -> Result<(), SessionError> {
-        let Some(&(call, seed)) = self.jobs.get(&signed.fields.job_id) else {
-            // Not an open Job of this Session: late, replayed or invented.
+        let Some(job) = self.jobs.get(&signed.fields.job_id) else {
+            // Not an open Job of this Session: replayed or invented, or for
+            // a Job that another one has replaced.
             eprintln!("dp-frontend: Result for {:?} discarded: no such open Job", signed.fields.job_id);
             *self.counts.entry("discarded".into()).or_insert(0) += 1;
             return Ok(());
         };
-        // The Job as submitted: its prover and its seed (R1.3 criterion 6).
-        // A Result that names another prover or seed is for no Job of this
-        // call; for dp-core, a Result for the Job's own Solver_Configuration
-        // carries the call's prover.
-        let call_prover = self.calls.get(&call).map(|c| c.prover.clone()).unwrap_or_default();
-        let (member_prover, member_seed) = self.member(&call_prover, seed);
-        let goal = self.calls.get(&call).map(|c| self.goal_version(&c.gid).0);
-        let submitted = signed.fields.prover == member_prover
-            && signed.fields.seed == member_seed
-            && Some(&signed.fields.goal) == goal.as_ref();
+        // The Job as submitted: its Goal and its whole Solver_Configuration
+        // (R1.3 criterion 6). A Result that names others is for no Job of
+        // this call; for dp-core, a Result for the Job's own
+        // Solver_Configuration carries the call's prover.
+        let f = &signed.fields;
+        let submitted = f.prover == job.planned.prover
+            && f.seed == job.planned.seed
+            && f.config == job.planned.config
+            && f.goal == job.goal;
+        let (call, seed, config, planned) = (job.call, job.seed, job.config, job.planned.clone());
+        let call_prover = self.call(call).map(|c| c.prover.clone()).unwrap_or_default();
         let prover_id = if submitted { self.intern(&format!("call-prover:{call_prover}")) } else { u64::MAX };
         let facts = accept::result_facts(&signed, &self.authority, submitted);
         let ends = verdict::ends_job(facts);
@@ -2030,7 +2216,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 } else if facts.revoked {
                     "its Worker is revoked"
                 } else {
-                    "the Job was submitted with another goal, prover or seed"
+                    "the Job was submitted with another goal or Solver_Configuration"
                 },
                 signed.fields.worker
             );
@@ -2041,8 +2227,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
         let f = signed.fields.clone();
         let finished = Finished {
             call,
-            prover: f.prover.clone(),
-            source: Source::Worker { seed, signed, facts, prover_id },
+            planned,
+            source: Source::Worker { seed, config, signed, facts, prover_id },
             task_hash: f.task_hash,
             status: f.status,
             timed_out: f.timed_out,
@@ -2071,10 +2257,18 @@ impl<E: Env, W: Why3find> Session<E, W> {
             // Report the time in reference units, as why3find does.
             let micros = (u128::from(done.elapsed_micros) * 1_000_000 / u128::from(local.velocity.max(1))) as u64;
             let Some(prover) = self.calls.get(&call).map(|c| c.prover.clone()) else { continue };
+            self.local_results += 1;
+            let result_id = hash::result_id(
+                LOCAL,
+                &format!("{}/{call}", self.session_id),
+                &hash::sha256(self.session_id.as_bytes()),
+                self.local_results,
+            );
             self.finished(Finished {
                 call,
-                prover,
+                planned: self.own(&prover, self.run_seeds.get(&call).copied()),
                 source: Source::Local {
+                    result_id,
                     binary_hash: local.binary_hash,
                     mismatch: local.mismatch,
                     velocity: local.velocity,
@@ -2115,6 +2309,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                         outcomes: Vec::new(),
                         replay: None,
                         invalid: Vec::new(),
+                        proofs: Vec::new(),
                         certificate: None,
                     },
                 );
@@ -2199,8 +2394,12 @@ impl<E: Env, W: Why3find> Session<E, W> {
                                 Message::Cancelled { job_id } => (job_id, "cancelled".to_string()),
                                 _ => unreachable!("the pattern above"),
                             };
-                            if let Some((call, seed)) = self.jobs.remove(&job_id) {
-                                eprintln!("dp-frontend: {job_id} was not run on the Cluster ({reason})");
+                            let job = self.jobs.remove(&job_id);
+                            if let Some(OpenJob { call, seed, cancelled, .. }) = job.filter(|j| !j.cancelled || self.waits(j)) {
+                                // One that was cancelled ended as it should.
+                                if !cancelled {
+                                    eprintln!("dp-frontend: {job_id} was not run on the Cluster ({reason})");
+                                }
                                 self.inputs.push_back((Input::JobNotRun { now, rid: call, seed }, None));
                             }
                         }
@@ -2208,9 +2407,10 @@ impl<E: Env, W: Why3find> Session<E, W> {
                         // come; this Session does not wait for one.
                         Message::NoEligibleWorker { job_id } => {
                             eprintln!("dp-frontend: no Worker is eligible for {job_id}");
+                            let open = self.jobs.get(&job_id).filter(|j| !j.cancelled || self.waits(j)).map(|j| (j.call, j.seed));
                             if self.cert_job_ended(&job_id, None)? {
                                 self.trace.send(&mut self.env, peer, &Message::Cancel { job_id });
-                            } else if let Some(&(call, seed)) = self.jobs.get(&job_id) {
+                            } else if let Some((call, seed)) = open {
                                 self.inputs.push_back((Input::NoEligibleWorker { now, rid: call, seed }, None));
                             }
                         }
@@ -2297,6 +2497,11 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 let now = self.now();
                 self.inputs.push_back((Input::Why3findDone { now }, None));
                 self.drain()?;
+                // What a race that has ended left to certify: nothing waits
+                // for its label any more.
+                while let Some((call, run)) = self.certs.first().map(|c| (c.call, c.asked_by)) {
+                    self.cert_abort(call, run);
+                }
                 self.trace.end_turn(&mut self.env, now)?;
                 return Ok(true);
             }
@@ -2427,8 +2632,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
         let silence = config.silence_limit.as_micros() as u64;
         let beat = config.beat_period.as_micros() as u64;
         let now = env.now();
-        let seeds =
-            if config.portfolio.is_empty() { config.portfolio_seeds.max(1) } else { config.portfolio.len() as u64 };
+        let seeds = config.portfolio_seeds.max(1);
         let mut session = Session {
             env,
             bridge,
@@ -2445,6 +2649,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
             reconnect_at: None,
             blobs: BTreeSet::new(),
             seeds,
+            hardness: config.hardness,
+            fast_remote: config.fast_remote,
             authority,
             incarnation: None,
             session_id,
@@ -2457,8 +2663,10 @@ impl<E: Env, W: Why3find> Session<E, W> {
             goals: BTreeMap::new(),
             call_ids: BTreeMap::new(),
             calls: BTreeMap::new(),
+            past: BTreeMap::new(),
             prints: BTreeMap::new(),
             local: BTreeMap::new(),
+            local_results: 0,
             jobs: BTreeMap::new(),
             awaiting: BTreeMap::new(),
             standalone,
@@ -2486,6 +2694,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
             unreachable,
             job_margin: config.job_margin.as_micros() as u64,
             stored: BTreeMap::new(),
+            reported: BTreeMap::new(),
+            classified: (0, 0),
             matrix: Matrix {
                 limit: config.matrix.map(|d| d.as_micros() as u64),
                 jobs: config.jobs.max(1),
@@ -2497,6 +2707,10 @@ impl<E: Env, W: Why3find> Session<E, W> {
         session.state = Some(frontend::FrontEnd::init(&frontend::Config {
             local_jobs: config.jobs.max(1) as u64,
             seeds,
+            portfolio: config.portfolio.len() as u64,
+            hardness: config.hardness,
+            max_open: config.max_open.max(1),
+            race_limit: config.race_limit.as_micros() as u64,
             fast_remote: config.fast_remote,
             local_racer: config.local_racer,
             job_margin: config.job_margin.as_micros() as u64,
@@ -2529,6 +2743,14 @@ fn strategy_step(step: StrategyStep) -> frontend::StrategyStep {
     }
 }
 
+fn label_name(label: Label) -> &'static str {
+    match label {
+        Label::ProvedStandalone => "proved-standalone",
+        Label::Certified => "certified",
+        Label::NonProof(outcome) => outcome_name(outcome),
+    }
+}
+
 fn outcome_name(outcome: Outcome) -> &'static str {
     match outcome {
         Outcome::StandaloneInvalid | Outcome::DependentInvalid => "invalid",
@@ -2548,21 +2770,31 @@ fn goal_labels(state: &State, goals: &BTreeMap<String, Goal>) -> BTreeMap<String
     for goal in goals.values() {
         let recorded = frontend::verdict_of(&state.verdicts, goal.id).map(|v| v.label);
         let label = verdict::final_label(recorded, &goal.outcomes);
-        let (name, proof) = match label {
-            Label::ProvedStandalone => ("proved-standalone", true),
-            Label::Certified => ("certified", true),
-            Label::NonProof(outcome) => (outcome_name(outcome), false),
+        let proof = !matches!(label, Label::NonProof(_));
+        // A conflict is between the Results of the Goal (R7.2 criterion 7):
+        // a late proof and an Invalid answer are one too, whatever the
+        // Verdict is.
+        let proved = match goal.proofs.first().map(|p| p.said.as_str()) {
+            Some("certified") => Label::Certified,
+            Some(_) => Label::ProvedStandalone,
+            None => label,
+        };
+        let conflict = if verdict::conflict(proved, goal.invalid.len() as u64) {
+            let invalid = goal.invalid.iter().map(|run| ConflictEntry { said: "invalid".to_string(), run: run.clone() });
+            goal.proofs.iter().cloned().chain(invalid).collect()
+        } else {
+            Vec::new()
         };
         files.entry(goal.file.clone()).or_default().push(GoalLabel {
             theory: goal.theory.clone(),
             name: goal.name.clone(),
             steps: goal.steps.clone(),
             entry: DpEntry {
-                label: name.to_string(),
+                label: label_name(label).to_string(),
                 replay: if proof { goal.replay.clone().into_iter().collect() } else { Vec::new() },
                 imports_hash,
                 certificate: if label == Label::Certified { goal.certificate } else { None },
-                conflict: verdict::conflict(label, goal.invalid.len() as u64),
+                conflict,
                 invalid: goal.invalid.clone(),
             },
             proof,
@@ -2584,7 +2816,8 @@ fn final_write(
         label: "unresolved".to_string(),
         replay: Vec::new(),
         imports_hash: hash::imports_hash(&[]),
-        certificate: None, conflict: false,
+        certificate: None,
+        conflict: Vec::new(),
         invalid: Vec::new(),
     };
     let mut labels = BTreeMap::new();
@@ -2704,7 +2937,7 @@ pub fn run(config: Config) -> Result<i32, SessionError> {
     }
     let files = goal_labels(session.state(), &session.goals);
     let Session {
-        bridge, state, counts, cache_hits, remote_proofs, spent, dir, lock_hash, cert_sources, mut env, ..
+        bridge, state, counts, cache_hits, remote_proofs, spent, dir, lock_hash, cert_sources, classified, mut env, ..
     } = session;
     match result {
         Ok(()) => {
@@ -2724,6 +2957,9 @@ pub fn run(config: Config) -> Result<i32, SessionError> {
                 "dp-frontend: {verdicts} proved-standalone Verdicts ({remote_proofs} from Workers, {cache_hits} Result_Cache hits); prover results: {}",
                 if summary.is_empty() { "none".to_string() } else { summary.join(", ") }
             );
+            if classified.0 > 0 {
+                eprintln!("dp-frontend: {} of {} escalated Goals were classified as Hard_Goals", classified.1, classified.0);
+            }
             // The report of labels (R7.2 criterion 6): Goals of the proof
             // files by label.
             let by_label: Vec<_> = labels.iter().map(|(label, n)| format!("{n} {label}")).collect();

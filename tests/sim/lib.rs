@@ -10,9 +10,9 @@ use std::{
 };
 
 use dp_coordinator::shell::{Operator, Shell as CoordinatorShell};
-use dp_core::{coord, worker};
+use dp_core::{coord, race::HardnessRule, worker};
 use dp_formats::{
-    cluster::{Message, Operation, Registry, Revocation, SignedCommand},
+    cluster::{Configuration, Message, Operation, Registry, Revocation, SignedCommand},
     dispatch::{DriverAnswer, FromWhy3find, ProverInfo, ProverResult, StrategyStep, ToWhy3find},
     hash,
     lockfile::{current_platform, LockFile},
@@ -330,6 +330,13 @@ pub struct Setup {
     pub speeds: Speeds,
     /// The Portfolio: provers that race on every call on the Cluster.
     pub portfolio: Vec<String>,
+    /// A Goal is a Hard_Goal after this many runs of its first pass that
+    /// ended at their limit; zero: every Escalated_Goal is one.
+    pub hard_after: u64,
+    /// How many Jobs of a race are open at most, and the time from its start
+    /// to its deadline (zero: from the limit of the call).
+    pub max_open: usize,
+    pub race_limit: u64,
     /// The first pass goes to the Cluster, and every scripted call is of
     /// the first pass.
     pub first_pass_on_cluster: bool,
@@ -373,6 +380,9 @@ impl Setup {
             seeds: 1,
             speeds: Speeds::reference(),
             portfolio: Vec::new(),
+            hard_after: 0,
+            max_open: usize::MAX,
+            race_limit: 0,
             first_pass_on_cluster: false,
             fast: BTreeSet::new(),
             other_prints: BTreeMap::new(),
@@ -564,7 +574,7 @@ impl Cluster {
     /// The machines, before any of them took a turn.
     fn build(seed: u64, faults: Faults, workers: u32, strangers: u32, script: Vec<Call>, setup: Setup) -> Cluster {
         let Setup {
-            seeds, speeds, portfolio, first_pass_on_cluster, fast, other_prints, offered, certify, local_member, cache,
+            seeds, speeds, portfolio, hard_after, max_open, race_limit, first_pass_on_cluster, fast, other_prints, offered, certify, local_member, cache,
             fallback_unresolved, stop_on_invalid, fast_budget, goal_limit, traced, kept, second,
         } = setup;
         // P1.6.15, for the configuration of this run.
@@ -592,6 +602,23 @@ impl Cluster {
         let coordinator =
             Some(coordinator_shell(&world, &registry, Some(dir.join("coordinator.state")), traces.as_mut()));
         let (lock, lock_hash) = lock(certify);
+        // Every member has options of its own, and every second one a
+        // pipeline: the Jobs have to carry them.
+        let members: Vec<session::Member> = portfolio
+            .iter()
+            .enumerate()
+            .map(|(i, p)| session::Member {
+                prover: p.trim_end_matches('@').to_string(),
+                seed: None,
+                config: Configuration {
+                    name: format!("member {i}"),
+                    version: "1".into(),
+                    options: vec![format!("--member={i}")],
+                    driver: None,
+                    pipeline: if i % 2 == 1 { vec!["inline_trivial".into()] } else { Vec::new() },
+                },
+            })
+            .collect();
         let config = session::Config {
             why3find: Default::default(),
             lock,
@@ -613,10 +640,13 @@ impl Cluster {
             // measurement run does.
             record: Some(dir.join(RECORD)),
             portfolio_seeds: seeds,
-            portfolio: portfolio
-                .iter()
-                .map(|p| session::Member { name: p.clone(), prover: p.trim_end_matches('@').to_string(), version: "1".into(), seed: None })
-                .collect(),
+            portfolio: members.clone(),
+            hardness: match hard_after {
+                0 => HardnessRule::EveryEscalated,
+                at_least => HardnessRule::FastTimeouts { at_least },
+            },
+            max_open,
+            race_limit: Duration::from_micros(race_limit),
             fast_remote: first_pass_on_cluster,
             fallback_unresolved,
             stop_on_invalid,
@@ -652,8 +682,10 @@ impl Cluster {
             checks::Expected {
                 script: script.clone(),
                 prints: prints.clone(),
-                members: if portfolio.is_empty() { seeds } else { portfolio.len() as u64 },
-                portfolio,
+                seeds,
+                portfolio: members,
+                hard_after,
+                max_open,
                 fast: fast.clone(),
                 first_pass_on_cluster,
                 fast_budget,

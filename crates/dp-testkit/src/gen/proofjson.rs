@@ -3,59 +3,90 @@
 //! conflict mark and Invalid records.
 
 use dp_formats::hash::Hash;
-use dp_formats::proofjson::{DpEntry, InvalidEntry, Place, ReplayFields, LABELS};
+use dp_formats::proofjson::{ConflictEntry, DpEntry, Place, ReplayFields, RunEntry, LABELS};
 use proptest::prelude::*;
+
+use super::result::configuration;
 
 pub fn place() -> impl Strategy<Value = Place> {
     prop_oneof![Just(Place::Local), Just(Place::Absent), "[a-z0-9]{0,6}".prop_map(Place::Worker)]
 }
 
+fn hash() -> impl Strategy<Value = Hash> {
+    any::<[u8; 32]>().prop_map(Hash)
+}
+
 pub fn replay() -> impl Strategy<Value = ReplayFields> {
     (
-        any::<[u8; 32]>(),
+        (hash(), prop::option::of(hash()), prop::option::of(hash())),
         proptest::collection::vec(any::<u8>(), 0..12),
         "[a-z-]{0,8}",
-        "[0-9.]{0,6}",
-        any::<[u8; 32]>(),
+        configuration(),
+        hash(),
         place(),
         any::<Option<u64>>(),
         any::<Option<u64>>(),
         any::<Option<u64>>(),
         any::<u64>(),
     )
-        .prop_map(|(task, driver, prover, version, binary, place, seed, velocity, local, reference)| {
-            ReplayFields {
-                task_hash: Hash(task),
-                driver,
-                prover,
-                version,
-                binary_hash: Hash(binary),
-                place,
-                seed,
-                velocity,
-                local_micros: local,
-                reference_micros: reference,
-            }
-        })
+        .prop_map(
+            |((task_hash, result_id, calibration_id), driver, prover, config, binary_hash, place, seed, velocity, local, reference)| {
+                ReplayFields {
+                    task_hash,
+                    result_id,
+                    driver,
+                    prover,
+                    seed,
+                    config,
+                    binary_hash,
+                    place,
+                    calibration_id,
+                    velocity,
+                    local_micros: local,
+                    reference_micros: reference,
+                }
+            },
+        )
+}
+
+/// A Result as the Invalid field and the conflict field name it.
+pub fn run() -> impl Strategy<Value = RunEntry> {
+    (prop::option::of(hash()), "[a-z0-9-]{0,8}", "[a-z-]{0,8}", "[0-9.]{0,6}", hash(), place(), any::<bool>()).prop_map(
+        |(result_id, config, prover, version, binary_hash, place, lemma_dependent)| RunEntry {
+            result_id,
+            config,
+            prover,
+            version,
+            binary_hash,
+            place,
+            lemma_dependent,
+        },
+    )
+}
+
+/// No conflict, or one of two Results and more.
+fn conflict() -> impl Strategy<Value = Vec<ConflictEntry>> {
+    let entry = || {
+        (proptest::sample::select(vec!["proved-standalone", "certified", "invalid"]), run())
+            .prop_map(|(said, run)| ConflictEntry { said: said.into(), run })
+    };
+    prop_oneof![Just(Vec::new()), proptest::collection::vec(entry(), 2..4)]
 }
 
 pub fn entry() -> impl Strategy<Value = DpEntry> {
-    let invalid = ("[a-z-]{0,8}", "[0-9.]{0,6}", any::<[u8; 32]>(), place()).prop_map(
-        |(prover, version, binary, place)| InvalidEntry { prover, version, binary_hash: Hash(binary), place },
-    );
     (
         proptest::sample::select(LABELS.to_vec()),
         proptest::collection::vec(replay(), 0..3),
-        any::<[u8; 32]>(),
-        any::<bool>(),
-        proptest::collection::vec(invalid, 0..3),
-        any::<Option<[u8; 32]>>(),
+        hash(),
+        conflict(),
+        proptest::collection::vec(run(), 0..3),
+        prop::option::of(hash()),
     )
-        .prop_map(|(label, replay, imports, conflict, invalid, certificate)| DpEntry {
+        .prop_map(|(label, replay, imports_hash, conflict, invalid, certificate)| DpEntry {
             label: label.to_string(),
             replay,
-            imports_hash: Hash(imports),
-            certificate: certificate.map(Hash),
+            imports_hash,
+            certificate,
             conflict,
             invalid,
         })

@@ -20,7 +20,7 @@ pub use crate::registry::{Registry, Revocation, SignedRegistry};
 
 // One domain tag for each thing that is signed: no signature of one kind
 // is one of another kind, whatever keys are used.
-const SIG_RESULT: &str = "dp/sig/result/v2";
+const SIG_RESULT: &str = "dp/sig/result/v3";
 const SIG_HELLO: &str = "dp/sig/hello/v1";
 const SIG_OPERATOR: &str = "dp/sig/operator/v1";
 
@@ -112,6 +112,57 @@ pub enum JobKind {
     Certify,
 }
 
+/// What a Solver_Configuration says beyond its prover and its seed (R2.1
+/// criterion 1). A Job carries it exactly as the project declares it, a
+/// Result repeats it, and `proof.json` records it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Configuration {
+    pub name: String,
+    /// The pinned version of the prover.
+    pub version: String,
+    /// The option list, which the solver gets unchecked (OQ-N37).
+    pub options: Vec<String>,
+    /// The name of a Why3 driver; `None`: that of the prover configuration.
+    pub driver: Option<String>,
+    /// The Transformation_Pipeline.
+    pub pipeline: Vec<String>,
+}
+
+impl Configuration {
+    /// The bytes that stand for the pipeline in a Task_Hash.
+    pub fn pipeline_hash(&self) -> Vec<u8> {
+        hash::pipeline_hash(&self.pipeline)
+    }
+
+    pub(crate) fn encode(&self) -> Sexp {
+        Sexp::list([
+            a(&self.name),
+            a(&self.version),
+            Sexp::list(self.options.iter().map(|o| a(o))),
+            Sexp::list(self.driver.iter().map(|d| a(d))),
+            Sexp::list(self.pipeline.iter().map(|t| a(t))),
+        ])
+    }
+
+    pub(crate) fn decode(s: &Sexp) -> Result<Configuration, DecodeError> {
+        let texts = |s: &Sexp| items(s)?.iter().map(text).collect::<Result<Vec<_>, _>>();
+        match items(s)? {
+            [name, version, options, driver, pipeline] => Ok(Configuration {
+                name: text(name)?,
+                version: text(version)?,
+                options: texts(options)?,
+                driver: match items(driver)? {
+                    [] => None,
+                    [name] => Some(text(name)?),
+                    _ => return err_at(driver, "driver"),
+                },
+                pipeline: texts(pipeline)?,
+            }),
+            _ => err_at(s, "Solver_Configuration"),
+        }
+    }
+}
+
 /// One Job: one run of one prover on one Printed_Goal, which the Job names
 /// by its Task_Hash. The bytes are in the [`TaskBlob`] with that hash.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,9 +187,12 @@ pub struct Job {
     /// The reference time limit in microseconds.
     pub micros: u64,
     /// The seed of the Solver_Configuration, or `None` for the seed of the
-    /// Worker's prover configuration. A number is all a Job can add to the
-    /// command line that a Worker runs.
+    /// Worker's prover configuration. The seed and the option list of
+    /// `config` are all that a Job can add to the command line that a
+    /// Worker runs.
     pub seed: Option<u64>,
+    /// The rest of the Solver_Configuration (R2.1 criterion 6).
+    pub config: Configuration,
 }
 
 /// A Printed_Goal with what identifies the Driver that printed it: the
@@ -148,13 +202,15 @@ pub struct Job {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskBlob {
     pub driver: Vec<u8>,
+    /// What stands for the Transformation_Pipeline: `hash::pipeline_hash`.
+    pub pipeline: Vec<u8>,
     /// The Printed_Goal.
     pub goal: Vec<u8>,
 }
 
 impl TaskBlob {
     pub fn task_hash(&self) -> Hash {
-        hash::task_hash(&self.goal, &self.driver, b"")
+        hash::task_hash(&self.goal, &self.driver, &self.pipeline)
     }
 }
 
@@ -189,12 +245,13 @@ impl Job {
             a(&self.extension),
             n(self.micros),
             optional(self.seed),
+            self.config.encode(),
         ]
     }
 
     fn decode(fields: &[Sexp]) -> Result<Job, DecodeError> {
         match fields {
-            [kind, job_id, goal, goal_hash, prover, binaries, task_hash, extension, micros, seed] => Ok(Job {
+            [kind, job_id, goal, goal_hash, prover, binaries, task_hash, extension, micros, seed, config] => Ok(Job {
                 kind: match kind.as_str() {
                     Some("prove") => JobKind::Prove,
                     Some("certify") => JobKind::Certify,
@@ -209,6 +266,7 @@ impl Job {
                 extension: text(extension)?,
                 micros: number(micros)?,
                 seed: optional_number(seed)?,
+                config: Configuration::decode(config)?,
             }),
             _ => err("job"),
         }
@@ -229,6 +287,8 @@ pub struct ResultFields {
     pub prover: String,
     /// The seed that the solver ran with, as the Job named it.
     pub seed: Option<u64>,
+    /// The rest of the Solver_Configuration, as the Job gave it.
+    pub config: Configuration,
     /// Hash of the solver binary that ran.
     pub binary_hash: Hash,
     pub worker: String,
@@ -264,6 +324,7 @@ impl ResultFields {
             Sexp::atom(self.task_hash.0),
             a(&self.prover),
             optional(self.seed),
+            self.config.encode(),
             Sexp::atom(self.binary_hash.0),
             a(&self.worker),
             match self.status {
@@ -283,7 +344,7 @@ impl ResultFields {
 
     fn decode(s: &Sexp) -> Result<ResultFields, DecodeError> {
         match items(s)? {
-            [result_id, job_id, goal, task_hash, prover, seed, binary_hash, worker, status, end, output, elapsed, calibration, velocity, reference, local, imports] => {
+            [result_id, job_id, goal, task_hash, prover, seed, config, binary_hash, worker, status, end, output, elapsed, calibration, velocity, reference, local, imports] => {
                 Ok(ResultFields {
                     result_id: hash(result_id)?,
                     job_id: text(job_id)?,
@@ -291,6 +352,7 @@ impl ResultFields {
                     task_hash: hash(task_hash)?,
                     prover: text(prover)?,
                     seed: optional_number(seed)?,
+                    config: Configuration::decode(config)?,
                     binary_hash: hash(binary_hash)?,
                     worker: text(worker)?,
                     status: match items(status)? {
@@ -603,7 +665,7 @@ impl Message {
                 ("worker-hello", vec![a(&hello.worker), hello.offers(), Sexp::atom(hello.tag)])
             }
             Message::Submit(job) => ("submit", job.encode()),
-            Message::Blob(blob) => ("blob", vec![Sexp::atom(&blob.driver), Sexp::atom(&blob.goal)]),
+            Message::Blob(blob) => ("blob", vec![Sexp::atom(&blob.driver), Sexp::atom(&blob.pipeline), Sexp::atom(&blob.goal)]),
             Message::BlobRequest { task_hash } => ("blob-request", vec![Sexp::atom(task_hash.0)]),
             Message::Assign { job, local_micros, velocity } => {
                 ("assign", vec![Sexp::List(job.encode()), n(*local_micros), n(*velocity)])
@@ -656,7 +718,9 @@ impl Message {
                 offers: items(offers)?.iter().map(Offer::decode).collect::<Result<_, _>>()?,
                 tag: signature(tag)?,
             })),
-            ("blob", [driver, goal]) => Ok(Message::Blob(TaskBlob { driver: bytes(driver)?, goal: bytes(goal)? })),
+            ("blob", [driver, pipeline, goal]) => {
+                Ok(Message::Blob(TaskBlob { driver: bytes(driver)?, pipeline: bytes(pipeline)?, goal: bytes(goal)? }))
+            }
             ("blob-request", [task_hash]) => Ok(Message::BlobRequest { task_hash: hash(task_hash)? }),
             ("cancelled", [job_id]) => Ok(Message::Cancelled { job_id: text(job_id)? }),
             ("not-running", [job_id]) => Ok(Message::NotRunning { job_id: text(job_id)? }),

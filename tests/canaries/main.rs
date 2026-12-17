@@ -1119,7 +1119,11 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
     // the modes with real tools in which a seed changes a run: it reaches
     // the solvers of the Workers. With the seed s the cluster mode races
     // s + 1 solver seeds on every prover call, and the members of the
-    // Portfolio have the solver seed s.
+    // Portfolio have the solver seed s. The Portfolio of seed 1 has what
+    // else a Solver_Configuration can say: options and steps, so that a
+    // canary is printed, run and judged as no other mode does it; that of
+    // seed 2 submits one Job at a time, so that a member starts when the one
+    // before it has ended without a proof.
     {
         let (_guard, env) = cluster(&t, &pinned);
         for seed in 0..seeds {
@@ -1137,12 +1141,20 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
         for seed in 0..seeds {
             let name = format!("portfolio-seed{seed}");
             let dir = project(&t, &name, two, "0.2");
+            let (ae, z3) = match seed {
+                1 => (
+                    "pipeline = [\"inline_trivial\", \"eliminate_builtin\"]\n",
+                    "options = [\"smt.arith.solver=2\"]\npipeline = [\"inline_trivial\"]\n",
+                ),
+                _ => ("", ""),
+            };
+            let bound = if seed == 2 { "max_open_jobs = 1\n" } else { "" };
             fs::write(
                 dir.join("dp.toml"),
                 format!(
-                    "[portfolio]\nuse = \"both\"\nfirst_pass = \"cluster\"\n\n\
-                     [[solver]]\nname = \"ae\"\nprover = \"alt-ergo\"\nversion = \"{}\"\nseed = {seed}\n\n\
-                     [[solver]]\nname = \"z3\"\nprover = \"z3\"\nversion = \"{}\"\nseed = {seed}\n\n\
+                    "[portfolio]\nuse = \"both\"\nfirst_pass = \"cluster\"\n{bound}\n\
+                     [[solver]]\nname = \"ae\"\nprover = \"alt-ergo\"\nversion = \"{}\"\nseed = {seed}\n{ae}\n\
+                     [[solver]]\nname = \"z3\"\nprover = \"z3\"\nversion = \"{}\"\nseed = {seed}\n{z3}\n\
                      [[portfolios]]\nname = \"both\"\nsolvers = [\"ae\", \"z3\"]\n",
                     version(&t, "alt-ergo"),
                     version(&t, "z3")

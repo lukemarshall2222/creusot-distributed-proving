@@ -1,0 +1,10 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_label_awaiting": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_len_RaceJob": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_on_certificate": { "prover": "alt-ergo", "time": 0.012 }
+    }
+  }
+}

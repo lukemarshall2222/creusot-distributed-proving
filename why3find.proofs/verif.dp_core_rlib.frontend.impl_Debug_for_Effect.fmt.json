@@ -7,7 +7,16 @@
         "time": 0.014
       },
       "vc_debug_struct_field2_finish": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_debug_struct_field3_finish": {
+        "prover": "alt-ergo",
+        "time": 0.011
+      },
+      "vc_debug_struct_field4_finish": {
+        "prover": "alt-ergo",
+        "time": 0.011
+      },
       "vc_elim_Answer": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_elim_CancelCertificate": { "prover": "alt-ergo", "time": 0.012 },
       "vc_elim_CancelJob": { "prover": "alt-ergo", "time": 0.011 },
       "vc_elim_CancelLocal": { "prover": "alt-ergo", "time": 0.01 },
       "vc_elim_Certify": { "prover": "alt-ergo", "time": 0.011 },

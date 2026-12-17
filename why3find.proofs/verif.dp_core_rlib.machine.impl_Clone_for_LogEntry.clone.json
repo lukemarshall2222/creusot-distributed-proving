@@ -3,10 +3,14 @@
   "proofs": {
     "Coma": {
       "vc_clone_Acceptance": { "prover": "alt-ergo", "time": 0.011 },
-      "vc_clone_LogEntry": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_clone_Label": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_clone_LogEntry": { "prover": "alt-ergo", "time": 0.175 },
       "vc_clone_Outcome": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_bool": { "prover": "alt-ergo", "time": 0.014 },
       "vc_clone_u64": { "prover": "alt-ergo", "time": 0.011 },
       "vc_elim_Certified": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_elim_Classified": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_elim_Late": { "prover": "alt-ergo", "time": 0.015 },
       "vc_elim_Lost": { "prover": "alt-ergo", "time": 0.011 },
       "vc_elim_Proved": { "prover": "alt-ergo", "time": 0.01 },
       "vc_elim_Rejected": { "prover": "alt-ergo", "time": 0.011 }

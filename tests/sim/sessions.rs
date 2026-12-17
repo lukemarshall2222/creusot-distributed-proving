@@ -76,8 +76,17 @@ fn setup() -> impl Strategy<Value = Setup> {
     let limit = prop::sample::select(vec![dp_sim::GOAL_LIMIT, 150_000]);
     let budget = prop::sample::select(vec![None, Some(5_000), Some(50_000)]);
     let flags = (any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>());
-    (1u64..3, portfolio, limit, budget, flags, 1_000_000u64..2_000_000).prop_map(
-        |(seeds, portfolio, goal_limit, fast_budget, (local_member, cache, unresolved, stop, certify), front_end)| Setup {
+    // The hardness rule, the bound on open Jobs, and the Race deadline.
+    let racing = (
+        prop::sample::select(vec![0u64, 0, 1, 2]),
+        prop::sample::select(vec![usize::MAX, usize::MAX, 1, 2]),
+        prop::sample::select(vec![0u64, 0, 60_000]),
+    );
+    (1u64..3, portfolio, limit, budget, flags, 1_000_000u64..2_000_000, racing).prop_map(
+        |(seeds, portfolio, goal_limit, fast_budget, (local_member, cache, unresolved, stop, certify), front_end, (hard_after, max_open, race_limit))| Setup {
+            hard_after,
+            max_open,
+            race_limit,
             seeds: if portfolio.is_empty() { seeds } else { 1 },
             portfolio: portfolio.into_iter().map(String::from).collect(),
             speeds: Speeds { front_end, workers: vec![1_000_000, 3_000_000] },
@@ -126,7 +135,7 @@ proptest! {
         setup in setup(),
     ) {
         let setup = with_prints(Setup { fast, ..setup }, &script);
-        let honest = setup.goal_limit == dp_sim::GOAL_LIMIT && setup.portfolio.is_empty() && !setup.local_member && !setup.certify;
+        let honest = setup.goal_limit == dp_sim::GOAL_LIMIT && setup.race_limit == 0 && setup.portfolio.is_empty() && !setup.local_member && !setup.certify;
         let mut cluster = Cluster::with(seed, Faults::none(), 2, 0, script.clone(), setup);
         cluster.let_why3find_end();
         cluster.run_to_end(horizon(&script));
@@ -136,7 +145,8 @@ proptest! {
         // the solver. (The time of a run of the first pass is the budget's.)
         for (i, call) in script.iter().enumerate().filter(|(i, _)| honest && !cluster.front_end.bridge.skipped.contains(i)) {
             let (reply, _) = cluster.answer(i).unwrap();
-            prop_assert!(reply == truth(call) || reply == Reply::Timeout || reply == Reply::Valid, "call {}: {:?}", i, reply);
+            // (Unknown: the deadline of its race came before a slow run ended.)
+            prop_assert!(reply == truth(call) || matches!(reply, Reply::Timeout | Reply::Valid | Reply::Unknown), "call {}: {:?}", i, reply);
         }
     }
 

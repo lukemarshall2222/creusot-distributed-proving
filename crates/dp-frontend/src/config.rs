@@ -9,9 +9,10 @@
 
 use std::{path::Path, time::Duration};
 
+use dp_core::race::HardnessRule;
 use dp_core::config::{validate_config, ConfigError, Settings, MAX_SEEDS};
 use dp_formats::{
-    cluster::{from_hex, Registry},
+    cluster::{from_hex, Configuration, Registry},
     dptoml::{cluster_address, cluster_option, ClusterSource, Fallback, FirstPass, InvalidAnswer, ProjectConfig, RetentionOption},
     lockfile::LockFile,
     why3names,
@@ -41,6 +42,12 @@ pub struct Options {
     pub fallback_unresolved: bool,
     /// The invalid-answer policy is `stop` (R2.2 criterion 16).
     pub stop_on_invalid: bool,
+    /// The hardness rule (`<TBD-10>`), the largest number of open Jobs of a
+    /// race (`<TBD-8>`) and its deadline (`<TBD-9>`; zero: it follows from
+    /// the time limit of the call).
+    pub hardness: HardnessRule,
+    pub max_open: usize,
+    pub race_limit: Duration,
     /// The Local_Fast_Pass time budget, when one is configured.
     pub fast_budget: Option<Duration>,
     /// The checker of certification, when certification is on.
@@ -210,19 +217,41 @@ pub fn load_with(
     let selected = text("portfolio.use", "DP_PORTFOLIO", &file.portfolio.selected)?;
     let option = selected.as_ref().map(|v| (v.value.as_str(), v.shown.as_str()));
     let chosen = solver_config::portfolio(&file, option, lock, &why3names::pinned())?;
-    if let (Some(_), Some(v), Some(solver)) = (
-        &address,
-        &selected,
-        chosen.iter().find(|s| !s.options.is_empty() || s.driver.is_some() || !s.pipeline.is_empty()),
-    ) {
-        // A Worker runs the command line of its own prover configuration
-        // with the seed of the Job, and the Front_End prints every Goal
-        // with the prover's own Driver. Refused, and not run without them.
-        return Err(format!(
-            "{}: [[solver]] {:?} has options, a driver or a pipeline, which this build cannot run in a Race yet",
-            v.shown, solver.name
-        ));
+    if let (Some(_), Some(v)) = (&address, &selected) {
+        // The answer of a run is read, and its Goal is printed, with the
+        // Driver of the prover configuration: the pinned why3find prints
+        // with no other one on request. Refused, and not run without it.
+        if let Some(solver) = chosen.iter().find(|s| s.driver.is_some()) {
+            return Err(format!(
+                "{}: [[solver]] {:?} names a driver, and this build runs a race only with the driver of the prover configuration",
+                v.shown, solver.name
+            ));
+        }
+        if let Some((solver, option)) =
+            chosen.iter().find_map(|s| s.options.iter().find(|o| !dp_shell::solver::is_option(o)).map(|o| (s, o)))
+        {
+            return Err(format!(
+                "{}: [[solver]] {:?} has the option {option:?}, which a Why3 command line cannot express",
+                v.shown, solver.name
+            ));
+        }
     }
+    // The parameters of racing. None of them has a proposed value.
+    let hard_after = pick(
+        source,
+        "portfolio.hard_after_timeouts",
+        "DP_HARD_AFTER_TIMEOUTS",
+        |t| t.parse().ok(),
+        file.portfolio.hard_after_timeouts,
+        0,
+    )?;
+    let open_given = source("DP_MAX_OPEN_JOBS")?.is_some() || file.portfolio.max_open_jobs.is_some();
+    let max_open =
+        pick(source, "portfolio.max_open_jobs", "DP_MAX_OPEN_JOBS", |t| t.parse().ok(), file.portfolio.max_open_jobs, 0)?;
+    if open_given && max_open.value == 0 {
+        return Err(format!("{}: at least one open Job of a race", max_open.shown));
+    }
+    let race = pick(source, "portfolio.race_seconds", "DP_RACE_SECONDS", seconds, file.portfolio.race_seconds, 0.0)?;
     let first_pass = match (source("DP_FIRST_PASS")?, file.portfolio.first_pass) {
         (Some(t), _) if t == "cluster" => (FirstPass::Cluster, "portfolio.first_pass (DP_FIRST_PASS) = cluster"),
         (Some(t), _) if t == "local" => (FirstPass::Local, "portfolio.first_pass (DP_FIRST_PASS) = local"),
@@ -361,7 +390,17 @@ pub fn load_with(
     let portfolio = match &cluster {
         Some(_) => chosen
             .iter()
-            .map(|s| Member { name: s.name.clone(), prover: s.prover.clone(), version: s.version.clone(), seed: s.seed })
+            .map(|s| Member {
+                prover: s.prover.clone(),
+                seed: s.seed,
+                config: Configuration {
+                    name: s.name.clone(),
+                    version: s.version.clone(),
+                    options: s.options.clone(),
+                    driver: s.driver.clone(),
+                    pipeline: s.pipeline.clone(),
+                },
+            })
             .collect(),
         None => Vec::new(),
     };
@@ -379,6 +418,12 @@ pub fn load_with(
         local_racer: local_member.value,
         fallback_unresolved: fallback == Fallback::Unresolved,
         stop_on_invalid: invalid_answer == InvalidAnswer::Stop,
+        hardness: match hard_after.value {
+            0 => HardnessRule::EveryEscalated,
+            at_least => HardnessRule::FastTimeouts { at_least },
+        },
+        max_open: if open_given { usize::try_from(max_open.value).unwrap_or(usize::MAX) } else { usize::MAX },
+        race_limit: Duration::from_secs_f64(race.value),
         fast_budget: fast_given.then(|| Duration::from_secs_f64(fast.value)),
         checker: if certify.value { checker } else { None },
         certify_all: certify_all.value,

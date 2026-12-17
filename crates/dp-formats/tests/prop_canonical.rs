@@ -139,7 +139,7 @@ fn a_refusal_names_the_format_and_the_offset() {
         replay: vec![],
         imports_hash: dp_formats::hash::Hash([0; 32]),
         certificate: None,
-        conflict: false,
+        conflict: vec![],
         invalid: vec![],
     };
     let member = entry.to_member();

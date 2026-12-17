@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dp_core::{
     escalation::{cache_excludes, escalate, FastRun, Route},
-    frontend::{self, of_strategy, Config, Effect, FrontEnd, Input, Pass, Place, Reply, StrategyStep},
+    frontend::{self, of_strategy, Config, Effect, FrontEnd, Input, Pass, Place, Reply, Run, StrategyStep},
     labels::{Outcome, ProverAnswer},
     machine::{LogEntry, Machine},
     verdict::{Label, UnpatchedSolver},
@@ -107,7 +107,7 @@ fn options() -> impl Strategy<Value = Options> {
 fn config(o: Options) -> Config {
     Config {
         local_jobs: o.local_jobs,
-        seeds: o.seeds,
+        seeds: o.seeds, portfolio: 0, hardness: dp_core::race::HardnessRule::EveryEscalated, max_open: usize::MAX, race_limit: 0,
         fast_remote: false,
         job_margin: 10,
         goal_limit: 0,
@@ -175,7 +175,7 @@ fn check_session(inputs: &[Input], o: Options) -> Result<Seen, TestCaseError> {
             let accepted = out.log.iter().any(|l| matches!(l, LogEntry::Lost { .. } | LogEntry::Proved { .. }));
             if o.certify_all && accepted && evidence.fields.answer == ProverAnswer::Valid {
                 prop_assert!(
-                    out.effects.contains(&Effect::Certify { rid: *rid, local: true }),
+                    out.effects.contains(&Effect::Certify { rid: *rid, run: Run::Own, local: true }),
                     "a reported proof of the fast pass was not certified here: {:?}", out.effects
                 );
                 reported.insert(*rid);
@@ -191,7 +191,7 @@ fn check_session(inputs: &[Input], o: Options) -> Result<Seen, TestCaseError> {
 
         for effect in &out.effects {
             match effect {
-                Effect::Submit { rid, .. } | Effect::Certify { rid, local: false } => {
+                Effect::Submit { rid, .. } | Effect::Certify { rid, local: false, .. } => {
                     let (goal, fast) = open[rid];
                     prop_assert!(!fast, "a call of the fast pass left the machine");
                     prop_assert!(!kept.contains(&goal), "P1.2.1: goal {} was proved by its fast pass", goal);
@@ -342,7 +342,7 @@ proptest! {
             Input::GoalAnnounced { now: 0, goal: 1 },
             call(1, Pass::Fast), print(1),
             Input::LocalRun { now: 0, rid: 1, evidence: e },
-            Input::Certificate { now: 0, rid: 1, facts },
+            Input::Certificate { now: 0, rid: 1, run: Run::Own, facts },
             call(2, Pass::Later), print(2),
         ] {
             let out = frontend::step(state, input);
@@ -350,7 +350,7 @@ proptest! {
             effects = out.effects;
             proved |= effects.contains(&Effect::Answer { rid: 1, reply: Reply::Valid });
         }
-        prop_assert_eq!(effects.contains(&Effect::Submit { rid: 2, seed: 0 }), !proved);
+        prop_assert_eq!(effects.contains(&submit(2)), !proved);
         prop_assert_eq!(effects.contains(&Effect::StartLocal { rid: 2 }), proved || o.local_racer);
     }
 }
@@ -404,5 +404,10 @@ fn a_project_without_a_local_fast_pass_escalates_at_once() {
         state = out.state;
         effects = out.effects;
     }
-    assert_eq!(effects, vec![Effect::Submit { rid: 1, seed: 0 }]);
+    assert_eq!(effects, vec![submit(1)]);
+}
+
+/// The first Job of the race of a call, when there is no Portfolio.
+fn submit(rid: u64) -> Effect {
+    Effect::Submit { rid, seed: 0, config: 0, hard: false }
 }

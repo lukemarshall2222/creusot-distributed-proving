@@ -215,7 +215,8 @@ impl<E: Env> Shell<E> {
         if !self.config.pinned.iter().any(|(prover, hash)| prover == name && *hash == binary_hash) {
             return Err(format!("the binary of {} does not match the Lock_File", job.prover));
         }
-        // The Job chooses nothing of the command line but the seed, and
+        // The Job chooses nothing of the command line but the seed, the
+        // option list of its Solver_Configuration (R2.1 criterion 6), and
         // whether the prover prints a proof: for a certificate the program
         // of the Worker's own command line runs with the fixed proof
         // options of dp-cert.
@@ -227,6 +228,11 @@ impl<E: Env> Shell<E> {
             Some(seed) => solver::with_seed(&command, seed),
             None => command,
         };
+        if job.config.driver.is_some() {
+            return Err(format!("{} names a driver, which this build does not run", job.config.name));
+        }
+        let command = solver::with_options(&command, &job.config.options)
+            .ok_or_else(|| format!("the options of {} are no arguments of a command line", job.config.name))?;
         // The local limit is this Worker's own: its Calibration applied to
         // the Job's reference limit (R1.4 criterion 1). The Front_End
         // recomputes it from the signed Result.
@@ -288,6 +294,7 @@ impl<E: Env> Shell<E> {
                         goal: current.job.goal,
                         prover: current.job.prover,
                         seed: current.job.seed,
+                        config: current.job.config,
                         binary_hash: current.binary_hash,
                         worker: self.config.id.clone(),
                         status: ended.status,

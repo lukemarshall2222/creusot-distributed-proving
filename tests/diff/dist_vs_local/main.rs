@@ -348,18 +348,21 @@ fn a_flip_is_found_wherever_it_is_recorded() {
     let dir = std::env::temp_dir().join(format!("dp-dist-flip-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let entry = |label: &str, invalid: bool| {
-        let run = dp_formats::proofjson::InvalidEntry {
+        let run = dp_formats::proofjson::RunEntry {
+            result_id: None,
+            config: "alt-ergo@1".into(),
             prover: "alt-ergo".into(),
             version: "1".into(),
             binary_hash: dp_formats::hash::Hash([1; 32]),
             place: Place::Local,
+            lemma_dependent: false,
         };
         let entry = DpEntry {
             label: label.into(),
             replay: Vec::new(),
             imports_hash: dp_formats::hash::imports_hash(&[]),
             certificate: None,
-            conflict: invalid,
+            conflict: Vec::new(),
             invalid: if invalid { vec![run] } else { Vec::new() },
         };
         serde_json::json!({ "dp": entry.to_member() })

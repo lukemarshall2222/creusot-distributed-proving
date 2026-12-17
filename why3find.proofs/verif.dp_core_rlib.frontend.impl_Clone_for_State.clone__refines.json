@@ -5,23 +5,32 @@
       "refines": { "prover": "alt-ergo", "time": 0.014 },
       "vc_clone_Call": { "prover": "alt-ergo", "time": 0.012 },
       "vc_clone_Config": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_clone_End": { "prover": "alt-ergo", "time": 0.014 },
       "vc_clone_GoalDeadline": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_clone_HardnessRule": { "prover": "alt-ergo", "time": 0.013 },
       "vc_clone_Hash": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_clone_JobStatus": { "prover": "alt-ergo", "time": 0.014 },
       "vc_clone_Joined": { "prover": "alt-ergo", "time": 0.012 },
       "vc_clone_Label": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_clone_Option_End": { "prover": "alt-ergo", "time": 0.015 },
       "vc_clone_Option_Joined": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_clone_Option_Run": { "prover": "alt-ergo", "time": 0.015 },
       "vc_clone_Outcome": { "prover": "alt-ergo", "time": 0.012 },
       "vc_clone_Pass": { "prover": "alt-ergo", "time": 0.012 },
       "vc_clone_Phase": { "prover": "alt-ergo", "time": 0.013 },
       "vc_clone_Place": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_clone_Race": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_clone_RaceJob": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_clone_Racer": { "prover": "alt-ergo", "time": 0.015 },
       "vc_clone_Routes": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_clone_Run": { "prover": "alt-ergo", "time": 0.015 },
       "vc_clone_UnpatchedSolver": { "prover": "alt-ergo", "time": 0.012 },
       "vc_clone_Vec_Call_Global": { "prover": "alt-ergo", "time": 0.012 },
       "vc_clone_Vec_GoalDeadline_Global": {
         "prover": "alt-ergo",
         "time": 0.012
       },
-      "vc_clone_Vec_Outcome_Global": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_clone_Vec_RaceJob_Global": { "prover": "alt-ergo", "time": 0.014 },
       "vc_clone_Vec_UnpatchedSolver_Global": {
         "prover": "alt-ergo",
         "time": 0.011
@@ -31,7 +40,8 @@
       "vc_clone_Verdict": { "prover": "alt-ergo", "time": 0.012 },
       "vc_clone_Verdicts": { "prover": "alt-ergo", "time": 0.012 },
       "vc_clone_bool": { "prover": "alt-ergo", "time": 0.012 },
-      "vc_clone_u64": { "prover": "alt-ergo", "time": 0.014 }
+      "vc_clone_u64": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_clone_usize": { "prover": "alt-ergo", "time": 0.012 }
     }
   }
 }

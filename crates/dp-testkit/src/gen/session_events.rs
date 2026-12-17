@@ -10,7 +10,7 @@
 //! hash `h(7)`; the hash of the empty import set is `h(0)`.
 
 use dp_core::{
-    frontend::{Evidence, Input, Pass},
+    frontend::{Evidence, Input, Pass, Run},
     labels::ProverAnswer,
     verdict::{CheckFacts, Hash, RemoteFacts, ResultFields},
 };
@@ -156,7 +156,8 @@ pub fn full_input() -> impl Strategy<Value = Input> {
         12 => input(),
         3 => (now.clone(), rid.clone(), evidence(), prop::option::weighted(0.4, remote_facts()))
             .prop_map(|(now, rid, evidence, remote)| Input::CacheHit { now, rid, evidence, remote }),
-        4 => (now.clone(), rid, check_facts()).prop_map(|(now, rid, facts)| Input::Certificate { now, rid, facts }),
+        4 => (now.clone(), rid, prop_oneof![2 => Just(Run::Own), 1 => (0u64..4).prop_map(Run::Job)], check_facts())
+            .prop_map(|(now, rid, run, facts)| Input::Certificate { now, rid, run, facts }),
         1 => now.clone().prop_map(|now| Input::ClusterHeard { now }),
         // An authentic Result of the first seed, run with the limit that
         // the reference Calibration gives: `input` alone seldom makes one
@@ -202,7 +203,11 @@ fn episode() -> impl Strategy<Value = Vec<Input>> {
                     _ => Input::JobNotRun { now, rid, seed },
                 });
             }
-            out.extend(checked.map(|facts| Input::Certificate { now, rid, facts }));
+            // Whichever run asked for it: the others wait for none.
+            if let Some(facts) = checked {
+                let runs = [Run::Own, Run::Job(0), Run::Job(1), Run::Job(2)];
+                out.extend(runs.map(|run| Input::Certificate { now, rid, run, facts }));
+            }
             out
         })
 }
@@ -249,7 +254,7 @@ fn local_run(now: u64, rid: u64) -> BoxedStrategy<Vec<Input>> {
             } else {
                 vec![Input::PrintFacts { now, rid, task_count: 1 }, Input::LocalRun { now, rid, evidence }]
             };
-            out.extend(checked.map(|facts| Input::Certificate { now, rid, facts }));
+            out.extend(checked.map(|facts| Input::Certificate { now, rid, run: Run::Own, facts }));
             out
         })
         .boxed() // on the heap: four of these for each Goal of a Session

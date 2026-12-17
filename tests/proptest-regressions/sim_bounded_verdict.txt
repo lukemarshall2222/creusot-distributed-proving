@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 7850872d35642d6587dd8b8169739ef4cdd8610ac690f4ae80f3db42810739ee # shrinks to seed = 5083809306630151156, faults = Faults { loss: 0, duplicate: 1, min_delay: 50, max_delay: 1819 }, (script, fast) = ([Call { at: 15000, goal: 0, prover: "stub@", text: [117, 110, 115, 97, 116, 32, 49, 53, 48, 49], micros: 27334 }, Call { at: 15000, goal: 0, prover: "cvc5@", text: [117, 110, 115, 97, 116, 32, 51, 54, 56, 51, 52], micros: 27334 }, Call { at: 15000, goal: 1, prover: "stub@", text: [117, 110, 115, 97, 116, 32, 49, 49, 48, 48, 49], micros: 20000 }, Call { at: 15000, goal: 1, prover: "cvc5@", text: [117, 110, 115, 97, 116, 32, 50, 56, 56, 51, 52], micros: 20000 }], {}), setup = Setup { seeds: 2, speeds: Speeds { front_end: 1000000, workers: [1000000, 3000000] }, portfolio: [], hard_after: 0, max_open: 18446744073709551615, race_limit: 0, first_pass_on_cluster: false, fast: {}, other_prints: {}, offered: ["stub@", "cvc5@"], certify: true, local_member: false, cache: false, fallback_unresolved: false, stop_on_invalid: false, fast_budget: None, goal_limit: 60000000, traced: false, kept: false, second: false }, limit = 95001, service = Faulty, schedule = []

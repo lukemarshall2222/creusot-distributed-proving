@@ -198,12 +198,16 @@ pub fn project_config() -> impl Strategy<Value = ProjectConfig> {
         prop::option::of(prop_oneof![Just(FirstPass::Local), Just(FirstPass::Cluster)]),
         opt_bool(),
         prop::option::of(prop_oneof![Just(InvalidAnswer::Continue), Just(InvalidAnswer::Stop)]),
+        (prop::option::of(0u64..5), prop::option::of(0u64..9), prop::option::of(seconds())),
     )
-        .prop_map(|(selected, first_pass, local_member, invalid_answer)| PortfolioOptions {
+        .prop_map(|(selected, first_pass, local_member, invalid_answer, (hard, open, race))| PortfolioOptions {
             selected,
             first_pass,
             local_member,
             invalid_answer,
+            hard_after_timeouts: hard,
+            max_open_jobs: open,
+            race_seconds: race,
         });
     let local = (prop::option::of(0u64..64), prop::option::of(seconds()))
         .prop_map(|(jobs, fast_pass_seconds)| LocalOptions { jobs, fast_pass_seconds });

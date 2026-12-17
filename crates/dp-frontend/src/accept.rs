@@ -16,7 +16,7 @@ use dp_core::{
 };
 use dp_formats::{
     cache::Entry,
-    cluster::{Registry, Revocation, SignedRegistry, SignedResult},
+    cluster::{Configuration, Registry, Revocation, SignedRegistry, SignedResult},
     dispatch::DriverAnswer,
     hash::{self, Hash},
 };
@@ -150,8 +150,9 @@ pub fn result_facts(signed: &SignedResult, authority: &Authority, submitted: boo
 }
 
 /// The facts of a Worker's Result that a Result_Cache entry holds, for a
-/// lookup of the run of `prover` with `seed` and the reference time limit
-/// `micros`. The Result is checked again
+/// lookup of the run of `prover` with `seed`, the rest `config` of its
+/// Solver_Configuration and the reference time limit `micros`. The name of a
+/// Solver_Configuration is no part of a lookup, so it may be another one. The Result is checked again
 /// with the registry and the revocations of this Session (R7.5 criterion
 /// 4): the store is not trusted.
 pub fn stored_result_facts(
@@ -159,6 +160,7 @@ pub fn stored_result_facts(
     authority: &Authority,
     prover: &str,
     seed: Option<u64>,
+    config: &Configuration,
     micros: u64,
     entry: &Entry,
 ) -> RemoteFacts {
@@ -171,6 +173,7 @@ pub fn stored_result_facts(
         // binary that the entry's validation fields name.
         submitted: signed.fields.prover == prover
             && signed.fields.seed == seed
+            && (Configuration { name: config.name.clone(), ..signed.fields.config.clone() }) == *config
             && signed.fields.binary_hash == entry.binary_hash,
         // The entry's own time limits were validated; the signed ones
         // must be the same.
@@ -203,6 +206,7 @@ mod tests {
             task_hash: Hash([1; 32]),
             prover: "z3@".into(),
             seed: None,
+            config: Default::default(),
             binary_hash: Hash([2; 32]),
             worker: "w1".into(),
             status: Some(0),
@@ -331,12 +335,19 @@ mod tests {
             origin: Origin::Worker(signed.clone()),
         };
         let facts = |prover: &str, seed: Option<u64>, entry: &Entry| {
-            stored_result_facts(&signed, &authority, prover, seed, 5, entry)
+            stored_result_facts(&signed, &authority, prover, seed, &Default::default(), 5, entry)
         };
         assert!(all(facts("z3@", None, &entry)) && accepted(facts("z3@", None, &entry)));
         // Another prover, another seed, another binary: not this run.
         assert!(!facts("cvc5@", None, &entry).submitted);
         assert!(!facts("z3@", Some(3), &entry).submitted);
+        // Another option list, pipeline or version is another run; another
+        // name is not.
+        let with = |config: Configuration| stored_result_facts(&signed, &authority, "z3@", None, &config, 5, &entry).submitted;
+        assert!(with(Configuration { name: "other".into(), ..Default::default() }));
+        assert!(!with(Configuration { options: vec!["-x".into()], ..Default::default() }));
+        assert!(!with(Configuration { pipeline: vec!["inline_trivial".into()], ..Default::default() }));
+        assert!(!with(Configuration { version: "2".into(), ..Default::default() }));
         let other_binary = Entry { binary_hash: Hash([3; 32]), ..entry.clone() };
         assert!(!facts("z3@", None, &other_binary).submitted);
         // Time limits that are not the signed ones.
@@ -345,9 +356,9 @@ mod tests {
         let other_velocity = Entry { velocity: 2_000_000, ..entry.clone() };
         assert!(!facts("z3@", None, &other_velocity).limits_consistent);
         // Another reference time limit than the signed one.
-        assert!(!stored_result_facts(&signed, &authority, "z3@", None, 6, &entry).limits_consistent);
+        assert!(!stored_result_facts(&signed, &authority, "z3@", None, &Default::default(), 6, &entry).limits_consistent);
         // A Worker revoked since the entry was stored.
-        assert!(stored_result_facts(&signed, &revoking("w1"), "z3@", None, 5, &entry).revoked);
+        assert!(stored_result_facts(&signed, &revoking("w1"), "z3@", None, &Default::default(), 5, &entry).revoked);
     }
     // P-ID: P1.3.9, P1.3.11
     #[test]

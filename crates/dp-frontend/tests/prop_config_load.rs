@@ -23,6 +23,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use dp_core::race::HardnessRule;
 use dp_formats::cluster::Registry;
 use dp_frontend::config::{load_with, Options};
 use dp_testkit::gen::config_text::{project_config, sound_declarations, test_lock, unsound_declarations};
@@ -54,8 +55,11 @@ struct Valid {
     fast_ms: Option<u64>,
     unresolved: bool,
     stop: bool,
+    /// The parameters of racing: fast timeouts of a Hard_Goal, open Jobs of
+    /// a race, and its deadline in thousandths of a second.
+    racing: (Option<u64>, Option<u64>, Option<u64>),
     /// Per option, whether it is set in the environment (else in the file).
-    in_env: [bool; 16],
+    in_env: [bool; 17],
 }
 
 fn valid() -> impl Strategy<Value = Valid> {
@@ -63,10 +67,11 @@ fn valid() -> impl Strategy<Value = Valid> {
         (any::<bool>(), 1u64..9, 1u64..5, 1u64..30_000, 0u64..1000, 0u64..60_000),
         (any::<bool>(), any::<bool>(), 1u64..=4096, prop::option::of(1u64..600_000)),
         (any::<bool>(), 1u64..5000, 0usize..4, any::<bool>(), any::<bool>()),
-        any::<[bool; 16]>(),
+        any::<[bool; 17]>(),
         (prop::option::of(1u64..60_000), any::<bool>(), any::<bool>()),
+        (prop::option::of(0u64..5), prop::option::of(1u64..9), prop::option::of(0u64..60_000)),
     )
-        .prop_map(|((cluster, jobs, seeds, beat_ms, slack, margin_ms), (certify, all, megabytes, check_ms), (bounded, keep, race, fast, local_member), in_env, (fast_ms, unresolved, stop))| {
+        .prop_map(|((cluster, jobs, seeds, beat_ms, slack, margin_ms), (certify, all, megabytes, check_ms), (bounded, keep, race, fast, local_member), in_env, (fast_ms, unresolved, stop), racing)| {
             let seeds = if cluster { seeds } else { 1 };
             Valid {
                 cluster,
@@ -88,6 +93,7 @@ fn valid() -> impl Strategy<Value = Valid> {
                 fast_ms,
                 unresolved,
                 stop,
+                racing,
                 in_env,
             }
         })
@@ -197,10 +203,20 @@ fn write(v: &Valid, project: &Project) -> Written {
     }
     w.set(e[13], "cluster", "fallback", "DP_FALLBACK", if v.unresolved { "unresolved" } else { "local" }.into(), true);
     w.set(e[14], "portfolio", "invalid_answer", "DP_INVALID_ANSWER", if v.stop { "stop" } else { "continue" }.into(), true);
+    let (hard, open, race) = v.racing;
+    if let Some(n) = hard {
+        w.set(e[16], "portfolio", "hard_after_timeouts", "DP_HARD_AFTER_TIMEOUTS", n.to_string(), false);
+    }
+    if let Some(n) = open {
+        w.set(e[16], "portfolio", "max_open_jobs", "DP_MAX_OPEN_JOBS", n.to_string(), false);
+    }
+    if let Some(ms) = race {
+        w.set(e[16], "portfolio", "race_seconds", "DP_RACE_SECONDS", seconds(ms), false);
+    }
     if v.race > 0 {
         w.set(e[15], "portfolio", "use", "DP_PORTFOLIO", "the-race".into(), true);
         for i in 0..v.race {
-            w.solvers.push_str(&format!("[[solver]]\nname = \"m{i}\"\nprover = \"z3\"\nversion = \"5.3.2\"\nseed = {i}\n"));
+            w.solvers.push_str(&format!("[[solver]]\nname = \"m{i}\"\nprover = \"z3\"\nversion = \"5.3.2\"\nseed = {i}\noptions = [\"-v:{i}\"]\npipeline = [\"inline_trivial\"]\n"));
         }
         let names: Vec<String> = (0..v.race).map(|i| format!("\"m{i}\"")).collect();
         w.solvers.push_str(&format!("[[portfolios]]\nname = \"the-race\"\nsolvers = [{}]\n", names.join(", ")));
@@ -239,6 +255,9 @@ fn breaks(v: &Valid) -> Vec<(&'static str, Box<dyn Fn(&mut Written)>, Vec<String
         ("a budget of no time", Box::new(|w| { w.env.insert("DP_FAST_PASS_SECONDS", "0".into()); }), vec!["local.fast_pass_seconds (DP_FAST_PASS_SECONDS)".into(), "= 0".into()]),
         ("a fallback that is none", Box::new(|w| { w.env.insert("DP_FALLBACK", "remote".into()); }), vec!["cluster.fallback (DP_FALLBACK)".into(), "remote".into()]),
         ("a fallback that is none, in the file", Box::new(|w| { w.env.remove("DP_FALLBACK"); w.file.insert(("cluster", "fallback"), "\"remote\"".into()); }), vec!["remote".into()]),
+        ("no open Job", Box::new(|w| put(w, "portfolio", "max_open_jobs", "DP_MAX_OPEN_JOBS", "0")), vec!["portfolio.max_open_jobs".into(), "= 0".into()]),
+        ("a number of timeouts that is none", Box::new(|w| { w.env.insert("DP_HARD_AFTER_TIMEOUTS", "often".into()); }), vec!["portfolio.hard_after_timeouts (DP_HARD_AFTER_TIMEOUTS)".into(), "often".into()]),
+        ("a race that ends before it starts", Box::new(|w| { w.env.insert("DP_RACE_SECONDS", "-2".into()); }), vec!["portfolio.race_seconds (DP_RACE_SECONDS)".into(), "-2".into()]),
         ("a policy that is none", Box::new(|w| { w.env.insert("DP_INVALID_ANSWER", "halt".into()); }), vec!["portfolio.invalid_answer (DP_INVALID_ANSWER)".into(), "halt".into()]),
         ("cross-goal sharing alone", Box::new(|w| { w.file.insert(("sharing", "cross_goal"), "true".into()); }), vec!["sharing.cross_goal".into(), "sharing.within_goal".into()]),
         ("sharing, which is not built", Box::new(|w| { w.env.insert("DP_SHARING_WITHIN_GOAL", "true".into()); }), vec!["sharing.within_goal (DP_SHARING_WITHIN_GOAL)".into(), "true".into()]),
@@ -283,8 +302,16 @@ fn breaks(v: &Valid) -> Vec<(&'static str, Box<dyn Fn(&mut Written)>, Vec<String
     }
     if v.race > 0 {
         out.push(("a Portfolio member twice", Box::new(|w| w.solvers.push_str("[[portfolios]]\nname = \"twice\"\nsolvers = [\"m0\", \"m0\"]\n")), vec!["\"twice\"".into(), "\"m0\"".into()]));
-        out.push(("two equal members", Box::new(|w| w.solvers.push_str("[[solver]]\nname = \"twin\"\nprover = \"z3\"\nversion = \"5.3.2\"\nseed = 0\n[[portfolios]]\nname = \"twins\"\nsolvers = [\"m0\", \"twin\"]\n")), vec!["\"m0\"".into(), "\"twin\"".into()]));
+        out.push(("two equal members", Box::new(|w| w.solvers.push_str("[[solver]]\nname = \"twin\"\nprover = \"z3\"\nversion = \"5.3.2\"\nseed = 0\noptions = [\"-v:0\"]\npipeline = [\"inline_trivial\"]\n[[portfolios]]\nname = \"twins\"\nsolvers = [\"m0\", \"twin\"]\n")), vec!["\"m0\"".into(), "\"twin\"".into()]));
         if v.cluster {
+            for (what, line) in [("a driver", "driver = \"z3\""), ("an option with a quote", "options = [\"it's\"]")] {
+                let text = format!("[[solver]]\nname = \"odd\"\nprover = \"z3\"\nversion = \"5.3.2\"\n{line}\n[[portfolios]]\nname = \"odd one\"\nsolvers = [\"m0\", \"odd\"]\n");
+                out.push((what, Box::new(move |w| {
+                    w.solvers.push_str(&text);
+                    let quoted = if w.env.contains_key("DP_PORTFOLIO") { "odd one" } else { "\"odd one\"" };
+                    put(w, "portfolio", "use", "DP_PORTFOLIO", quoted);
+                }), vec!["portfolio.use".into(), "\"odd\"".into()]));
+            }
             out.push(("a Portfolio with seeds", Box::new(|w| put(w, "cluster", "portfolio_seeds", "DP_PORTFOLIO_SEEDS", "2")), vec!["portfolio.use".into(), "cluster.portfolio_seeds".into()]));
         }
     }
@@ -293,7 +320,7 @@ fn breaks(v: &Valid) -> Vec<(&'static str, Box<dyn Fn(&mut Written)>, Vec<String
 
 /// The rules that every accepted configuration keeps (Property 5).
 fn rules(o: &Options) -> Result<(), TestCaseError> {
-    prop_assert!(o.jobs >= 1);
+    prop_assert!(o.jobs >= 1 && o.max_open >= 1);
     prop_assert!((1..=64).contains(&o.portfolio_seeds));
     if o.cluster.is_some() {
         // R1.6 criterion 7: one lost heartbeat is not a lost Cluster.
@@ -303,7 +330,7 @@ fn rules(o: &Options) -> Result<(), TestCaseError> {
         prop_assert!(o.portfolio_seeds == 1 && o.portfolio.is_empty() && !o.fast_remote, "a race without a Cluster");
     }
     // A Portfolio has no member twice, at most 64, and is not combined with seeds.
-    let mut names: Vec<&str> = o.portfolio.iter().map(|m| m.name.as_str()).collect();
+    let mut names: Vec<&str> = o.portfolio.iter().map(|m| m.config.name.as_str()).collect();
     names.sort_unstable();
     names.dedup();
     prop_assert_eq!(names.len(), o.portfolio.len());
@@ -344,7 +371,21 @@ proptest! {
         // The Portfolio, in its order; without a Cluster nothing races, and
         // the Session says so (R2.2 criterion 27, P2.2.18).
         let names: Vec<String> = (0..if v.cluster { v.race } else { 0 }).map(|i| format!("m{i}")).collect();
-        prop_assert_eq!(options.portfolio.iter().map(|m| m.name.clone()).collect::<Vec<_>>(), names);
+        prop_assert_eq!(options.portfolio.iter().map(|m| m.config.name.clone()).collect::<Vec<_>>(), names);
+        // Each with its options and its steps (R2.1 criterion 2, P2.1.2).
+        for (i, m) in options.portfolio.iter().enumerate() {
+            prop_assert_eq!(&m.config.options, &vec![format!("-v:{i}")]);
+            prop_assert_eq!(&m.config.pipeline, &vec!["inline_trivial".to_string()]);
+            prop_assert_eq!((m.seed, m.config.version.as_str()), (Some(i as u64), "5.3.2"));
+        }
+        // The parameters of racing; without them every Escalated_Goal is a
+        // Hard_Goal, and nothing but the calls bounds a race.
+        prop_assert_eq!(options.hardness, match v.racing.0 {
+            None | Some(0) => HardnessRule::EveryEscalated,
+            Some(at_least) => HardnessRule::FastTimeouts { at_least },
+        });
+        prop_assert_eq!(options.max_open as u64, v.racing.1.unwrap_or(usize::MAX as u64));
+        prop_assert_eq!(options.race_limit.as_millis() as u64, v.racing.2.unwrap_or(0));
         prop_assert_eq!(options.warnings.len(), usize::from(!v.cluster && v.race > 0), "{:?}", options.warnings);
         prop_assert!(options.warnings.iter().all(|w| w.contains("cluster option") && w.contains("Hard_Goal")));
         prop_assert_eq!(options.fast_remote, v.first_pass_cluster);
@@ -393,7 +434,7 @@ proptest! {
                 "DP_SILENCE_SECONDS", "DP_BEAT_SECONDS", "DP_CERTIFY_ALL", "DP_CERTIFY", "DP_CHECK_SECONDS",
                 "DP_PROOF_MEGABYTES", "DP_TRACE", "DP_TRACE_RETENTION", "DP_TRACE_KEEP", "DP_FIRST_PASS", "DP_LOCAL_MEMBER",
                 "DP_FAST_PASS_SECONDS", "DP_FALLBACK", "DP_INVALID_ANSWER", "DP_SHARING_WITHIN_GOAL", "DP_SHARING_CROSS_GOAL",
-                "DP_PORTFOLIO",
+                "DP_PORTFOLIO", "DP_HARD_AFTER_TIMEOUTS", "DP_MAX_OPEN_JOBS", "DP_RACE_SECONDS",
             ]),
             prop_oneof!["[0-9]{1,3}", "[0-9]{1,2}\\.[0-9]{1,3}", Just("true".to_string()), Just("false".to_string()),
                         Just("cluster".to_string()), Just("bounded".to_string()), Just("tcp://h:1".to_string()),

@@ -1,0 +1,15 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_eq_Racer": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_give_up": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_go_on": { "prover": "alt-ergo", "time": 0.158 },
+      "vc_index_Vec_Call_Global": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_index_mut_Vec_Call_Global": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_no_race": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_start_queued": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_submit_next": { "prover": "alt-ergo", "time": 0.014 }
+    }
+  }
+}

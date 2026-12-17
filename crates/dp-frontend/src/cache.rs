@@ -89,7 +89,7 @@ mod tests {
             imports_hash: Hash([3; 32]),
             answer: DriverAnswer::Valid,
             micros: 10,
-            origin: Origin::Local,
+            origin: Origin::Local { result_id: None },
         }
     }
 

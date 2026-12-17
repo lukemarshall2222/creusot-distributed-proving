@@ -6,6 +6,9 @@
 //! the Jobs that `next_submissions` names, sends the cancellation that
 //! `on_deadline` asks for, and records the Verdict of `verdict`.
 //!
+//! A Race that has ended goes on as a record: `on_job_end` labels a late
+//! Result of it and changes nothing else.
+//!
 //! The parameters of the requirement, the hardness rule (`<TBD-10>`), the
 //! bound on open Jobs (`<TBD-8>`) and the Race deadline (`<TBD-9>`), are
 //! arguments; this module has no value for any of them.
@@ -97,6 +100,9 @@ pub enum End {
     Fallback,
     /// The per-goal deadline gave the Goal its Verdict (criterion 22).
     GoalDeadline,
+    /// The call that the Race was for has its answer from elsewhere: why3find
+    /// withdrew it, or a run on the Front_End's own machine settled it.
+    Settled,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, DeepModel)]
@@ -324,9 +330,10 @@ pub fn open_jobs(jobs: &Vec<RaceJob>) -> usize {
     open
 }
 
-/// The most informative outcome of the ended Jobs (criterion 14).
+/// The most informative outcome of the ended Jobs (criterion 14), and
+/// unresolved if there is none.
 #[ensures(best_of(jobs@, result))]
-fn best(jobs: &Vec<RaceJob>) -> Outcome {
+pub fn best(jobs: &Vec<RaceJob>) -> Outcome {
     let mut outcomes: Vec<Outcome> = Vec::new();
     let mut k = 0;
     #[invariant(k@ <= jobs@.len())]
@@ -668,10 +675,10 @@ pub fn on_restart(race: Race) -> Race {
     race
 }
 
-/// The Session fell back (criterion 20), or the per-goal deadline gave the
-/// Goal its Verdict (criterion 22): a Race that has not ended ends without a
-/// winner. What awaits certification goes on awaiting it (criterion 23).
-#[requires(why == End::Fallback || why == End::GoalDeadline)]
+/// The Session fell back (criterion 20), the per-goal deadline gave the Goal
+/// its Verdict (criterion 22), or the call was settled outside the Race: a
+/// Race that has not ended ends without a winner. What awaits certification goes on awaiting it (criterion 23).
+#[requires(why == End::Fallback || why == End::GoalDeadline || why == End::Settled)]
 #[ensures(result.end == if race.end == None { Some(why) } else { race.end })]
 #[ensures(result.jobs == race.jobs && result.hard == race.hard && result.deadline == race.deadline
     && result.cancelled == race.cancelled)]
@@ -683,8 +690,8 @@ pub fn end_race(race: Race, why: End) -> Race {
 }
 
 /// The label of the Verdict that the end of a Race gives its Goal (criteria
-/// 9 and 14); `None` for a Race that goes on, and after the fallback, where
-/// R1.6 decides.
+/// 9 and 14); `None` for a Race that goes on, after the fallback, where R1.6
+/// decides, and where something else settled the call.
 ///
 /// P2.2.1: when the winner's label is a proof label, the Verdict has one
 /// exactly when the Race was won.
@@ -702,6 +709,6 @@ pub fn verdict(race: &Race) -> Option<Label> {
         Some(End::Lost(best)) => Some(Label::NonProof(best)),
         // The per-goal deadline gives what is known then (R1.5 criterion 9).
         Some(End::GoalDeadline) => Some(Label::NonProof(best(&race.jobs))),
-        Some(End::Fallback) | None => None,
+        Some(End::Fallback) | Some(End::Settled) | None => None,
     }
 }

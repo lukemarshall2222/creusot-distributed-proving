@@ -55,6 +55,12 @@ pub fn task_hash(printed_goal: &[u8], driver_hash: &[u8], pipeline_hash: &[u8]) 
     h(TAG_TASK, &[Sexp::atom(printed_goal), Sexp::atom(driver_hash), Sexp::atom(pipeline_hash)])
 }
 
+/// What stands for a Transformation_Pipeline in a Task_Hash: the names of
+/// its steps, which are words of Why3, with a line end between two.
+pub fn pipeline_hash(steps: &[String]) -> Vec<u8> {
+    steps.join("\n").into_bytes()
+}
+
 /// `imports_hash = H("dp/imports/v1", imports)`.
 pub fn imports_hash(imports: &[Hash]) -> Hash {
     h(TAG_IMPORTS, &[Sexp::list(imports.iter().map(|i| Sexp::atom(i.0)))])

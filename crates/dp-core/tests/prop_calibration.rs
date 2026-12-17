@@ -208,7 +208,7 @@ proptest! {
     ) {
         let local_micros = wrong.unwrap_or(scale(micros, velocity));
         let mut state = FrontEnd::init(&frontend::Config {
-            local_jobs: 1, seeds: 1, fast_remote: false, job_margin: 10, goal_limit: 0, local_racer: false, certify: false,
+            local_jobs: 1, seeds: 1, portfolio: 0, hardness: dp_core::race::HardnessRule::EveryEscalated, max_open: usize::MAX, race_limit: 0, fast_remote: false, job_margin: 10, goal_limit: 0, local_racer: false, certify: false,
             silence_limit: 0, beat_period: u64::MAX, certify_all: false, fallback_unresolved: false,
             stop_on_invalid: false,
             unpatched: vec![dp_core::verdict::UnpatchedSolver { prover: 1, version: 1, binary_hash: h(1) }],

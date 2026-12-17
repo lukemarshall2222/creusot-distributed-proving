@@ -22,7 +22,8 @@
       "vc_eq_Evidence": { "prover": "alt-ergo", "time": 0.011 },
       "vc_eq_Input": { "prover": "z3", "time": 0.169 },
       "vc_eq_Option_RemoteFacts": { "prover": "alt-ergo", "time": 0.01 },
-      "vc_eq_Pass": { "prover": "alt-ergo", "time": 0.014 }
+      "vc_eq_Pass": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_eq_Run": { "prover": "alt-ergo", "time": 0.011 }
     }
   }
 }

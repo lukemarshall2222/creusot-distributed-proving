@@ -11,6 +11,7 @@ result-fields   = "(" hash            ; the identifier of the Result
                       hash            ; the Task_Hash of the print that was run
                       text            ; the prover
                       optional-number ; the seed of a race member
+                      configuration   ; the rest of the Solver_Configuration
                       hash            ; the hash of the solver binary
                       text            ; the Worker
                       optional-number ; the exit status; none when the run was ended
@@ -23,9 +24,17 @@ result-fields   = "(" hash            ; the identifier of the Result
                       number          ; the local time limit in microseconds
                       hash            ; the hash of the import set
                   ")"
+; What a Solver_Configuration says beyond its prover and its seed (R2.1).
+configuration   = "(" text            ; its name
+                      text            ; the pinned version of the prover
+                      "(" *text ")"   ; the option list
+                      "(" [text] ")"  ; the name of a Why3 driver; none: that of the prover configuration
+                      "(" *text ")"   ; the Transformation_Pipeline
+                  ")"
+
 optional-number = "(" [number] ")"
 end             = %s"9:timed-out" / %s"6:exited"
-signature       = %s"64:" 64OCTET     ; Ed25519, over the print of `("dp/sig/result/v2" result-fields)`
+signature       = %s"64:" 64OCTET     ; Ed25519, over the print of `("dp/sig/result/v3" result-fields)`
 
 ; Shared rules. Every value is a canonical S-expression
 ; (canonical-sexp.abnf): an atom is its length in decimal, a colon and

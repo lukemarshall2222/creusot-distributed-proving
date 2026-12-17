@@ -1,0 +1,31 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_answer_or_certify": { "prover": "alt-ergo", "time": 0.026 },
+      "vc_clone_Config": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_clone_HardnessRule": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_clone_Hash": { "prover": "alt-ergo", "time": 0.023 },
+      "vc_clone_UnpatchedSolver": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_clone_Vec_UnpatchedSolver_Global": {
+        "prover": "alt-ergo",
+        "time": 0.016
+      },
+      "vc_clone_bool": { "prover": "alt-ergo", "time": 0.019 },
+      "vc_clone_u64": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_clone_usize": { "prover": "alt-ergo", "time": 0.021 },
+      "vc_conclude_local": { "prover": "z3", "time": 0.075 },
+      "vc_context": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_decide": { "prover": "alt-ergo", "time": 0.027 },
+      "vc_eq_Pass": { "prover": "alt-ergo", "time": 0.019 },
+      "vc_index_Vec_Call_Global": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_logged": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_new_Effect": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_outcome_without_proof": { "prover": "alt-ergo", "time": 0.021 },
+      "vc_push_u64": { "prover": "alt-ergo", "time": 0.022 },
+      "vc_release_local": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_remove_Call": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_win": { "prover": "alt-ergo", "time": 0.022 }
+    }
+  }
+}

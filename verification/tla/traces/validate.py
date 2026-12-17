@@ -170,17 +170,17 @@ class Run:
 
     # What the Front_End's trace says about each of its calls.
     def read_calls(self):
+        # call -> the entries of its configuration list that it submitted,
+        # by the numbers of the Jobs.
         self.submitted, self.answers, self.proved_jobs = {}, {}, set()
         # The Results whose Invalid answer ended a Race (the policy `stop`).
         self.stopping_jobs = set()
-        # The length of the configuration list: what one step submits for a
-        # call. The Front_End submits them all at once.
-        self.members = 1
         self.unmodelled_calls = set()
         opened = {}
         cluster = False
         self.cluster_on = False
-        self.fallback = "local"
+        # What says which fallback option the Session has.
+        went_home = unresolved = False
         mode = {}
         self.mode = mode
         if not self.front_end:
@@ -193,22 +193,23 @@ class Run:
                 raise Unmodelled("certification (task 21.4)")
             if r.name == "SessionStart":
                 cluster = self.cluster_on = "cluster: true" in r.input
-            submits = collections.Counter(e["rid"] for name, e in effects if name == "Submit")
-            if r.action == "PrintFacts":
-                self.members = max([self.members, *submits.values()])
+            submits = {e["rid"] for name, e in effects if name == "Submit"}
             if any(name == "StartLocal" and e["rid"] in submits for name, e in effects):
                 raise Unmodelled("a Race with a local member")
             for name, e in effects:
                 if name == "Submit":
-                    self.submitted.setdefault(int(e["rid"]), []).append(int(e["seed"]))
+                    self.submitted.setdefault(int(e["rid"]), {})[int(e["seed"])] = int(e["config"])
                 if name == "Answer":
                     self.answers[int(e["rid"])] = (r, e["reply"])
             if r.action == "ClusterLost":
                 cluster = False
-                if any(name == "Answer" for name in names[names.index("LeaveCluster") if "LeaveCluster" in names else 0:]):
-                    self.fallback = "unresolved"
-            if r.name in ("JobNotRun", "NoEligibleWorker") and "Answer" in names:
-                self.fallback = "unresolved"
+                left = names[names.index("LeaveCluster") if "LeaveCluster" in names else 0:]
+                unresolved |= "Answer" in left
+                went_home |= "StartLocal" in left
+            if r.name in ("JobNotRun", "NoEligibleWorker"):
+                # (An answer can also come from the outcome of another Job.)
+                unresolved |= "Answer" in names
+                went_home |= "StartLocal" in names
             if r.action == "ProverCall":
                 opened[rid] = "Later" if "pass: Later" in r.input else "Fast"
             if r.action == "PrintFacts":
@@ -218,8 +219,8 @@ class Run:
                     mode[rid] = "cluster"
                 elif opened.get(rid) == "Later" and not cluster:
                     mode[rid] = "fallback"
-                    if self.cluster_on and "Answer" in names:
-                        self.fallback = "unresolved"
+                    unresolved |= self.cluster_on and "Answer" in names
+                    went_home |= self.cluster_on and "StartLocal" in names
                 else:
                     mode[rid] = "fast"
                     if "Answer" in names:
@@ -232,8 +233,32 @@ class Run:
                     self.unmodelled_calls.add(rid)
             if r.action == "RemoteResult" and "reply: Valid" in r.effects:
                 self.proved_jobs.add((rid, r.number("seed")))
-            elif r.action == "RemoteResult" and "CancelJob" in names:
+            elif r.action == "RemoteResult" and "CancelJob" in names and "answer: Invalid" in r.input:
                 self.stopping_jobs.add((rid, r.number("seed")))
+        self.fallback = "unresolved" if unresolved and not went_home else "local"
+        # The length of each configuration list, as far as it was submitted:
+        # a race that ends before its last entry is submitted is one of a
+        # shorter list to the specification.
+        self.sizes = {rid: 1 + max(jobs.values()) for rid, jobs in self.submitted.items()}
+        self.members = max(self.sizes.values(), default=1)
+        # The number of a Job in the specification is that of its entry, and
+        # Members more for each Job of the same entry before it: only the
+        # replacement of a Job has its entry.
+        self.numbers = {}
+        for rid, jobs in self.submitted.items():
+            before = collections.Counter()
+            for seed, entry in sorted(jobs.items()):
+                self.numbers[(rid, seed)] = 1 + entry + self.members * before[entry]
+                before[entry] += 1
+        self.proved_jobs = {(rid, self.number(rid, seed)) for rid, seed in self.proved_jobs}
+        self.stopping_jobs = {(rid, self.number(rid, seed)) for rid, seed in self.stopping_jobs}
+        self.jobs = max([self.members, *self.numbers.values()])
+        # call -> the numbers of its open Jobs, and of those that wait, as the
+        # steps go on; the calls with a Job that has an outcome; and the
+        # number of the last join.
+        self.going = {rid: set() for rid in self.submitted}
+        self.entries_left = {rid: set(range(1, 1 + size)) for rid, size in self.sizes.items()}
+        self.with_outcome, self.heard = set(), 0
         for rid in opened:
             answer = self.answers.get(rid)
             # A local run without a proof: the Goal's next call is another Goal
@@ -249,6 +274,34 @@ class Run:
             for m in r.sent:
                 if m.kind == "front-end-hello":
                     self.joins.setdefault(m.connection, len(self.joins) + 1)
+
+    def number(self, rid, seed):
+        if (rid, seed) not in self.numbers:
+            raise Bad("the Job %d of the call %d was never submitted" % (seed, rid))
+        return self.numbers[(rid, seed)]
+
+    def submissions(self, effects):
+        """The Jobs that a step of the Front_End submits."""
+        steps = []
+        for name, e in effects:
+            if name == "Submit":
+                rid, n = int(e["rid"]), self.number(int(e["rid"]), int(e["seed"]))
+                self.going[rid].add(n)
+                self.entries_left[rid].discard(n)
+                steps.append(event("PrintFacts", self.goals[rid], n))
+        return steps
+
+    def job_ended(self, rid, n, answered, outcome):
+        """What follows in the specification when a Job ends without a proof:
+        nothing, unless the step answered the call because the Race deadline
+        had passed. There a race with Jobs left goes on, and one that nobody
+        ran goes home."""
+        self.going[rid].discard(n)
+        if outcome:
+            self.with_outcome.add(rid)
+        ended = not self.going[rid] and not self.entries_left[rid]
+        home = self.fallback == "local" and rid not in self.with_outcome
+        return [event("TickGoal", self.goals[rid])] if answered and not (ended and not home) else []
 
     def read_workers(self):
         self.credentials = {}
@@ -276,7 +329,7 @@ class Run:
     def job(self, about):
         """A Job of the specification from the identifier of one."""
         _, call, seed = about.split("/")
-        return "g%s" % call, int(seed) + 1
+        return "g%s" % call, self.number(int(call), int(seed))
 
     def offer(self, r):
         found = {int(m[0]): (tuple(m[1:5]), int(m[5])) for m in re.findall(
@@ -311,9 +364,15 @@ class Run:
             open_calls = [c for c in self.goals if c not in self.answers]
             return [] if open_calls else [event("FinalWrite")]
         if r.action == "ClusterJoined":
-            submits = [(int(e["rid"]), int(e["seed"])) for name, e in effects if name == "Submit"]
-            return [event("ClusterJoined", n=r.number("connection") + 1)] + [
-                event("PrintFacts", self.goals[c], seed + 1) for c, seed in submits]
+            join = r.number("connection") + 1
+            if join != self.heard and (self.heard, join) != (0, 1):
+                # Each open Job has a replacement, which waits.
+                for rid, jobs in self.going.items():
+                    after = {n + self.members for n in jobs if n + self.members <= self.jobs}
+                    self.going[rid] = {n for n in jobs if n + self.members not in after}
+                    self.entries_left[rid] |= after
+            self.heard = join
+            return [event("ClusterJoined", n=join)] + self.submissions(effects)
         if r.action in ("Tick", "ClusterLost"):
             names = [name for name, _ in effects]
             late = len(answered)
@@ -331,10 +390,9 @@ class Run:
             mode = self.mode[rid]
             if mode == "fast":
                 return [event("ProverCall", g)]
-            seeds = [int(e["seed"]) for name, e in effects if name == "Submit"]
-            steps = [event("ProverCall", g), event("Escalate", g, max(len(seeds), 1))]
+            steps = [event("ProverCall", g), event("Escalate", g, self.sizes.get(rid, min(self.sizes.values(), default=1)))]
             if mode == "cluster":
-                return steps + [event("PrintFacts", g, seed + 1) for seed in seeds]
+                return steps + self.submissions(effects)
             late = rid in answered and self.fallback == "local"
             return steps + ([event("TickGoal", g)] if late else [])
         if r.name == "LocalRun":
@@ -342,9 +400,20 @@ class Run:
                 return [event("FastPassProof", g)]
             return [event("FallbackExit", g, x="proof" if "reply: Valid" in r.effects else "noproof")]
         if r.name == "RemoteResult":
-            return [event("RemoteResult", g, r.number("seed") + 1, x=self.answer_of((rid, r.number("seed"))))]
+            n = self.number(rid, r.number("seed"))
+            if self.answers.get(rid, (r,))[0].seq < r.seq:
+                return [event("LateResult", g, n)]
+            answer = self.answer_of((rid, n))
+            follows = self.job_ended(rid, n, rid in answered and answer == "noproof", True)
+            return [event("RemoteResult", g, n, x=answer)] + follows + self.submissions(effects)
         if r.name in ("JobNotRun", "NoEligibleWorker"):
-            return [event("NotRun" if r.name == "JobNotRun" else "NoWorker", g, r.number("seed") + 1)]
+            # (That no Worker is eligible is acted on after a wait, in a step
+            # that receives nothing.)
+            if r.received is None and r.name == "JobNotRun":
+                raise Unmodelled("a Job that the Front_End could not print")
+            n = self.number(rid, r.number("seed"))
+            follows = self.job_ended(rid, n, rid in answered, False)
+            return [event("NotRun" if r.name == "JobNotRun" else "NoWorker", g, n)] + follows + self.submissions(effects)
         if r.name == "CancelCall":
             return [event("Withdraw", g)]
         raise Bad("%s: no rule for the action %s" % (r.where, r.action))
@@ -418,7 +487,7 @@ class Run:
 
     def worker_events(self, names):
         for start, name in enumerate(names):
-            jobs = {}
+            jobs, ended = {}, {}
             out = self.events[name] = []
             for k, r in enumerate(self.files[name]):
                 w = r.component[len("worker "):]
@@ -428,13 +497,20 @@ class Run:
                 if kind == "assign" and r.action != "Discard":
                     jobs[r.number("job")] = self.job(r.received.about)
                     starts = "starts" if "Start " in r.effects else ""
+                    # AssignAgain takes it that what is sent again to a Worker
+                    # that runs the Job arrives while it does.
+                    if starts and r.number("job") in ended and (name, k) in self.receipts:
+                        sender, at = self.receipts[(name, k)]
+                        if self.files[sender][at].now <= ended[r.number("job")]:
+                            raise Unmodelled("an assignment sent again during a run and received after it")
                     steps.append(event("WorkerAssign", *jobs[r.number("job")], w=w, x=starts))
                 elif r.action == "CancelCall":
                     stops = "stops" if "Kill" in r.effects else ""
                     steps.append(event("WorkerCancel", *self.job(r.received.about), w=w, x=stops))
                 elif r.action == "LocalExit":
                     g, n = jobs[r.number("job")]
-                    steps.append(event("WorkerExit", g, n, w, self.answer_of((int(g[1:]), n - 1))))
+                    ended[r.number("job")] = r.now
+                    steps.append(event("WorkerExit", g, n, w, self.answer_of((int(g[1:]), n))))
                 elif r.action == "JobNotRun":
                     steps.append(event("WorkerNotRun", *jobs[r.number("job")], w=w))
                 elif r.action == "PeerLost":
@@ -506,7 +582,6 @@ def data_module(run, events):
             row.append('[a |-> "%s", g |-> "%s", n |-> %d, w |-> "%s", x |-> "%s", pre |-> {%s}]'
                        % (e["a"], e["g"], e["n"], e["w"], e["x"], pre))
         rows.append("<<\n  %s>>" % ",\n  ".join(row))
-    jobs = max([seed + 1 for seeds in run.submitted.values() for seed in seeds], default=1)
     registered = run.workers - run.listed_later
     names = lambda xs: "{%s}" % ", ".join(quoted(x) for x in sorted(xs))
     tla = """---- MODULE TraceData ----
@@ -537,7 +612,7 @@ CONSTANTS
   Deadline = 1
   MaxIncarnation = %d
   Members = %d
-  RaceSizes = {%d}
+  RaceSizes = {%s}
   MaxJobs = %d
   MaxOpen = %d
   RaceDeadline = 1
@@ -565,7 +640,7 @@ INVARIANTS
   FallbackEndsRaces
 CONSTRAINT Progress
 """ % ("TRUE" if run.cluster_on else "FALSE", run.fallback, run.retries, len(run.starts["coordinator"]),
-       run.members, run.members, max(jobs, run.members), run.members, "TRUE" if run.stopping_jobs else "FALSE")
+       run.members, ", ".join(str(n) for n in sorted({1, *run.sizes.values()})), run.jobs, run.members, "TRUE" if run.stopping_jobs else "FALSE")
     return tla, cfg
 
 

@@ -92,7 +92,7 @@ fn no_cache_canary_gives_a_proof_label() {
         session(&t, &dir, &pinned, &[]);
         let proof = entries(&dir)
             .into_iter()
-            .find(|(_, e)| e.answer == DriverAnswer::Valid && e.origin == Origin::Local)
+            .find(|(_, e)| e.answer == DriverAnswer::Valid && matches!(e.origin, Origin::Local { .. }))
             .expect("a stored proof")
             .1;
         let planted = plant(&dir, &|_| Some(proof.encode()));

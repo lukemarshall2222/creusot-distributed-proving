@@ -157,6 +157,11 @@ kind = "decision"
 decides = "whether a Goal is escalated (R1.2)"
 
 [[function]]
+path = "race::best"
+kind = "decision"
+decides = "the most informative outcome of the ended Jobs of a race (R2.2 criterion 14)"
+
+[[function]]
 path = "race::classify_hard"
 kind = "decision"
 decides = "whether a Goal is a Hard_Goal (R2.2 criteria 1 and 2)"
@@ -266,9 +271,9 @@ kind = "decision"
 decides = "what the fallback option makes of every open call when the Session leaves the Cluster (R1.6 criteria 4 to 6)"
 
 [[function]]
-path = "frontend::end_lost_race"
+path = "frontend::go_on"
 kind = "decision"
-decides = "what becomes of a call whose race no Job won: the most informative outcome, or the fallback option (R1.6 criteria 5, 6 and 8)"
+decides = "what a race does after one of its runs ended without a proof: the next Job, the local member, the most informative outcome, or the fallback option (R1.6 criteria 5, 6 and 8, R2.2 criteria 7, 11 and 13)"
 
 [[function]]
 path = "frontend::step"

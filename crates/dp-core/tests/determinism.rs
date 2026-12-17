@@ -358,7 +358,7 @@ fn a_race(r: &mut Rng) -> race::Race {
 fn frontend_config() -> frontend::Config {
     frontend::Config {
         local_jobs: 2,
-        seeds: 2,
+        seeds: 2, portfolio: 0, hardness: dp_core::race::HardnessRule::EveryEscalated, max_open: usize::MAX, race_limit: 0,
         fast_remote: false,
         certify: false,
         local_racer: false,
@@ -390,14 +390,27 @@ fn session(r: &mut Rng) -> frontend::State {
                 pass: frontend::Pass::Later,
                 micros: r.number(),
                 place,
-                jobs: if remote { (0..r.below(3)).collect() } else { Vec::new() },
-                lost: (0..r.below(3)).map(|_| outcome(r)).collect(),
-                deadline: r.number(),
-                racer: remote && r.below(4) == 0,
+                race: if remote {
+                    a_race(r)
+                } else {
+                    race::Race { hard: false, jobs: Vec::new(), deadline: 0, cancelled: false, end: None }
+                },
+                answered: r.flag(),
+                racer: match r.below(8) {
+                    0 | 1 if remote => frontend::Racer::Running,
+                    2 if remote => frontend::Racer::Awaiting,
+                    3 if remote => frontend::Racer::Ended(outcome(r)),
+                    _ => frontend::Racer::Off,
+                },
+                cert: match r.below(4) {
+                    0 if remote => Some(frontend::Run::Job(0)),
+                    1 if remote => Some(frontend::Run::Own),
+                    _ => None,
+                },
             }
         })
         .collect();
-    let local_running = calls.iter().filter(|c| c.place == frontend::Place::Local || c.racer).count() as u64;
+    let local_running = calls.iter().filter(|c| c.place == frontend::Place::Local || c.racer == frontend::Racer::Running).count() as u64;
     frontend::State {
         phase: frontend::Phase::Running,
         cluster: true,
@@ -414,7 +427,7 @@ type Call = fn(&mut Rng) -> String;
 const CALLS: u64 = 300;
 
 /// Every function of the registry, by its path there.
-const FUNCTIONS: [(&str, Call); 66] = [
+const FUNCTIONS: [(&str, Call); 67] = [
     ("verdict::ends_job", |r| format!("{:?}", verdict::ends_job(remote(r)))),
     ("verdict::registry_in_use", |r| {
         let held: Vec<verdict::HeldRegistry> =
@@ -484,6 +497,7 @@ const FUNCTIONS: [(&str, Call); 66] = [
         let (_, portfolios) = declarations(r);
         format!("{:?}", config::select_portfolio(&portfolios, r.below(4)))
     }),
+    ("race::best", |r| format!("{:?}", race::best(&a_race(r).jobs))),
     ("race::classify_hard", |r| {
         let rule = hardness_rule(r);
         format!("{:?}", race::classify_hard(r.flag(), r.flag(), rule, race::GoalFacts { fast_timeouts: r.number() }))
@@ -672,12 +686,12 @@ const FUNCTIONS: [(&str, Call); 66] = [
         frontend::fall_back(&mut state, &mut effects);
         format!("{state:?}{effects:?}")
     }),
-    ("frontend::end_lost_race", |r| {
+    ("frontend::go_on", |r| {
         let mut state = session(r);
         let mut effects = Vec::new();
         if !state.calls.is_empty() {
             let k = r.below(state.calls.len() as u64) as usize;
-            frontend::end_lost_race(&mut state, k, &mut effects);
+            frontend::go_on(&mut state, k, r.number(), &mut effects);
         }
         format!("{state:?}{effects:?}")
     }),

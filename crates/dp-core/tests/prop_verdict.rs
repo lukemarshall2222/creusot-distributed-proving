@@ -401,7 +401,7 @@ fn certifying(f: &CheckFacts) -> bool {
 fn session_config(certify: bool, certify_all: bool, local_jobs: u64, seeds: u64, policies: (bool, bool)) -> frontend::Config {
     frontend::Config {
         local_jobs,
-        seeds,
+        seeds, portfolio: 0, hardness: dp_core::race::HardnessRule::EveryEscalated, max_open: usize::MAX, race_limit: 0,
         fast_remote: false,
         certify,
         local_racer: false,
@@ -478,6 +478,7 @@ fn check_session(
         prop_assert!(valid.len() <= 1);
         let place = |rid: u64| before.calls.iter().find(|c| c.rid == rid).map(|c| c.place);
         let goal = |rid: u64| before.calls.iter().find(|c| c.rid == rid).map(|c| c.goal);
+        let cert = |rid: u64| before.calls.iter().find(|c| c.rid == rid).and_then(|c| c.cert);
 
         for verdict in &new {
             match verdict.label {
@@ -517,11 +518,12 @@ fn check_session(
                 // on a call that was waiting for its certificate.
                 Label::Certified => {
                     prop_assert!(certify, "certified with certification off");
-                    let Input::Certificate { rid, facts, .. } = input else {
+                    let Input::Certificate { rid, run, facts, .. } = input else {
                         return Err(TestCaseError::fail(format!("certified recorded on {input:?}")));
                     };
                     prop_assert!(certifying(facts), "certified without every fact of the check: {:?}", facts);
-                    prop_assert_eq!(place(*rid), Some(Place::Certifying));
+                    prop_assert!(matches!(place(*rid), Some(Place::Certifying | Place::Remote)));
+                    prop_assert_eq!(cert(*rid), Some(*run));
                     prop_assert_eq!(goal(*rid), Some(verdict.goal));
                     prop_assert_eq!(&valid, &vec![*rid]);
                     routes.certified += 1;
@@ -541,11 +543,16 @@ fn check_session(
         // A Result that needs certification gets nothing but certified,
         // checked-incomplete or unchecked (R7.1 criterion 4): the checker
         // run that does not certify answers with no proof.
-        if let Input::Certificate { rid, facts, .. } = input {
+        if let Input::Certificate { rid, run, facts, .. } = input {
             // (A Session that has ended discards everything, a checker
             // run that was still under way included.)
-            if out.action == dp_core::trace::TlaAction::Certificate {
-                prop_assert_eq!(place(*rid), Some(Place::Certifying));
+            let late = matches!(out.log[..], [dp_core::machine::LogEntry::Late { .. }]);
+            if late {
+                // Of a Race that has ended: for the log only.
+                prop_assert!(new.is_empty() && valid.is_empty() && out.effects.is_empty());
+                prop_assert!(before.past.iter().any(|c| c.rid == *rid && c.cert == Some(*run)));
+            } else if out.action == dp_core::trace::TlaAction::Certificate {
+                prop_assert_eq!(cert(*rid), Some(*run));
                 prop_assert_eq!(valid.contains(rid), certifying(facts));
                 if !certifying(facts) {
                     prop_assert!(new.is_empty());

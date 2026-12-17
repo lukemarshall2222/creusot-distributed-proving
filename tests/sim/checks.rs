@@ -12,7 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use dp_coordinator::shell::Shell as CoordinatorShell;
 use dp_core::{
     calibration, coord,
-    frontend::{CallId, GoalId, Phase, Place},
+    frontend::{CallId, GoalId, Phase, Place, Racer},
+    race::JobStatus,
     verdict::Label,
 };
 use dp_formats::{
@@ -20,7 +21,7 @@ use dp_formats::{
     hash::{self, Hash},
     proofjson,
 };
-use dp_frontend::session::Session;
+use dp_frontend::session::{Member, Session};
 use dp_testkit::sim::{script, ConnectionId, Happened, Node, SimEnv, World};
 use dp_worker::shell::Shell as WorkerShell;
 
@@ -162,10 +163,14 @@ pub struct Expected {
     pub script: Vec<Call>,
     /// Prints for provers that the script makes no call with.
     pub prints: BTreeMap<(u64, String), Vec<u8>>,
-    /// The length of the configuration list of every race.
-    pub members: u64,
-    /// The Portfolio, if there is one.
-    pub portfolio: Vec<String>,
+    /// The length of the configuration list of a Goal that is no Hard_Goal.
+    pub seeds: u64,
+    /// The Portfolio, if there is one, as it was declared.
+    pub portfolio: Vec<Member>,
+    /// The hardness rule: `Setup::hard_after`.
+    pub hard_after: u64,
+    /// The bound on the open Jobs of a race.
+    pub max_open: usize,
     /// The calls of the first pass: all of them, those with these numbers.
     pub fast: BTreeSet<usize>,
     pub first_pass_on_cluster: bool,
@@ -189,6 +194,21 @@ impl Expected {
     fn print(&self, goal: u64, prover: &str) -> Option<&[u8]> {
         let given = self.prints.get(&(goal, prover.to_string()));
         given.or_else(|| self.script.iter().find(|c| c.goal == goal && c.prover == prover).map(|c| &c.text)).map(|t| &t[..])
+    }
+
+    /// What a Job runs, as an entry of a configuration list: whether the
+    /// list is the Portfolio, and the position in it. Nothing for a
+    /// Solver_Configuration that was not declared.
+    fn entry(&self, job: &Job) -> Option<(bool, u64)> {
+        let member = self.portfolio.iter().position(|m| {
+            m.config == job.config && m.seed == job.seed && m.prover == job.prover.trim_end_matches('@')
+        });
+        if let Some(k) = member {
+            return Some((true, k as u64));
+        }
+        let plain = job.config.options.is_empty() && job.config.pipeline.is_empty() && job.config.driver.is_none();
+        let k = job.seed.unwrap_or(0);
+        (plain && k < self.seeds && job.seed != Some(0)).then_some((false, k))
     }
 
     fn limit(&self, call: usize) -> u64 {
@@ -350,7 +370,8 @@ impl Checks {
             return Err(format!("P1.1.1: {} is of no Goal of the script: {}", job.job_id, job.goal));
         };
         let print = self.expected.print(goal, &job.prover);
-        let named = print.map(|p| hash::task_hash(p, format!("driver-of-{}", job.prover).as_bytes(), b""));
+        let pipeline = job.config.pipeline_hash();
+        let named = print.map(|p| hash::task_hash(p, format!("driver-of-{}", job.prover).as_bytes(), &pipeline));
         check!(named == Some(job.task_hash), "P1.1.1: {} names another Printed_Goal than that of G{goal}", job.job_id);
         if job.kind == JobKind::Prove {
             let expected = &self.expected;
@@ -359,39 +380,50 @@ impl Checks {
                 of_goal().any(|(i, _)| expected.limit(i) == job.micros),
                 "P1.1.1: {} has the limit {}, which no call on G{goal} has", job.job_id, job.micros
             );
-            let member = if expected.portfolio.is_empty() {
-                of_goal().any(|(_, c)| c.prover == job.prover)
-            } else {
-                expected.portfolio.contains(&job.prover)
-            };
-            check!(member, "P2.1.5: {} is for {}, which is not in the Portfolio", job.job_id, job.prover);
-            self.race(link, &job.job_id, honest)?;
+            // The Solver_Configuration, exactly as it was declared.
+            let entry = expected.entry(job);
+            let own = of_goal().any(|(_, c)| c.prover == job.prover);
+            let member = entry.is_some_and(|(hard, _)| if hard { true } else { own });
+            check!(member, "P2.1.5: {} is for {} as {:?}, which is not declared", job.job_id, job.prover, job.config);
+            let all = !expected.portfolio.is_empty() && expected.hard_after == 0;
+            check!(!all || entry.is_some_and(|(hard, _)| hard), "P2.1.2: {} is of no member of the Portfolio", job.job_id);
+            self.race(link, job, honest)?;
         }
         let job = Submitted { job: job.clone(), link, arrived: false, cancelled: false, assigned: Vec::new(), nobody: false };
         self.jobs.insert(job.job.job_id.clone(), job);
         Ok(())
     }
 
-    /// P2.2.10, for a Job that is submitted on `link`: a race has one Job for
-    /// each entry of its configuration list, submitted in the order of the
-    /// list, and one more for each that a later connection replaces. (A Job
-    /// that the machine forms between a new connection and the welcome on it
-    /// is not sent, only its replacement is. And a Coordinator that is not
-    /// honest can say on one connection that it is another start.) The Job number `n` is of the
-    /// entry `n % members`.
-    fn race(&self, link: ConnectionId, id: &str, honest: bool) -> Result<(), String> {
-        let members = self.expected.members;
-        let (call, n) = id.rsplit_once('/').ok_or_else(|| format!("{id} is no Job identifier"))?;
-        let n: u64 = n.parse().map_err(|_| format!("{id} has no Job number"))?;
-        let other = |n: u64| self.jobs.get(&format!("{call}/{n}"));
-        if n >= members {
-            let first = self.sessions.values().any(|s| s.first == Some(link));
+    /// P2.2.3 and P2.2.10, for a Job that is submitted on `link`: a race has
+    /// one Job for each entry of its configuration list, submitted in the
+    /// order of the list, and one more for each that a later connection
+    /// replaces. (A Job that the machine forms between a new connection and
+    /// the welcome on it is not sent, only its replacement is. And a
+    /// Coordinator that is not honest can say on one connection that it is
+    /// another start.)
+    fn race(&self, link: ConnectionId, job: &Job, honest: bool) -> Result<(), String> {
+        let id = &job.job_id;
+        let (call, _) = id.rsplit_once('/').ok_or_else(|| format!("{id} is no Job identifier"))?;
+        let (hard, entry) = self.expected.entry(job).expect("it was declared");
+        // Every Job of the race so far, with its entry.
+        let of_race: Vec<((bool, u64), &Submitted)> = self
+            .jobs
+            .iter()
+            .filter(|(other, j)| j.job.kind == JobKind::Prove && other.rsplit_once('/').is_some_and(|(c, _)| c == call))
+            .filter_map(|(_, j)| Some((self.expected.entry(&j.job)?, j)))
+            .collect();
+        check!(of_race.iter().all(|((h, _), _)| *h == hard), "P2.2.10: {id} is of another list than the Jobs before it");
+        for before in 0..entry {
+            let submitted = of_race.iter().any(|((_, e), _)| *e == before);
+            check!(submitted, "P2.2.3: {id} is submitted before the entry {before} that precedes it");
+        }
+        let first = self.sessions.values().any(|s| s.first == Some(link));
+        let replaces = of_race.iter().filter(|((_, e), _)| *e == entry);
+        for (_, replaced) in replaces {
             check!(
-                !honest || !first && other(n - members).is_none_or(|j| j.link != link),
-                "P2.2.10: {id} replaces a Job whose connection is not lost"
+                !honest || !first && replaced.link != link,
+                "P2.2.10: {id} replaces {}, whose connection is not lost", replaced.job.job_id
             );
-        } else if n > 0 {
-            check!(other(n - 1).is_some(), "P2.2.10: {id} is submitted before the entry that precedes it");
         }
         Ok(())
     }
@@ -713,7 +745,7 @@ impl Checks {
         // and the report does not (only an adversary sends both): the Job is
         // open until the Session has the driver's answer, which takes some
         // rounds and no time of the simulated clock.
-        let open = |job: &String| state.calls.iter().any(|c| c.jobs.iter().any(|n| *job == format!("{}/{}/{n}", was.id, c.rid)));
+        let open = |job: &String| state.calls.iter().any(|c| open_jobs(c).any(|n| *job == format!("{}/{}/{n}", was.id, c.rid)));
         for job in was.ended.iter().filter(|job| open(job)) {
             check!(was.results.contains(job), "P1.6.13: {job} has ended and is open");
             was.closing.push((now, job.clone()));
@@ -723,12 +755,34 @@ impl Checks {
         check!(late.is_none(), "P1.6.13: {late:?} has ended and is open");
         was.ended.clear();
 
-        // P2.2.3, P2.2.10: a race has one open Job for each entry of its
-        // list, so no more than the list is long. (The bound `<TBD-8>` comes
-        // with task 19.7.)
+        // P2.2.7, P2.2.10: a race has one Job for each entry of its list, of
+        // which no more than the bound are open, and a replacement only for
+        // a Job that has ended.
         for call in state.calls.iter().filter(|c| c.place == Place::Remote) {
-            let entries: BTreeSet<u64> = call.jobs.iter().map(|n| n % expected.members).collect();
-            check!(entries.len() == call.jobs.len(), "P2.2.10: the open Jobs {:?} are of {} entries", call.jobs, entries.len());
+            let list = if call.race.hard { expected.portfolio.len() as u64 } else { expected.seeds };
+            let open: Vec<u64> = open_jobs(call).map(|n| call.race.jobs[n as usize].config).collect();
+            check!(open.len() <= expected.max_open, "P2.2.7: {} Jobs of a race are open", open.len());
+            let entries: BTreeSet<u64> = open.iter().copied().collect();
+            check!(entries.len() == open.len(), "P2.2.10: the open Jobs are of the entries {open:?}");
+            let all: BTreeSet<u64> = call.race.jobs.iter().map(|j| j.config).collect();
+            check!(all == (0..list).collect(), "P2.2.10: the race of call {} has Jobs of {all:?}, not of {list} entries", call.rid);
+            check!(call.race.hard == state.hard.contains(&call.goal), "P2.2.10: the list of call {} is not that of its Goal", call.rid);
+            // P2.2.5: a race ends at its deadline, unless a Result awaits
+            // certification.
+            let awaits = call.cert.is_some();
+            check!(awaits || now <= call.race.deadline + NOTICE, "P2.2.5: the race of call {} goes on after its deadline", call.rid);
+        }
+        // P2.2.11: an Escalated_Goal is a Hard_Goal by the rule, whatever
+        // came after its escalation, and nothing else is one.
+        for goal in &state.hard {
+            check!(routes.escalated.contains(goal), "P2.2.11: Goal {goal} is a Hard_Goal and was not escalated");
+        }
+        if uses && !expected.portfolio.is_empty() {
+            for goal in &routes.escalated {
+                let timeouts = state.timeouts.iter().filter(|g| *g == goal).count() as u64;
+                let hard = state.hard.contains(goal);
+                check!(hard == (timeouts >= expected.hard_after), "P2.2.11: Goal {goal} with {timeouts} timeouts is hard: {hard}");
+            }
         }
 
         let connected = was.link.map(|link| (link, &self.links[&link])).filter(|(_, link)| link.open);
@@ -737,9 +791,11 @@ impl Checks {
             if let Some((connection, link)) = connected {
                 let joined = state.joined.is_some_and(|j| self.number(node, was, connection) == j.connection);
                 // P1.1.1, P1.6.7: every open Job was submitted to the
-                // Coordinator that the Session is connected to.
-                for call in state.calls.iter().filter(|c| joined && c.place == Place::Remote) {
-                    for n in &call.jobs {
+                // Coordinator that the Session is connected to. (A race that
+                // has ended submits none again: its call waits for its
+                // local member.)
+                for call in state.calls.iter().filter(|c| joined && c.place == Place::Remote && c.race.end.is_none()) {
+                    for n in open_jobs(call) {
                         let id = format!("{}/{}/{n}", was.id, call.rid);
                         let here = self.jobs.get(&id).is_some_and(|j| j.link == connection);
                         check!(here, "P1.1.1: {id} is open and was not submitted on connection {connection}");
@@ -777,7 +833,7 @@ impl Checks {
 
         // P1.5.14: no solver runs at home for a call that is answered.
         for run in world.running(node).into_iter().filter(|run| *run < 1 << 40) {
-            let wanted = state.calls.iter().any(|c| c.rid == run && (c.place == Place::Local || c.racer));
+            let wanted = state.calls.iter().any(|c| c.rid == run && (c.place == Place::Local || c.racer == Racer::Running));
             check!(wanted, "P1.5.14: a solver runs at home for call {run}, which does not wait for it");
         }
         // P1.5.7: an Escalated_Goal has its answers at its limit.
@@ -840,18 +896,41 @@ impl Checks {
             check!(!label.proof || self.expected.provable(goal), "P1.6.3: {} is {}", label.name, label.entry.label);
             let number = session.goal_number(&format!("g{goal}")).expect("it has a label");
             check!(was.settled.contains(&number), "P1.2.4: G{goal} is on no route");
+            // P2.3.3, and R2.3 criterion 1: the fields of one Result exactly
+            // with a proof label.
+            check!(label.entry.imports_hash == hash::imports_hash(&[]), "P2.3.3: {} has another import-set hash", label.name);
+            check!(label.entry.replay.len() == usize::from(label.proof), "P2.3.1: {} has the fields of {} Results", label.name, label.entry.replay.len());
+            // P7.2.5, P7.2.8: a conflict names the Results with a proof label
+            // and those that answered Invalid; the Invalid field names the
+            // latter whether there is a conflict or not.
+            let (conflict, invalid) = (&label.entry.conflict, &label.entry.invalid);
+            let named: Vec<_> = conflict.iter().filter(|c| c.said == "invalid").map(|c| &c.run).collect();
+            check!(conflict.is_empty() || named.iter().copied().eq(invalid.iter()), "P7.2.5: the conflict of {} names {named:?} of {invalid:?}", label.name);
+            check!(conflict.is_empty() || named.len() < conflict.len(), "P7.2.5: the conflict of {} has no proof", label.name);
+            check!(!label.proof || invalid.is_empty() || !conflict.is_empty(), "P7.2.5: {} is proved, answered Invalid, and has no conflict", label.name);
             // P2.1.2: the run that proved it is one of the Session's.
             for replay in &label.entry.replay {
                 let called = self.expected.script.iter().any(|c| c.goal == goal && c.prover.trim_end_matches('@') == replay.prover);
-                let member = self.expected.portfolio.iter().any(|p| p.trim_end_matches('@') == replay.prover);
-                check!(called || member, "P2.1.2: {} was proved by {}", label.name, replay.prover);
-                if let proofjson::Place::Worker(worker) = &replay.place {
-                    check!(worker.starts_with('w'), "P1.3.3: {} was proved on {worker}", label.name);
+                let called = called && replay.config.options.is_empty() && replay.config.pipeline.is_empty();
+                let member = self.expected.portfolio.iter().any(|m| m.prover == replay.prover && m.config == replay.config);
+                check!(called || member, "P2.1.2: {} was proved by {} as {:?}", label.name, replay.prover, replay.config);
+                check!(replay.absent().is_none(), "P2.3.1: the entry of {} has no {:?}", label.name, replay.absent());
+                match &replay.place {
+                    proofjson::Place::Worker(worker) => {
+                        check!(worker.starts_with('w'), "P1.3.3: {} was proved on {worker}", label.name);
+                    }
+                    // P2.3.5: a run of this machine has its Calibration.
+                    _ => check!(replay.velocity == Some(self.expected.velocity), "P2.3.5: {} has another Calibration: {replay:?}", label.name),
                 }
             }
         }
         Ok(())
     }
+}
+
+/// The numbers of the open Jobs of a call.
+fn open_jobs(call: &dp_core::frontend::Call) -> impl Iterator<Item = u64> + '_ {
+    (0u64..).zip(&call.race.jobs).filter(|(_, j)| j.status == JobStatus::Open).map(|(n, _)| n)
 }
 
 /// The position in the script of the call that why3find names so.

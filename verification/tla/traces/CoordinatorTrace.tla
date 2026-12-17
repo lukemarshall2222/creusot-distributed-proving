@@ -46,6 +46,10 @@ DoResult(j, proof) ==
        /\ m.j = j /\ FrontEndReceives(m, net \ {m})
        /\ proof = (\E v \in verdict'[j[1]] : v.label = "proved")
 
+(* A Result of a Race that has ended: labelled for the record, and nothing else
+   (R2.2 criterion 18). *)
+DoLateResult(j) == ~IsOpenJob(j) /\ \E m \in InNet("fresult") : m.j = j /\ FrontEndReceives(m, net \ {m})
+
 DoNotRun(j, kinds) ==
   /\ IsOpenJob(j)
   /\ \E m \in net : m.k \in kinds /\ m.j = j /\ FrontEndReceives(m, net \ {m})
@@ -107,6 +111,7 @@ Do(e) ==
     [] e.a = "PrintFacts"       -> DoPrintFacts(e.g, e.n)
     [] e.a = "FallbackExit"     -> FallbackExit(e.g, e.x)
     [] e.a = "RemoteResult"     -> DoResult(<<e.g, e.n>>, e.x = "proof")
+    [] e.a = "LateResult"       -> DoLateResult(<<e.g, e.n>>)
     [] e.a = "NotRun"           -> DoNotRun(<<e.g, e.n>>, {"ffailed", "fcancelled"})
     [] e.a = "NoWorker"         -> DoNotRun(<<e.g, e.n>>, {"fnoworker"})
     [] e.a = "Withdraw"         -> Withdraw(e.g)

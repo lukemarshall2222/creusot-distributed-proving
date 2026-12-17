@@ -1,0 +1,9 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_elim_Job": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_eq_Run": { "prover": "alt-ergo", "time": 0.015 }
+    }
+  }
+}

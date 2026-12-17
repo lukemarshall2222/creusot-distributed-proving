@@ -1,7 +1,11 @@
 //! The machine interface that every state machine of dp-core implements
 //! (design: "Machine interface").
 
-use crate::{labels::Outcome, trace::TlaAction, verdict::Acceptance};
+use crate::{
+    labels::Outcome,
+    trace::TlaAction,
+    verdict::{Acceptance, Label},
+};
 #[allow(unused_imports)] // Creusot's derives need the prelude in scope
 use creusot_std::prelude::{Clone, DeepModel, PartialEq, *};
 
@@ -43,4 +47,10 @@ pub enum LogEntry {
     Lost { call: u64, outcome: Outcome },
     /// A run of the call was not accepted, for this reason (R1.3).
     Rejected { call: u64, reason: Acceptance },
+    /// A Result of a Race that has ended got this label (R2.2 criteria 18
+    /// and 26), or a certification that outlived its Race gave it (criterion
+    /// 23). It changes no Verdict.
+    Late { call: u64, label: Label },
+    /// The Goal was escalated and classified (R2.2 criterion 1).
+    Classified { goal: u64, hard: bool },
 }

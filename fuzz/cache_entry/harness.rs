@@ -26,7 +26,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
         imports_hash: Hash([3; 32]),
         answer: DriverAnswer::Valid,
         micros: 21_000,
-        origin: Origin::Local,
+        origin: Origin::Local { result_id: Some(Hash([9; 32])) },
     };
     let worker = Entry {
         answer: DriverAnswer::Timeout,

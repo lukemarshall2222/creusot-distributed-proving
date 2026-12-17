@@ -35,7 +35,7 @@ pub fn run(data: &[u8]) {
     let envelope = Envelope { id: data.len() as u64, message };
     assert_eq!(Envelope::decode(&envelope.encode()).as_ref(), Ok(&envelope));
     if let Message::Blob(blob) = &envelope.message {
-        assert_eq!(blob.task_hash(), task_hash(&blob.goal, &blob.driver, b""));
+        assert_eq!(blob.task_hash(), task_hash(&blob.goal, &blob.driver, &blob.pipeline));
     }
 }
 
@@ -51,6 +51,7 @@ fn messages() -> Vec<Message> {
         extension: ".smt2".into(),
         micros: 5_000_000,
         seed: None,
+        config: Default::default(),
     };
     let job_id = || "s1/7/0".to_string();
     let offers = vec![Offer { prover: "z3@4.13".into(), binary: Hash([2; 32]), velocity: 1_000_000 }];
@@ -60,7 +61,7 @@ fn messages() -> Vec<Message> {
         Message::Challenge { nonce: Hash([8; 32]) },
         Message::WorkerHello(WorkerHello::sign("w1", offers, &Hash([8; 32]), &key())),
         Message::Submit(job.clone()),
-        Message::Blob(TaskBlob { driver: b"driver".to_vec(), goal: b"(assert false)\n(check-sat)\n".to_vec() }),
+        Message::Blob(TaskBlob { driver: b"driver".to_vec(), pipeline: b"inline_trivial".to_vec(), goal: b"(assert false)\n(check-sat)\n".to_vec() }),
         Message::BlobRequest { task_hash: Hash([1; 32]) },
         Message::Assign { job: Job { kind: JobKind::Certify, seed: Some(1), ..job }, local_micros: 9, velocity: 2 },
         Message::Heartbeat,

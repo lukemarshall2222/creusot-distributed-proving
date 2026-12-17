@@ -1,0 +1,15 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_classify_hard": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_elim_Some": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_holds": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_ne_Route": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_route": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_settle_route": { "prover": "z3", "time": 0.028 },
+      "vc_timeouts_of": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_with_goal": { "prover": "alt-ergo", "time": 0.011 }
+    }
+  }
+}

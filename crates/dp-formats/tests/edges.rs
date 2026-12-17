@@ -64,7 +64,7 @@ fn a_decoder_says_what_it_refuses() {
         imports_hash: Hash([2; 32]),
         answer: DriverAnswer::ALL[0],
         micros: 9,
-        origin: Origin::Local,
+        origin: Origin::Local { result_id: None },
     };
     let bytes = entry.encode();
     assert_eq!(Entry::decode(&bytes, LIMIT), Ok(entry));
@@ -82,38 +82,52 @@ fn a_decoder_says_what_it_refuses() {
         label: "unknown".into(),
         replay: vec![ReplayFields {
             task_hash: Hash([3; 32]),
+            result_id: None,
             driver: b"d".to_vec(),
             prover: "p".into(),
-            version: "1".into(),
+            seed: Some(3),
+            config: Default::default(),
             binary_hash: Hash([4; 32]),
             place: Place::Worker("w".into()),
-            seed: Some(3),
+            calibration_id: None,
             velocity: None,
             local_micros: None,
             reference_micros: 11,
         }],
         imports_hash: Hash([5; 32]),
         certificate: None,
-        conflict: true,
+        conflict: vec![],
         invalid: vec![],
     };
     let bytes = dp.encode();
     assert_eq!(DpEntry::decode(&bytes, LIMIT), Ok(dp));
     let refused = |path: &[usize], value: Sexp| DpEntry::decode(&with(&bytes, path, value), LIMIT).unwrap_err().0.what;
-    // The fields of a replay: task hash, driver, prover, version, binary
-    // hash, place, seed, velocity, local limit, reference limit.
+    // The fields of a replay: task hash, Result, driver, prover, seed,
+    // configuration, binary hash, place, Calibration, velocity, local
+    // limit, reference limit.
     for number in ["01", "", "1x", "00"] {
-        assert_eq!(refused(&[2, 0, 9], Sexp::atom(number)), "number", "{number:?}");
-        assert_eq!(refused(&[2, 0, 6, 0], Sexp::atom(number)), "number", "{number:?}");
+        assert_eq!(refused(&[2, 0, 11], Sexp::atom(number)), "number", "{number:?}");
+        assert_eq!(refused(&[2, 0, 4, 0], Sexp::atom(number)), "number", "{number:?}");
     }
-    assert_eq!(refused(&[2, 0, 7], Sexp::atom("none")), "optional number");
-    assert_eq!(refused(&[2, 0, 5], list("other")), "place");
-    assert_eq!(refused(&[2, 0, 5], Sexp::list([Sexp::atom("other"), Sexp::atom("w")])), "place");
-    assert_eq!(refused(&[2, 0, 5], Sexp::atom("nowhere")), "place");
+    assert_eq!(refused(&[2, 0, 9], Sexp::atom("none")), "optional number");
+    assert_eq!(refused(&[2, 0, 1], Sexp::atom("none")), "optional hash");
+    // A seed is there or not, and is never the marker absent: without one
+    // the prover ran with that of its configuration.
+    assert_eq!(refused(&[2, 0, 4], Sexp::atom("absent")), "seed");
+    assert_eq!(refused(&[2, 0, 7], list("other")), "place");
+    assert_eq!(refused(&[2, 0, 7], Sexp::list([Sexp::atom("other"), Sexp::atom("w")])), "place");
+    assert_eq!(refused(&[2, 0, 7], Sexp::atom("nowhere")), "place");
     // The certificate, and the conflict field.
     assert_eq!(refused(&[5], Sexp::atom("none")), "certificate");
     assert_eq!(refused(&[7], list("other")), "conflict");
     assert_eq!(refused(&[7], Sexp::atom("none")), "conflict");
+    // A conflict is between at least two Results, and each said something
+    // that a Result can say.
+    assert_eq!(refused(&[7], list("conflict")), "conflict");
+    let entry = |said: &str| Sexp::list([Sexp::atom(said), Sexp::list([])]);
+    assert_eq!(refused(&[7], Sexp::list([Sexp::atom("conflict"), entry("valid"), entry("invalid")])), "conflict entry");
+    assert_eq!(refused(&[7], Sexp::list([Sexp::atom("conflict"), entry("certified"), entry("invalid")])), "run entry");
+    assert_eq!(refused(&[8], Sexp::list([Sexp::list([])])), "run entry");
 }
 
 #[test]

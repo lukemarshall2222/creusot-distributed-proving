@@ -172,6 +172,7 @@ fn a_proof_of_one_task_of_a_pipeline_canary_is_discarded() {
                         task_hash,
                         prover: info.prover.clone(),
                         seed: None,
+                        config: Default::default(),
                         binary_hash,
                         worker: "w1".into(),
                         status,

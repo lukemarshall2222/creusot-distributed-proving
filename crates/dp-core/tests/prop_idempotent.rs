@@ -11,8 +11,9 @@ use dp_core::{
     frontend::{self, FrontEnd},
     labels::Outcome,
     machine::{LogEntry, Machine},
+    race::JobStatus,
     trace::TlaAction,
-    verdict::UnpatchedSolver,
+    verdict::{Label, UnpatchedSolver},
 };
 use dp_testkit::gen::{
     coordinator_ops::{message_of, moves, Player},
@@ -28,7 +29,7 @@ fn coordinator() -> State {
 
 fn front_end(racer: bool, certify: bool) -> frontend::State {
     FrontEnd::init(&frontend::Config {
-        local_jobs: 1, seeds: 3, fast_remote: false, job_margin: 10, goal_limit: 0, local_racer: racer, certify, silence_limit: 0,
+        local_jobs: 1, seeds: 3, portfolio: 0, hardness: dp_core::race::HardnessRule::EveryEscalated, max_open: usize::MAX, race_limit: 0, fast_remote: false, job_margin: 10, goal_limit: 0, local_racer: racer, certify, silence_limit: 0,
         beat_period: u64::MAX, certify_all: false, fallback_unresolved: false, stop_on_invalid: false,
         unpatched: vec![UnpatchedSolver { prover: 1, version: 1, binary_hash: h(1) }],
         empty_imports_hash: h(0),
@@ -118,12 +119,19 @@ proptest! {
             }
             // A Result that is refused, and that ends its Job all the same
             // (R2.2 criterion 24), does nothing but that.
-            if let (frontend::Input::RemoteResult { rid, seed, .. }, [LogEntry::Rejected { .. }]) = (input, &first.log[..]) {
+            if let (frontend::Input::RemoteResult { now, rid, seed, .. }, [LogEntry::Rejected { .. }]) = (input, &first.log[..]) {
                 let mut wanted = before.clone();
-                let call = wanted.calls.iter_mut().find(|c| c.rid == rid).expect("an open call");
-                call.jobs.retain(|j| *j != seed);
-                call.lost.push(Outcome::Failed);
-                if !call.jobs.is_empty() || call.racer {
+                let Some(call) = wanted.calls.iter_mut().find(|c| c.rid == rid && c.place == frontend::Place::Remote) else {
+                    // Of a Race that has ended.
+                    prop_assert_eq!(&first.state.calls, &before.calls);
+                    prop_assert!(first.effects.is_empty() && first.state.verdicts == before.verdicts);
+                    state = first.state;
+                    continue;
+                };
+                call.race.jobs[seed as usize].status = JobStatus::Ended(Label::NonProof(Outcome::Failed));
+                call.answered = true;
+                // At the deadline the race ends with it.
+                if now < call.race.deadline && call.race.jobs.iter().any(|j| j.status == JobStatus::Open) {
                     prop_assert_eq!(&first.state, &wanted);
                     prop_assert!(first.effects.is_empty());
                 }
@@ -166,7 +174,7 @@ fn the_generated_sessions_refuse_both_kinds_of_results() {
     for _ in 0..400 {
         let mut state = front_end(false, true);
         for input in full_session().new_tree(&mut runner).unwrap().current() {
-            let open = |s: &frontend::State| s.calls.iter().map(|c| c.jobs.len()).sum::<usize>();
+            let open = |s: &frontend::State| s.calls.iter().flat_map(|c| &c.race.jobs).filter(|j| j.status == JobStatus::Open).count();
             let before = open(&state);
             let out = frontend::step(state, input);
             state = out.state;

@@ -96,6 +96,9 @@ fn main() -> ExitCode {
         fast_remote: options.fast_remote,
         fallback_unresolved: options.fallback_unresolved,
         stop_on_invalid: options.stop_on_invalid,
+        hardness: options.hardness,
+        max_open: options.max_open,
+        race_limit: options.race_limit,
         fast_budget: options.fast_budget,
         local_racer: options.local_racer,
         certification: match options.checker {

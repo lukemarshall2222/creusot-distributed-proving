@@ -180,6 +180,13 @@ fn a_file_that_unmodified_why3find_wrote_has_nothing_confirmed() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// The certificates that the entries of a node of the proof file name.
+fn certificates(node: &Value) -> Vec<dp_formats::hash::Hash> {
+    let own = node.get("dp").map(|_| member(node)).and_then(|entry| entry.certificate);
+    let below = node.as_object().into_iter().flat_map(|o| o.values()).chain(node.as_array().into_iter().flatten());
+    own.into_iter().chain(below.flat_map(certificates)).collect()
+}
+
 // P-ID: P7.6.4, P5.4.3
 #[test]
 fn a_changed_or_missing_certificate_is_not_confirmed() {
@@ -201,8 +208,7 @@ fn a_changed_or_missing_certificate_is_not_confirmed() {
     let (status, report) = replay(&e, &dir, &lock);
     assert_eq!(status, Some(1), "{report}");
     assert!(report.contains("hash-mismatch arith.mlw Arith.Easy []: the certificate entry is damaged"), "{report}");
-    // The certificate of one Goal under the reference of another: every
-    // file is as stored, and the checker does not accept it for that Goal.
+    // The entry of one Goal at another: its fields are not for that Goal.
     for (dir, proof) in entries.iter().zip(&saved) {
         fs::write(dir.join("proof"), proof).unwrap();
     }
@@ -215,7 +221,22 @@ fn a_changed_or_missing_certificate_is_not_confirmed() {
     let (status, report) = replay(&e, &dir, &lock);
     assert_eq!(status, Some(1), "{report}");
     assert!(
-        report.contains("hash-mismatch arith.mlw Arith.Wrong []: the certificate is not for the Goal as printed here"),
+        report.contains("hash-mismatch arith.mlw Arith.Wrong []: the recorded Task_Hash is not that of the Goal as printed here"),
+        "{report}"
+    );
+    // The certificate of another Goal in an entry that is otherwise its own:
+    // every file is as stored, and it does not count for this Goal.
+    edit(&dir, |file| {
+        let easy = member(&file["proofs"]["Arith"]["Easy"]);
+        let other = certificates(&file["proofs"]["Arith"]["Mixed"]).into_iter().find(|c| Some(c) != easy.certificate.as_ref());
+        let mut entry = easy;
+        entry.certificate = Some(other.expect("a part of Mixed has a certificate of its own"));
+        file["proofs"]["Arith"]["Easy"]["dp"] = entry.to_member().into();
+    });
+    let (status, report) = replay(&e, &dir, &lock);
+    assert_eq!(status, Some(1), "{report}");
+    assert!(
+        report.contains("hash-mismatch arith.mlw Arith.Easy []: the certificate is not for the Goal as printed here"),
         "{report}"
     );
     // Without the store nothing certified is confirmed.
@@ -274,5 +295,71 @@ fn a_label_outside_the_label_set_is_not_confirmed() {
     assert!(report.contains("failed arith.mlw Arith.Easy []: unknown label"), "{report}");
     assert!(report.contains("not-replayed arith.mlw Arith.Wrong [] unknown label"), "{report}");
     assert!(!report.contains("confirmed arith.mlw Arith.Easy"), "{report}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// R2.3 criterion 8: an entry that lacks a field of the recorded run is not
+/// replayable, for each of the five fields that can have the marker absent,
+/// and although the run would prove the Goal again. The others are replayed.
+// P-ID: P2.3.6, P7.6.5
+#[test]
+fn an_entry_with_an_absent_field_is_not_replayable() {
+    use dp_formats::proofjson::{Place, ReplayFields};
+    let Some(e) = env() else { return };
+    let dir = project("absent");
+    prove(&e, &dir);
+    let honest = fs::read(proof_path(&dir)).unwrap();
+    let changes: [(&str, fn(&mut ReplayFields)); 5] = [
+        ("Result identifier", |r| r.result_id = None),
+        ("Worker identity", |r| r.place = Place::Absent),
+        ("Calibration identifier", |r| r.calibration_id = None),
+        ("Calibration value", |r| r.velocity = None),
+        ("local time limit", |r| r.local_micros = None),
+    ];
+    for (field, change) in changes {
+        fs::write(proof_path(&dir), &honest).unwrap();
+        edit(&dir, |file| {
+            let node = &mut file["proofs"]["Arith"]["Easy"];
+            let mut entry = member(node);
+            assert_eq!(entry.replay[0].absent(), None, "what the Session wrote lacks nothing");
+            change(&mut entry.replay[0]);
+            node["dp"] = entry.to_member().into();
+        });
+        let (status, report) = replay(&e, &dir, &e.lock);
+        assert_eq!(status, Some(1), "{field}: {report}");
+        assert!(report.contains(&format!("arith.mlw Arith.Easy []: not replayable: the entry has no {field}")), "{report}");
+        assert!(report.contains("1 confirmed, 1 not confirmed, 0 contradicted"), "{field}: {report}");
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// The Solver_Configuration of an entry is what is replayed: with other
+/// options or other steps than those of the recorded run, the run is not
+/// confirmed by the proof that the recorded one gives.
+// P-ID: P7.6.5
+#[test]
+fn another_configuration_than_the_recorded_one_is_not_confirmed() {
+    let Some(e) = env() else { return };
+    let dir = project("configuration");
+    prove(&e, &dir);
+    let honest = fs::read(proof_path(&dir)).unwrap();
+    let changed = |expected: &str, change: &dyn Fn(&mut dp_formats::proofjson::ReplayFields)| {
+        fs::write(proof_path(&dir), &honest).unwrap();
+        edit(&dir, |file| {
+            let node = &mut file["proofs"]["Arith"]["Easy"];
+            let mut entry = member(node);
+            change(&mut entry.replay[0]);
+            node["dp"] = entry.to_member().into();
+        });
+        let (status, report) = replay(&e, &dir, &e.lock);
+        assert_eq!(status, Some(1), "{report}");
+        let line = report.lines().find(|l| l.contains("Arith.Easy")).unwrap_or_else(|| panic!("{report}"));
+        assert!(!line.starts_with("confirmed ") && line.contains(expected), "{report}");
+    };
+    // An option that Alt-Ergo does not have: the run is made with it.
+    changed("alt-ergo", &|r| r.config.options = vec!["--no-such-option".into()]);
+    // An option that no command line can have, and a Driver of its own.
+    changed("option", &|r| r.config.options = vec!["it's".into()]);
+    changed("driver", &|r| r.config.driver = Some("other".into()));
     fs::remove_dir_all(dir).unwrap();
 }

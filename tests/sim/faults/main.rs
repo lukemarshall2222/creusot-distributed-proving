@@ -29,6 +29,13 @@ fn horizon(script: &[Call]) -> u64 {
     script.iter().map(|c| c.at + 4 * (3 * c.micros + MARGIN)).max().unwrap_or(0) + 3 * SILENCE
 }
 
+/// The answers to a call whose race ended at its deadline before a run did:
+/// unresolved where every Job was still open, and failed where the others had
+/// ended without a Result (R2.2 criteria 4 and 14).
+fn ended_by_faults(reply: Reply) -> bool {
+    matches!(reply, Reply::Unknown | Reply::Failed)
+}
+
 fn mixed() -> Vec<Call> {
     numbered(vec![
         call(0, "unsat 30000", 100_000),
@@ -249,9 +256,9 @@ proptest! {
                 return Err(TestCaseError::fail(format!("call {rid} was not answered")));
             };
             let honest = truth(call);
-            // A race that the faults ended is a timeout; nothing else may
-            // differ from the honest answer, and a proof never does.
-            prop_assert!(*reply == honest || *reply == Reply::Timeout, "call {}: {:?}, honest {:?}", rid, reply, honest);
+            // A race that the faults ended says so; nothing else may differ
+            // from the honest answer, and a proof never does.
+            prop_assert!(*reply == honest || ended_by_faults(*reply), "call {}: {:?}, honest {:?}", rid, reply, honest);
         }
         prop_assert!(most <= 1, "a Worker had {} runs at once", most);
         let again = run(seed, faults, &script, &schedule, forging, seeds, &speeds, local_member);
@@ -266,7 +273,8 @@ fn machines_of_different_speeds_give_the_same_answers() {
     // one twice as slow, and a Front_End that is slower too. Limits scale
     // with each machine's Calibration, so the answers are those of the
     // reference machine, and the Front_End accepts the scaled limits.
-    let script = mixed();
+    let mut script = mixed();
+    script.pop(); // `hang`, which ends at the deadline of its race
     let speeds = Speeds { front_end: 1_500_000, workers: vec![3_500_000, 2_000_000] };
     let mut cluster = Cluster::with_speeds(9, Faults::none(), 2, 0, script.clone(), 1, speeds);
     cluster.run_until(horizon(&script));
@@ -308,11 +316,11 @@ fn a_proof_and_an_invalid_answer_for_one_goal_are_a_conflict() {
     let goal = |name: &str| labels["sim.mlw"].iter().find(|g| g.name == name).unwrap();
     let conflicted = &goal("G0").entry;
     assert_eq!(conflicted.label, "proved-standalone");
-    assert!(conflicted.conflict);
+    assert_eq!(conflicted.conflict.len(), 2, "{:?}", conflicted.conflict);
     assert_eq!(conflicted.invalid.len(), 1);
     assert_eq!(conflicted.invalid[0].prover, "stub");
     assert_eq!(conflicted.replay[0].prover, "cvc5");
-    assert!(!goal("G1").entry.conflict && goal("G1").entry.invalid.is_empty());
+    assert!(goal("G1").entry.conflict.is_empty() && goal("G1").entry.invalid.is_empty());
 }
 
 // P-ID: P2.2.1, P2.2.8
@@ -359,9 +367,89 @@ fn a_conflict_inside_a_race_is_recorded() {
     assert_eq!(cluster.answer(0).unwrap().0, Reply::Valid);
     let labels = cluster.front_end.labels();
     let entry = &labels["sim.mlw"][0].entry;
-    assert!(entry.conflict);
+    assert_eq!(entry.conflict.len(), 2, "{:?}", entry.conflict);
     assert_eq!(entry.invalid[0].prover, "stub");
     assert_eq!(entry.replay[0].prover, "cvc5");
+}
+
+// P-ID: P2.2.3, P2.2.10, P2.2.14
+#[test]
+fn a_race_has_no_more_open_jobs_than_the_option_allows() {
+    let script = vec![call(0, "unknown 20000", 100_000)];
+    let setup = Setup { seeds: 4, max_open: 2, ..Setup::plain() };
+    let mut cluster = Cluster::with(21, Faults::none(), 4, 0, script.clone(), setup);
+    let mut most = 0;
+    while cluster.answer(0).is_none() && cluster.now() < horizon(&script) {
+        cluster.run_until(cluster.now() + 500);
+        most = most.max(if cluster.answer(0).is_none() { open(&cluster, 0).len() } else { 0 });
+    }
+    assert_eq!((most, numbers(&cluster)), (2, ["0", "1", "2", "3"].map(String::from).to_vec()));
+    // The second pair ran after the first, though four Workers were there.
+    let (reply, at) = cluster.answer(0).unwrap();
+    assert!(reply == Reply::Unknown && at > 40_000, "{reply:?} at {at}");
+}
+
+// P-ID: P2.2.7
+#[test]
+fn a_race_ends_at_its_configured_deadline() {
+    let script = vec![call(0, "unsat 90000", 100_000)];
+    let setup = Setup { race_limit: 40_000, max_open: 1, seeds: 2, ..Setup::plain() };
+    let mut cluster = Cluster::with(22, Faults::none(), 2, 0, script.clone(), setup);
+    cluster.run_until(horizon(&script));
+    let (reply, at) = cluster.answer(0).unwrap();
+    // No Job has an outcome: the Goal is unresolved, and nothing runs at
+    // home. The Job that was not submitted yet never is.
+    assert_eq!(reply, Reply::Unknown);
+    assert!((40_000..45_000).contains(&at), "answered at {at}");
+    assert_eq!((cluster.local_runs(), numbers(&cluster)), (0, vec!["0".to_string()]));
+    assert_eq!(cluster.coordinator.as_ref().unwrap().held(), 0);
+    assert!(cluster.workers.values().all(|w| w.state().running.is_none()));
+}
+
+// P-ID: P2.2.11
+#[test]
+fn only_a_hard_goal_races_the_portfolio() {
+    // The first pass over G0 reaches its limit; that over G1 gives up.
+    let script = vec![
+        Call { at: 0, goal: 0, prover: PROVER.into(), text: b"hang".to_vec(), micros: 10_000 },
+        Call { at: 0, goal: 1, prover: PROVER.into(), text: b"unknown 1000".to_vec(), micros: 10_000 },
+        Call { at: 30_000, goal: 0, prover: PROVER.into(), text: b"hang".to_vec(), micros: 60_000 },
+        Call { at: 30_000, goal: 1, prover: PROVER.into(), text: b"unknown 1000".to_vec(), micros: 60_000 },
+    ];
+    let setup = Setup {
+        fast: [0, 1].into(),
+        portfolio: vec![PROVER.into(), OTHER_PROVER.into()],
+        other_prints: [(0, b"unsat 5000".to_vec()), (1, b"unsat 5000".to_vec())].into(),
+        hard_after: 1,
+        ..Setup::plain()
+    };
+    let mut cluster = Cluster::with(23, Faults::none(), 3, 0, script.clone(), setup);
+    cluster.run_until(horizon(&script));
+    // G0 is a Hard_Goal, and the other member proves it; G1 is not, and only
+    // the prover of the call runs.
+    assert_eq!(cluster.answer(2).unwrap().0, Reply::Valid);
+    assert_eq!(cluster.answer(3).unwrap().0, Reply::Unknown);
+    assert_eq!(submitted(&cluster).len(), 3);
+}
+
+// P-ID: P2.2.8, P2.2.19
+#[test]
+fn a_result_after_the_end_of_its_race_is_labelled_and_kept_and_changes_no_verdict() {
+    // Both members answer at about the same time: the Result of the second
+    // is on its way when the first proves the Goal. It answers Invalid.
+    let script = numbered(vec![call(0, "unsat 20000", 100_000), call(100_000, "unknown 1000", 100_000)]);
+    let setup = both(&["sat 20100", "unknown 1000"]);
+    let mut cluster = Cluster::with(24, Faults::none(), 2, 0, script.clone(), setup);
+    cluster.run_until(horizon(&script));
+    assert_eq!(cluster.answer(0).unwrap().0, Reply::Valid);
+    let labels = cluster.front_end.labels();
+    let entry = &labels["sim.mlw"].iter().find(|g| g.name == "G0").unwrap().entry;
+    assert_eq!(entry.label, "proved-standalone");
+    assert_eq!(entry.replay[0].prover, "stub");
+    // The conflict names both (R7.2 criterion 8).
+    let said: Vec<&str> = entry.conflict.iter().map(|c| c.run.prover.as_str()).collect();
+    assert_eq!((entry.invalid.len(), said.len()), (1, 2), "{entry:?}");
+    assert!(said.contains(&"stub") && said.contains(&"cvc5"));
 }
 
 // ---- Races of several members whose Jobs end without a Result that counts
@@ -388,6 +476,12 @@ fn submitted(cluster: &Cluster) -> Vec<String> {
     jobs.collect()
 }
 
+/// The numbers of the open Jobs of the n-th call that has no answer yet.
+fn open(cluster: &Cluster, n: usize) -> Vec<u64> {
+    let jobs = &cluster.front_end.state().calls[n].race.jobs;
+    (0u64..).zip(jobs).filter(|(_, j)| j.status == dp_core::race::JobStatus::Open).map(|(n, _)| n).collect()
+}
+
 /// The number that each of them has in its race.
 fn numbers(cluster: &Cluster) -> Vec<String> {
     submitted(cluster).iter().map(|id| id.rsplit_once('/').unwrap().1.to_string()).collect()
@@ -408,13 +502,13 @@ fn a_restart_replaces_every_open_job_of_a_race() {
     let mut cluster = Cluster::with(13, Faults::none(), 2, 0, script.clone(), both(&["unknown 20000"]));
     // The second member has ended, and the first runs.
     cluster.run_until(40_000);
-    assert_eq!(cluster.front_end.state().calls[0].jobs, [0]);
+    assert_eq!(open(&cluster, 0), [0]);
     cluster.crash(COORDINATOR, true);
     cluster.run_until(60_000);
     cluster.start_coordinator();
     cluster.run_until(60_000 + SILENCE);
     // What has ended is not run again (R1.6 criterion 9).
-    assert_eq!(cluster.front_end.state().calls[0].jobs, [2]);
+    assert_eq!(open(&cluster, 0), [2]);
     cluster.run_until(horizon(&script));
     assert_eq!(cluster.answer(0).unwrap().0, Reply::Valid);
     assert_eq!(cluster.local_runs(), 0);
@@ -467,7 +561,7 @@ fn a_member_that_no_worker_offers_ends_its_job_and_not_the_race() {
     let setup = Setup { offered: vec![PROVER.into()], ..both(&other) };
     let mut cluster = Cluster::with(15, Faults::none(), 2, 0, script.clone(), setup);
     cluster.run_until(10_000);
-    assert!(cluster.front_end.state().calls.iter().all(|c| c.jobs == [0]), "the second Jobs have ended");
+    assert!((0..2).all(|call| open(&cluster, call) == [0]), "the second Jobs have ended");
     cluster.run_until(horizon(&script));
     // The member that ran decides, with a proof and without one.
     assert_eq!(cluster.answer(0).unwrap().0, Reply::Valid);
@@ -494,7 +588,7 @@ fn a_cancelled_report_ends_its_job_and_not_the_race() {
     let job_id = submitted(&cluster).remove(0);
     as_coordinator(&mut cluster, &Message::Cancelled { job_id });
     cluster.run_until(15_000);
-    assert_eq!(cluster.front_end.state().calls[0].jobs, [1]);
+    assert_eq!(open(&cluster, 0), [1]);
     // The Result of the Job that has ended proves the Goal, and comes while
     // the race goes on: it is for no open Job, so it decides nothing.
     cluster.run_until(50_000);
@@ -515,7 +609,7 @@ fn a_refused_result_ends_its_job_and_not_the_race() {
     cluster.run_until(40_000);
     // Its Result was refused, and its Job has ended.
     assert_eq!(cluster.answer(0), None);
-    assert_eq!(cluster.front_end.state().calls[0].jobs.len(), 1);
+    assert_eq!(open(&cluster, 0).len(), 1);
     cluster.run_until(horizon(&script));
     let (reply, at) = cluster.answer(0).unwrap();
     assert_eq!(reply, Reply::Valid);
@@ -1016,7 +1110,7 @@ fn a_proof_file_is_rewritten_in_the_file_store() {
         replay: vec![],
         imports_hash: Hash([0; 32]),
         certificate: None,
-        conflict: false,
+        conflict: vec![],
         invalid: vec![],
     };
     let goals = [GoalLabel {
@@ -1287,7 +1381,7 @@ fn a_lost_printed_goal_is_asked_for_again() {
         cluster.run_until(horizon(&script));
         for (rid, call) in script.iter().enumerate() {
             let reply = cluster.answer(rid).unwrap_or_else(|| panic!("seed {seed}: call {rid} has no answer")).0;
-            assert!(reply == truth(call) || reply == Reply::Timeout, "seed {seed}: call {rid}: {reply:?}");
+            assert!(reply == truth(call) || ended_by_faults(reply), "seed {seed}: call {rid}: {reply:?}");
         }
         on_workers += cluster.runners().iter().filter(|node| **node >= WORKERS).count();
     }

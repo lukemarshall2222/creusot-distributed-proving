@@ -5,15 +5,15 @@
 use dp_formats::{cluster::*, hash::Hash, status::{JobPlace, JobStatus, StatusReport, WorkerStatus}};
 use proptest::prelude::*;
 
-use super::result::{blob, fields, key, text as s};
+use super::result::{blob, configuration, fields, key, text as s};
 
 fn hashes() -> impl Strategy<Value = Vec<Hash>> {
     proptest::collection::vec(any::<[u8; 32]>().prop_map(Hash), 0..3)
 }
 
 pub fn job() -> impl Strategy<Value = Job> {
-    (any::<bool>(), s(), s(), any::<[u8; 32]>(), s(), hashes(), any::<[u8; 32]>(), s(), any::<u64>(), any::<Option<u64>>()).prop_map(
-        |(certify, job_id, goal, goal_hash, prover, binaries, task_hash, extension, micros, seed)| Job {
+    (any::<bool>(), s(), s(), any::<[u8; 32]>(), s(), hashes(), any::<[u8; 32]>(), s(), any::<u64>(), (any::<Option<u64>>(), configuration())).prop_map(
+        |(certify, job_id, goal, goal_hash, prover, binaries, task_hash, extension, micros, (seed, config))| Job {
             kind: if certify { JobKind::Certify } else { JobKind::Prove },
             job_id,
             goal,
@@ -24,6 +24,7 @@ pub fn job() -> impl Strategy<Value = Job> {
             extension,
             micros,
             seed,
+            config,
         },
     )
 }
@@ -85,7 +86,8 @@ pub fn message() -> impl Strategy<Value = Message> {
         (s(), offers(), any::<[u8; 32]>(), key()).prop_map(|(worker, offers, nonce, key)| {
             Message::WorkerHello(WorkerHello::sign(&worker, offers, &Hash(nonce), &key))
         }),
-        (blob(), blob()).prop_map(|(driver, goal)| Message::Blob(TaskBlob { driver, goal })),
+        (blob(), blob(), blob())
+            .prop_map(|(driver, pipeline, goal)| Message::Blob(TaskBlob { driver, pipeline, goal })),
         any::<[u8; 32]>().prop_map(|hash| Message::BlobRequest { task_hash: Hash(hash) }),
         Just(Message::Heartbeat),
         Just(Message::Idle),

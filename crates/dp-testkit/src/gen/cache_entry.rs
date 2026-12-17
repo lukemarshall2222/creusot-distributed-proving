@@ -24,7 +24,7 @@ pub fn lookup() -> impl Strategy<Value = Vec<Atom>> {
 /// The mark local, or a Worker's signed Result.
 pub fn origin() -> impl Strategy<Value = Origin> {
     prop_oneof![
-        Just(Origin::Local),
+        any::<Option<[u8; 32]>>().prop_map(|id| Origin::Local { result_id: id.map(Hash) }),
         (any::<[u8; 32]>(), "[a-z0-9/]{0,8}", any::<Option<u64>>(), proptest::collection::vec(any::<u8>(), 0..20))
             .prop_map(|(key, id, seed, output)| {
                 let fields = ResultFields {
@@ -34,6 +34,7 @@ pub fn origin() -> impl Strategy<Value = Origin> {
                     task_hash: Hash([1; 32]),
                     prover: id.clone(),
                     seed,
+                    config: Default::default(),
                     binary_hash: Hash([2; 32]),
                     worker: id,
                     status: Some(0),

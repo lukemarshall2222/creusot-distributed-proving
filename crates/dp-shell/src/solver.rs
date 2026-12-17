@@ -139,6 +139,32 @@ pub fn with_seed(command: &str, seed: u64) -> String {
     out.join(" ")
 }
 
+/// The command line of `command` with the option list of a
+/// Solver_Configuration, each option one argument, before the input file.
+/// `None` when an option has a single quote or a control character, which a
+/// Why3 command line cannot express.
+pub fn with_options(command: &str, options: &[String]) -> Option<String> {
+    if options.is_empty() {
+        return Some(command.to_string());
+    }
+    if options.iter().any(|o| !is_option(o)) {
+        return None;
+    }
+    let quote = |w: &String| if w.is_empty() || w.contains(char::is_whitespace) { format!("'{w}'") } else { w.clone() };
+    let mut out: Vec<String> = words(command).iter().map(quote).collect();
+    // Keep the input file last.
+    let at = out.iter().rposition(|w| w == "%f").unwrap_or(out.len());
+    // A `%` of an option stands for itself.
+    out.splice(at..at, options.iter().map(|o| quote(&o.replace('%', "%%"))));
+    Some(out.join(" "))
+}
+
+/// Whether an option of a Solver_Configuration can be an argument of a Why3
+/// command line.
+pub fn is_option(option: &str) -> bool {
+    !option.contains(|c: char| c == '\'' || c.is_control())
+}
+
 /// The number of seeds that the solver of `command` takes, if it has a
 /// known seed option: its seeds are the numbers below that. `None` for a
 /// solver that runs unseeded.
@@ -373,6 +399,26 @@ mod tests {
             "z3 -smt2 -T:%t sat.random_seed=7 nlsat.randomize=false smt.random_seed=7 -st %f"
         );
         assert_eq!(with_seed("'/a b/z3' -smt2 %f", 7), "'/a b/z3' -smt2 %f sat.random_seed=7 smt.random_seed=7");
+    }
+
+    // R2.1 criterion 2 (P2.1.2): the option list of a Solver_Configuration is
+    // on the command line of its run, each option one argument, unchanged.
+    #[test]
+    fn options_are_arguments_before_the_input_file() {
+        let list = |o: &[&str]| o.iter().map(|o| o.to_string()).collect::<Vec<_>>();
+        let z3 = "z3 -smt2 -T:%t %f";
+        assert_eq!(with_options(z3, &[]).unwrap(), z3);
+        assert_eq!(with_options(z3, &list(&["smt.arith.solver=2", "-v:1"])).unwrap(), "z3 -smt2 -T:%t smt.arith.solver=2 -v:1 %f");
+        // One argument each, with its spaces, and empty too.
+        let odd = list(&["a b", "", "50%f"]);
+        let line = with_options("'/a b/z3' %f", &odd).unwrap();
+        assert_eq!(line, "'/a b/z3' 'a b' '' 50%%f %f");
+        assert_eq!(words(&line), ["/a b/z3", "a b", "", "50%%f", "%f"]);
+        // What a Why3 command line cannot express is no command line.
+        for bad in ["it's", "a\nb", "\0"] {
+            assert_eq!(with_options(z3, &list(&["-v", bad])), None, "{bad:?}");
+            assert!(!is_option(bad));
+        }
     }
 
     // R6.3 criterion 2: the derived seed is a function of the run seed, the

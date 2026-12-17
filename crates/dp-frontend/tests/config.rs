@@ -141,8 +141,10 @@ fn declarations_that_are_not_valid_are_named_and_start_nothing() {
         (solver("a", "") + &solver("b", "") + &portfolio("p", "\"a\", \"b\""), vec!["name = \"p\"", "\"a\" at position 1 and \"b\" at position 2", "equal"]),
         // A Portfolio and the seeds option.
         (format!("[cluster]\nportfolio_seeds = 2\naddress = \"tcp://h:1\"\nregistry = \"r\"\noperator_key = \"k\"\n{hard}") + &solver("a", "") + &portfolio("p", "\"a\""), vec!["portfolio.use (dp.toml) = \"p\"", "cluster.portfolio_seeds (dp.toml) = 2"]),
-        // What this build does not run yet is refused, not left out.
-        (format!("[cluster]\naddress = \"tcp://h:1\"\nregistry = \"r\"\noperator_key = \"k\"\n{hard}") + &solver("a", "options = [\"-v\"]") + &portfolio("p", "\"a\""), vec!["[[solver]] \"a\"", "cannot run"]),
+        // A number of open Jobs that lets no race start, and a deadline that
+        // is none.
+        ("[portfolio]\nmax_open_jobs = 0\n".into(), vec!["portfolio.max_open_jobs (dp.toml) = 0", "at least one"]),
+        ("[portfolio]\nrace_seconds = -1.0\n".into(), vec!["dp.toml", "portfolio.race_seconds = -1"]),
         // The option as it was before the Portfolios had names.
         ("[portfolio]\nrace = [\"a\"]\n".into(), vec!["dp.toml", "race"]),
     ];

@@ -1,0 +1,29 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_clone_End": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_clone_JobStatus": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_clone_Label": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_clone_Option_End": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_clone_Outcome": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_clone_Race": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_clone_RaceJob": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_clone_Vec_RaceJob_Global": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_clone_bool": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_clone_u64": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_clone_usize": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_index_Vec_Call_Global": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_index_Vec_RaceJob_Global'0": {
+        "prover": "alt-ergo",
+        "time": 0.014
+      },
+      "vc_index_Vec_usize_Global'0": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_index_mut_Vec_Call_Global": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_len_usize": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_next_submissions": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_push_Effect": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_submit_next": { "prover": "z3", "time": 0.148 }
+    }
+  }
+}

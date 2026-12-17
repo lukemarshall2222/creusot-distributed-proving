@@ -67,7 +67,7 @@ name = "portfolio"
 requirement = "R2.2"
 seeded = true
 kind = "why3"
-what = "a Portfolio of two provers races on the Cluster, the first pass included"
+what = "a Portfolio of two provers races on the Cluster, the first pass included: the members alone, with options and Transformation_Pipelines, and one Job at a time"
 min_quantified = 10
 min_witnesses_proved = 10
 

@@ -1,12 +1,14 @@
 (dp-entry
   proved-standalone
   ((#9191919191919191919191919191919191919191919191919191919191919191
+     (#8181818181818181818181818181818181818181818181818181818181818181)
      alt_ergo
      alt-ergo
-     2.6.4
+     (7)
+     (quick 2.6.4 (--sat-solver Tableaux) () (inline_trivial))
      #a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2
      (worker w10)
-     (7)
+     (#8282828282828282828282828282828282828282828282828282828282828282)
      (1250000)
      (6250000)
      5000000))
@@ -14,5 +16,27 @@
   #b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3b3
   absent
   absent
-  (conflict)
-  ((cvc5 1.4.1 #c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4 (local))))
+  (conflict
+    (proved-standalone
+      ((#8181818181818181818181818181818181818181818181818181818181818181)
+        quick
+        alt-ergo
+        2.6.4
+        #a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2
+        (worker w10)
+        standalone))
+    (invalid
+      ((#8383838383838383838383838383838383838383838383838383838383838383)
+        cvc5@1.4.1
+        cvc5
+        1.4.1
+        #c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4
+        (local)
+        standalone)))
+  (((#8383838383838383838383838383838383838383838383838383838383838383)
+     cvc5@1.4.1
+     cvc5
+     1.4.1
+     #c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4
+     (local)
+     standalone)))

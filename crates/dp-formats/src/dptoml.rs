@@ -134,6 +134,17 @@ pub struct PortfolioOptions {
     pub local_member: Option<bool>,
     /// The invalid-answer policy; `continue` when absent.
     pub invalid_answer: Option<InvalidAnswer>,
+    /// The hardness rule (`<TBD-10>`): an Escalated_Goal is a Hard_Goal when
+    /// at least this many runs of its Local_Fast_Pass ended at their time
+    /// limit. Absent or zero: every Escalated_Goal is one.
+    pub hard_after_timeouts: Option<u64>,
+    /// How many Jobs of one race are open at once at most (`<TBD-8>`);
+    /// absent: all of them.
+    pub max_open_jobs: Option<u64>,
+    /// The time from the start of a race to its deadline (`<TBD-9>`);
+    /// absent or zero: twice the time limit of the prover call and
+    /// `cluster.job_margin_seconds`.
+    pub race_seconds: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -344,6 +355,9 @@ impl ProjectConfig {
                 InvalidAnswer::Continue => "continue",
                 InvalidAnswer::Stop => "stop",
             }))),
+            ("hard_after_timeouts", number(p.hard_after_timeouts)),
+            ("max_open_jobs", number(p.max_open_jobs)),
+            ("race_seconds", p.race_seconds.map(time)),
         ]);
         let s = &self.sharing;
         table(&mut out, "[sharing]", &[("within_goal", flag(s.within_goal)), ("cross_goal", flag(s.cross_goal))]);
@@ -384,6 +398,7 @@ impl ProjectConfig {
             ("cluster.silence_seconds", config.cluster.silence_seconds),
             ("cluster.beat_seconds", config.cluster.beat_seconds),
             ("local.fast_pass_seconds", config.local.fast_pass_seconds),
+            ("portfolio.race_seconds", config.portfolio.race_seconds),
             ("certification.check_seconds", config.certification.check_seconds),
         ] {
             if value.is_some_and(|v| !v.is_finite() || !(0.0..=86_400.0).contains(&v)) {

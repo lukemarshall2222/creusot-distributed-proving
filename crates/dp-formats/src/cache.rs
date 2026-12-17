@@ -23,8 +23,9 @@ pub enum Atom {
 /// Where the stored Result came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
-    /// The mark local: a run on the local machine.
-    Local,
+    /// The mark local: a run on the local machine, with the identifier of
+    /// its Result. An entry of a build without it has none.
+    Local { result_id: Option<Hash> },
     /// A Worker's Result, with its fields and tag as accepted.
     Worker(SignedResult),
 }
@@ -106,7 +107,9 @@ impl Entry {
             ]),
             Sexp::list([Sexp::atom(self.answer.name()), n(self.micros)]),
             match &self.origin {
-                Origin::Local => Sexp::list([Sexp::atom("local")]),
+                Origin::Local { result_id } => {
+                    Sexp::List(std::iter::once(Sexp::atom("local")).chain(result_id.map(|id| Sexp::atom(id.0))).collect())
+                }
                 Origin::Worker(signed) => {
                     Sexp::List(std::iter::once(Sexp::atom("worker")).chain(signed.encode()).collect())
                 }
@@ -157,7 +160,8 @@ impl Entry {
             return err_at(result, "result");
         };
         let origin = match origin.as_list() {
-            Some([tag]) if tag.as_str() == Some("local") => Origin::Local,
+            Some([tag]) if tag.as_str() == Some("local") => Origin::Local { result_id: None },
+            Some([tag, id]) if tag.as_str() == Some("local") => Origin::Local { result_id: Some(hash32(id)?) },
             Some([tag, rest @ ..]) if tag.as_str() == Some("worker") => Origin::Worker(
                 SignedResult::decode(rest).map_err(|e| DecodeError(Fault::from(e).within(origin)))?,
             ),

@@ -212,7 +212,7 @@ sequenceDiagram
     FE->>CO: cancel (seed 0)
     CO->>A: cancel
     A->>A: kill the solver's process group
-    Note over FE: A Result of the ended race that still arrives is discarded
+    Note over FE: A Result of the ended race that still arrives is labelled<br/>and logged, and changes no verdict
 ```
 
 ```mermaid

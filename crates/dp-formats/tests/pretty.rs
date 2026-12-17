@@ -16,7 +16,7 @@ use dp_formats::{
     dispatch::{DriverAnswer, FromWhy3find, PathStep, ProverInfo, ProverResult, StrategyStep, ToWhy3find},
     hash::Hash,
     lockfile::LockFile,
-    proofjson::{DpEntry, InvalidEntry, Place, ReplayFields},
+    proofjson::{ConflictEntry, DpEntry, RunEntry, Place, ReplayFields},
     sexp::{self, parse_pretty, pretty, Sexp},
     status::{JobPlace, JobStatus, StatusReport, WorkerStatus},
     trace::{MessageRef, Record},
@@ -131,6 +131,7 @@ fn result() -> SignedResult {
             task_hash: Hash([0x91; 32]),
             prover: "alt-ergo@2.6.4".into(),
             seed: Some(7),
+            config: Default::default(),
             binary_hash: Hash([0xa2; 32]),
             worker: "w10".into(),
             status: Some(0),
@@ -269,6 +270,13 @@ fn the_snapshots_of_the_formats_read_back() {
         extension: ".ae".into(),
         micros: 5_000_000,
         seed: None,
+        config: dp_formats::cluster::Configuration {
+        name: "quick".into(),
+        version: "2.6.4".into(),
+        options: vec!["--sat-solver".into(), "Tableaux".into()],
+        driver: None,
+        pipeline: vec!["inline_trivial".into()],
+    },
     };
     let messages = [
         ("result-message", Message::Result(result())),
@@ -311,24 +319,53 @@ fn the_snapshots_of_the_formats_read_back() {
     snapshot("cache-entry", &text);
     assert_eq!(Entry::decode(&sexp::print(&parse_pretty(&text).unwrap()), LIMIT), Ok(entry));
 
+    let invalid = RunEntry {
+        result_id: Some(Hash([0x83; 32])),
+        config: "cvc5@1.4.1".into(),
+        prover: "cvc5".into(),
+        version: "1.4.1".into(),
+        binary_hash: Hash([0xc4; 32]),
+        place: Place::Local,
+        lemma_dependent: false,
+    };
+    let proof = RunEntry {
+        result_id: Some(Hash([0x81; 32])),
+        config: "quick".into(),
+        prover: "alt-ergo".into(),
+        version: "2.6.4".into(),
+        binary_hash: Hash([0xa2; 32]),
+        place: Place::Worker("w10".into()),
+        lemma_dependent: false,
+    };
     let dp = DpEntry {
         label: "proved-standalone".into(),
         replay: vec![ReplayFields {
             task_hash: Hash([0x91; 32]),
+            result_id: Some(Hash([0x81; 32])),
             driver: b"alt_ergo".to_vec(),
             prover: "alt-ergo".into(),
-            version: "2.6.4".into(),
+            seed: Some(7),
+            config: dp_formats::cluster::Configuration {
+                name: "quick".into(),
+                version: "2.6.4".into(),
+                options: vec!["--sat-solver".into(), "Tableaux".into()],
+                driver: None,
+                pipeline: vec!["inline_trivial".into()],
+            },
             binary_hash: Hash([0xa2; 32]),
             place: Place::Worker("w10".into()),
-            seed: Some(7),
+            calibration_id: Some(Hash([0x82; 32])),
             velocity: Some(1_250_000),
             local_micros: Some(6_250_000),
             reference_micros: 5_000_000,
         }],
         imports_hash: Hash([0xb3; 32]),
         certificate: None,
-        conflict: true,
-        invalid: vec![InvalidEntry { prover: "cvc5".into(), version: "1.4.1".into(), binary_hash: Hash([0xc4; 32]), place: Place::Local }],
+        conflict: vec![
+            ConflictEntry { said: "proved-standalone".into(), run: proof },
+            ConflictEntry { said: "invalid".into(), run: invalid.clone() },
+        ],
+        invalid: vec![invalid],
     };
     let text = pretty(&sexp::parse(&dp.encode(), LIMIT).unwrap());
     snapshot("proofjson-extension", &text);

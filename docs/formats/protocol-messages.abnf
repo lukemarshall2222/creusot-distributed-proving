@@ -18,7 +18,7 @@ challenge       = "(" %s"9:challenge" hash ")"                  ; random bytes, 
 worker-hello    = "(" %s"12:worker-hello" text "(" *offer ")" signature ")" ; the Worker
 offer           = "(" text hash number ")"                      ; a prover, the hash of the Worker's binary for it and its Calibration
 submit          = "(" %s"6:submit" job ")"
-blob            = "(" %s"4:blob" bytes bytes ")"                ; what identifies the Driver, and the Printed_Goal
+blob            = "(" %s"4:blob" bytes bytes bytes ")"          ; what identifies the Driver and the Transformation_Pipeline, and the Printed_Goal
 blob-request    = "(" %s"12:blob-request" hash ")"              ; the Task_Hash of the blob
 assign          = "(" %s"6:assign" "(" job ")" number number ")" ; the local time limit and the Calibration it was scaled with
 heartbeat       = "(" %s"9:heartbeat" ")"
@@ -52,6 +52,7 @@ job             = (%s"5:prove" / %s"7:certify")
                   text                 ; the extension of the prover's input file
                   number               ; the reference time limit in microseconds
                   optional-number      ; the seed
+                  configuration        ; the rest of the Solver_Configuration
 
 ; An operator command (R1.7): serial number, operation, Worker.
 command         = "(" number (%s"8:register" / %s"5:drain" / %s"6:remove") text ")"
@@ -78,6 +79,7 @@ job-status      = "(" text                 ; the Job
                       text                 ; the prover
                       "(" *hash ")"        ; the binaries of it that the Lock_File lists
                       optional-number      ; the seed
+                  configuration        ; the rest of the Solver_Configuration
                       number               ; the reference time limit in microseconds
                       place
                   ")"
@@ -92,6 +94,7 @@ result-fields   = "(" hash            ; the identifier of the Result
                       hash            ; the Task_Hash of the print that was run
                       text            ; the prover
                       optional-number ; the seed of a race member
+                      configuration   ; the rest of the Solver_Configuration
                       hash            ; the hash of the solver binary
                       text            ; the Worker
                       optional-number ; the exit status; none when the run was ended
@@ -104,6 +107,14 @@ result-fields   = "(" hash            ; the identifier of the Result
                       number          ; the local time limit in microseconds
                       hash            ; the hash of the import set
                   ")"
+; What a Solver_Configuration says beyond its prover and its seed (R2.1).
+configuration   = "(" text            ; its name
+                      text            ; the pinned version of the prover
+                      "(" *text ")"   ; the option list
+                      "(" [text] ")"  ; the name of a Why3 driver; none: that of the prover configuration
+                      "(" *text ")"   ; the Transformation_Pipeline
+                  ")"
+
 optional-number = "(" [number] ")"
 end             = %s"9:timed-out" / %s"6:exited"
 signature       = %s"64:" 64OCTET     ; Ed25519

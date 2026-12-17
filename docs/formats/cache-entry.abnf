@@ -14,23 +14,36 @@ run             = "(" hash            ; the hash of the solver binary
 answer          = "(" answer-name number ")"   ; with the time of the run in microseconds
 answer-name     = %s"5:valid" / %s"7:invalid" / %s"7:timeout" / %s"11:outofmemory"
                 / %s"17:steplimitexceeded" / %s"7:unknown" / %s"7:failure" / %s"11:highfailure"
-origin          = "(" %s"5:local" ")"
+origin          = "(" %s"5:local" [hash] ")"   ; with the identifier of the Result, if the entry has it
                 / "(" %s"6:worker" result-fields signature ")"   ; the signed Result, as it arrived
 
-result-fields   = "(" text            ; the Job
+result-fields   = "(" hash            ; the identifier of the Result
+                      text            ; the Job
+                      text            ; the goal path, as the Job named it
                       hash            ; the Task_Hash of the print that was run
                       text            ; the prover
                       optional-number ; the seed of a race member
+                      configuration   ; the rest of the Solver_Configuration
                       hash            ; the hash of the solver binary
                       text            ; the Worker
                       optional-number ; the exit status; none when the run was ended
                       end
                       bytes           ; what the solver printed
                       number          ; elapsed microseconds
-                      number          ; the Worker's Calibration
+                      hash            ; the identifier of the Worker's Calibration
+                      number          ; the Worker's Calibration in millionths
+                      number          ; the reference time limit in microseconds
                       number          ; the local time limit in microseconds
                       hash            ; the hash of the import set
                   ")"
+; What a Solver_Configuration says beyond its prover and its seed (R2.1).
+configuration   = "(" text            ; its name
+                      text            ; the pinned version of the prover
+                      "(" *text ")"   ; the option list
+                      "(" [text] ")"  ; the name of a Why3 driver; none: that of the prover configuration
+                      "(" *text ")"   ; the Transformation_Pipeline
+                  ")"
+
 optional-number = "(" [number] ")"
 end             = %s"9:timed-out" / %s"6:exited"
 signature       = %s"64:" 64OCTET     ; Ed25519, over the print of result-fields

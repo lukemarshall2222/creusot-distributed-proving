@@ -1,0 +1,15 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_certified_late": { "prover": "alt-ergo", "time": 0.076 },
+      "vc_label_awaiting": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_leaves_something": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_new_Effect": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_new_LogEntry": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_push_Call": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_push_LogEntry": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_remove_Call": { "prover": "alt-ergo", "time": 0.018 }
+    }
+  }
+}

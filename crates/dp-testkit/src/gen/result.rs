@@ -2,7 +2,7 @@
 //! single-field mutations (Properties 3 and 4).
 
 use dp_formats::{
-    cluster::{Registry, ResultFields, Revocation, SignedResult},
+    cluster::{Configuration, Registry, ResultFields, Revocation, SignedResult},
     hash::{self, Hash},
 };
 use ed25519_dalek::SigningKey;
@@ -17,6 +17,18 @@ pub fn blob() -> impl Strategy<Value = Vec<u8>> {
     proptest::collection::vec(any::<u8>(), 0..40)
 }
 
+/// What a Solver_Configuration says beyond its prover and seed.
+pub fn configuration() -> impl Strategy<Value = Configuration> {
+    let texts = || proptest::collection::vec(text(), 0..3);
+    (text(), text(), texts(), any::<Option<bool>>(), texts()).prop_map(|(name, version, options, driver, pipeline)| Configuration {
+        name,
+        version,
+        options,
+        driver: driver.map(|d| if d { "z3_471".into() } else { String::new() }),
+        pipeline,
+    })
+}
+
 pub fn key() -> impl Strategy<Value = SigningKey> {
     any::<[u8; 32]>().prop_map(|bytes| SigningKey::from_bytes(&bytes))
 }
@@ -25,8 +37,8 @@ pub fn key() -> impl Strategy<Value = SigningKey> {
 /// the limits and the import-set hash are fixed here; `mutate` changes each
 /// of them.
 pub fn fields() -> impl Strategy<Value = ResultFields> {
-    (text(), any::<[u8; 32]>(), text(), any::<Option<u64>>(), any::<[u8; 32]>(), text(), any::<Option<u32>>(), any::<bool>(), blob(), any::<u64>())
-        .prop_map(|(job_id, task_hash, prover, seed, binary_hash, worker, status, timed_out, output, elapsed_micros)| {
+    (text(), any::<[u8; 32]>(), text(), any::<Option<u64>>(), any::<[u8; 32]>(), text(), (any::<Option<u32>>(), configuration()), any::<bool>(), blob(), any::<u64>())
+        .prop_map(|(job_id, task_hash, prover, seed, binary_hash, worker, (status, config), timed_out, output, elapsed_micros)| {
             ResultFields {
                 result_id: Hash([4; 32]),
                 job_id,
@@ -34,6 +46,7 @@ pub fn fields() -> impl Strategy<Value = ResultFields> {
                 task_hash: Hash(task_hash),
                 prover,
                 seed,
+                config,
                 binary_hash: Hash(binary_hash),
                 worker,
                 status,
@@ -50,7 +63,7 @@ pub fn fields() -> impl Strategy<Value = ResultFields> {
 }
 
 /// The number of fields that `mutate` can change: every signed field.
-pub const FIELDS: u8 = 17;
+pub const FIELDS: u8 = 22;
 
 /// One field of a Result changed: the field `which % FIELDS`.
 pub fn mutate(f: &ResultFields, which: u8) -> ResultFields {
@@ -72,6 +85,11 @@ pub fn mutate(f: &ResultFields, which: u8) -> ResultFields {
         13 => g.goal.push('x'),
         14 => g.calibration_id.0[30] ^= 4,
         15 => g.reference_micros += 1,
+        16 => g.config.name.push('x'),
+        17 => g.config.version.push('x'),
+        18 => g.config.options.push(String::new()),
+        19 => g.config.driver = Some(g.config.driver.map_or(String::new(), |d| d + "x")),
+        20 => g.config.pipeline.push("x".into()),
         _ => g.imports_hash.0[7] ^= 2,
     }
     g
@@ -153,6 +171,7 @@ pub fn arrival() -> impl Strategy<Value = Arrival> {
             task_hash: if task { TASK } else { Hash([8; 32]) },
             prover: if prover { PROVER.into() } else { "cvc5@1.3".into() },
             seed: if seed { SEED } else { None },
+            config: Configuration::default(),
             binary_hash: Hash([2; 32]),
             worker: format!("w{worker}"),
             status: Some(0),
@@ -218,6 +237,7 @@ mod tests {
             task_hash: Hash([1; 32]),
             prover: "p".into(),
             seed: None,
+            config: Configuration::default(),
             binary_hash: Hash([2; 32]),
             worker: "w".into(),
             status: None,

@@ -1,0 +1,11 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_cancel_open": { "prover": "alt-ergo", "time": 0.022 },
+      "vc_index_Vec_RaceJob_Global": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_len_RaceJob": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_push_Effect": { "prover": "alt-ergo", "time": 0.019 }
+    }
+  }
+}

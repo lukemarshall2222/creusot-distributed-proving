@@ -110,6 +110,7 @@ fn result() -> SignedResult {
         task_hash: Hash([1; 32]),
         prover: "z3@4.13".into(),
         seed: Some(3),
+        config: Default::default(),
         binary_hash: Hash([2; 32]),
         worker: "w1".into(),
         status: Some(0),

@@ -15,21 +15,40 @@ dp-entry        = "(" %s"8:dp-entry"
                       "(" *invalid ")"     ; runs that answered Invalid
                   ")"
 replay          = "(" hash                 ; the Task_Hash
+                      optional-hash        ; the identifier of the Result
                       bytes                ; the Driver
                       text                 ; the prover
-                      text                 ; its version
+                      "(" [number] ")"     ; the seed; none: that of the prover configuration
+                      configuration        ; the rest of the Solver_Configuration
                       hash                 ; the hash of the solver binary
                       place
-                      optional             ; the seed
+                      optional-hash        ; the identifier of the Calibration
                       optional             ; the Calibration
                       optional             ; the local time limit in microseconds
                       number               ; the reference time limit in microseconds
                   ")"
+; What a Solver_Configuration says beyond its prover and its seed (R2.1).
+configuration   = "(" text                 ; its name
+                      text                 ; the pinned version of the prover
+                      "(" *text ")"        ; the option list
+                      "(" [text] ")"       ; the name of a Why3 driver; none: that of the prover configuration
+                      "(" *text ")"        ; the Transformation_Pipeline
+                  ")"
 place           = "(" %s"5:local" ")" / "(" %s"6:worker" text ")" / absent
 optional        = "(" number ")" / absent
+optional-hash   = "(" hash ")" / absent
 certificate     = "(" hash ")" / absent    ; the content hash of the Certificate_Store entry
-conflict        = "(" %s"8:conflict" ")" / absent
-invalid         = "(" text text hash place ")"   ; prover, version, binary hash, where it ran
+conflict        = "(" %s"8:conflict" 2*conflicting ")" / absent   ; every Result of the conflict
+conflicting     = "(" text run ")"        ; its proof label, or "invalid"
+invalid         = run
+run             = "(" optional-hash        ; the identifier of the Result
+                      text                 ; the name of the Solver_Configuration
+                      text                 ; the prover
+                      text                 ; its version
+                      hash                 ; the hash of the solver binary
+                      place
+                      (%s"15:lemma-dependent" / %s"10:standalone")
+                  ")"
 absent          = %s"6:absent"
 
 ; Shared rules. Every value is a canonical S-expression

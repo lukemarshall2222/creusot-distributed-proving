@@ -96,7 +96,7 @@ fn limits_of_the_stored(cluster: &Cluster, script: &[Call], home: u64) -> usize 
                 assert_eq!((signed.fields.velocity, signed.fields.local_micros), (entry.velocity, entry.local_micros));
                 signed.fields.reference_micros
             }
-            Origin::Local => {
+            Origin::Local { .. } => {
                 assert_eq!(entry.velocity, home);
                 entry.local_micros * 1_000_000 / home
             }

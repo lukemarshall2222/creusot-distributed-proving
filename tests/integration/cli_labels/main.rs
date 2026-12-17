@@ -303,7 +303,10 @@ fn a_conflict_is_displayed_through_creusot_cli_and_is_no_success() {
     // and the prover that answered Invalid; then the count.
     let line = stderr.lines().find(|l| l.starts_with("dp-frontend: conflict: ")).unwrap_or_else(|| panic!("{stderr}"));
     assert!(line.contains(&format!("verif.{}_rlib.bump.json", crate_name("conflict"))), "{line}");
-    assert!(line.contains("vc_bump : labelled proved-standalone, and alt-ergo answered Invalid"), "{line}");
+    assert!(line.contains("vc_bump : labelled proved-standalone; Result "), "{line}");
+    let (proof, invalid) = line.split_once(", Result ").unwrap_or_else(|| panic!("{line}"));
+    assert!(proof.contains(" of z3@") && proof.ends_with("(z3) is proved-standalone"), "{line}");
+    assert!(invalid.contains(" of alt-ergo@") && invalid.ends_with("(alt-ergo) is invalid"), "{line}");
     assert_eq!(stderr.lines().filter(|l| l.starts_with("dp-frontend: conflict: ")).count(), 1, "{stderr}");
     assert!(stderr.contains("dp-frontend: 1 Goals have a proof label and an Invalid answer"), "{stderr}");
     // Counts per label, for each proof file's Goals.
@@ -317,11 +320,11 @@ fn a_conflict_is_displayed_through_creusot_cli_and_is_no_success() {
     };
     let (bump, goal) = member("bump");
     assert_eq!(bump.label, "proved-standalone");
-    assert!(bump.conflict);
+    assert_eq!(bump.conflict.iter().map(|c| c.said.as_str()).collect::<Vec<_>>(), ["proved-standalone", "invalid"]);
     assert_eq!(bump.invalid.len(), 1);
     assert_eq!(bump.invalid[0].prover, "alt-ergo");
     assert_eq!(goal["prover"].as_str().map(|p| p.split('@').next().unwrap()), Some("z3"), "{goal}");
     let (add, _) = member("add");
-    assert!(add.label == "proved-standalone" && !add.conflict && add.invalid.is_empty());
+    assert!(add.label == "proved-standalone" && add.conflict.is_empty() && add.invalid.is_empty());
     fs::remove_dir_all(dir).unwrap();
 }

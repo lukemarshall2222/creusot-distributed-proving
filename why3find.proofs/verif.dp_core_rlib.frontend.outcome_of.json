@@ -1,0 +1,14 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_best": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_deref_Vec_Outcome_Global": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_elim_Ended": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_most_informative": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_new_Outcome": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_outcome_of": { "prover": "alt-ergo", "time": 0.019 },
+      "vc_push_Outcome": { "prover": "alt-ergo", "time": 0.017 }
+    }
+  }
+}

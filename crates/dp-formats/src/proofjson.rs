@@ -8,8 +8,9 @@
 //!
 //! As built: the label, the replay fields of the run that proved the Goal,
 //! the Invalid field (the runs on the Goal that answered Invalid, R7.2
-//! criterion 11), the conflict field (set when a Goal has a proof label and
-//! an Invalid answer, R7.2 criterion 7), and the import list, which is
+//! criterion 11), the conflict field (the Results of the Goal with a proof
+//! label and those that answered Invalid, when it has both, R7.2 criterion
+//! 7), and the import list, which is
 //! empty, and for the label certified the content hash of the certificate's
 //! entry in the Certificate_Store. The Partition tree hash is always the
 //! atom `absent`; it is in the encoding so that adding it does not change
@@ -18,6 +19,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
+    cluster::Configuration,
     hash::Hash,
     sexp::{self, Fault, Sexp},
 };
@@ -47,31 +49,67 @@ pub enum Place {
     Absent,
 }
 
-/// What a replay needs to run the proving run again (R2.3 criterion 1).
+/// What a replay needs to run the proving run again (R2.3 criterion 1). A
+/// field that the recorded Result has no value for is `None`, and the entry
+/// has the marker absent in its place (criterion 7).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplayFields {
     pub task_hash: Hash,
+    pub result_id: Option<Hash>,
     /// The Driver, as why3find's digest of the prover configuration.
     pub driver: Vec<u8>,
     pub prover: String,
-    pub version: String,
+    /// The solver seed of the Solver_Configuration; `None` when it has none,
+    /// and the prover ran with that of its prover configuration.
+    pub seed: Option<u64>,
+    /// The rest of the Solver_Configuration, with the pinned version.
+    pub config: Configuration,
     pub binary_hash: Hash,
     pub place: Place,
-    /// The solver seed of a Race member, if it had one.
-    pub seed: Option<u64>,
-    /// The Calibration value in millionths, if the run was calibrated.
+    pub calibration_id: Option<Hash>,
+    /// The Calibration value in millionths.
     pub velocity: Option<u64>,
     pub local_micros: Option<u64>,
     pub reference_micros: u64,
 }
 
-/// A run that answered Invalid on the Goal (R7.2 criterion 11).
+impl ReplayFields {
+    /// The first field of R2.3 criterion 1 that has the marker absent: the
+    /// entry is not replayable then (criterion 8).
+    pub fn absent(&self) -> Option<&'static str> {
+        [
+            (self.result_id.is_none(), "Result identifier"),
+            (self.place == Place::Absent, "Worker identity"),
+            (self.calibration_id.is_none(), "Calibration identifier"),
+            (self.velocity.is_none(), "Calibration value"),
+            (self.local_micros.is_none(), "local time limit"),
+        ]
+        .into_iter()
+        .find_map(|(absent, name)| absent.then_some(name))
+    }
+}
+
+/// An accepted Result as the Invalid field and the conflict field name it
+/// (R7.2 criteria 7 and 11).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InvalidEntry {
+pub struct RunEntry {
+    pub result_id: Option<Hash>,
+    /// The name of its Solver_Configuration.
+    pub config: String,
     pub prover: String,
     pub version: String,
     pub binary_hash: Hash,
     pub place: Place,
+    /// It is a Lemma_Dependent_Result.
+    pub lemma_dependent: bool,
+}
+
+/// A Result of a conflict: its proof label or, for an Invalid answer, the
+/// word `invalid`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConflictEntry {
+    pub said: String,
+    pub run: RunEntry,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,10 +121,12 @@ pub struct DpEntry {
     /// For the label certified: the content hash of the entry of the
     /// Certificate_Store that holds the certificate (R5.4 criterion 2).
     pub certificate: Option<Hash>,
-    /// The Goal has a proof label and an Invalid answer of another run
-    /// (R7.2 criterion 7); the runs are in `invalid`.
-    pub conflict: bool,
-    pub invalid: Vec<InvalidEntry>,
+    /// The Results of the conflict of the Goal (R7.2 criterion 7): those
+    /// with a proof label, then those that answered Invalid. Empty when it
+    /// has none.
+    pub conflict: Vec<ConflictEntry>,
+    /// The Results that answered Invalid (criterion 11).
+    pub invalid: Vec<RunEntry>,
 }
 
 fn place_sexp(place: &Place) -> Sexp {
@@ -161,16 +201,80 @@ fn text(s: &Sexp) -> Result<String, DecodeError> {
     s.as_str().map(str::to_string).ok_or_else(|| DecodeError(Fault::at(s, "text")))
 }
 
-impl ReplayFields {
+fn opt_hash(v: Option<Hash>) -> Sexp {
+    match v {
+        Some(h) => Sexp::list([Sexp::atom(h.0)]),
+        None => Sexp::atom(ABSENT),
+    }
+}
+
+fn optional_hash(s: &Sexp) -> Result<Option<Hash>, DecodeError> {
+    match s.as_list() {
+        Some([h]) => Ok(Some(hash32(h)?)),
+        None if s.as_str() == Some(ABSENT) => Ok(None),
+        _ => err_at(s, "optional hash"),
+    }
+}
+
+const LEMMA_DEPENDENT: &str = "lemma-dependent";
+const STANDALONE: &str = "standalone";
+
+impl RunEntry {
     fn sexp(&self) -> Sexp {
         Sexp::list([
-            Sexp::atom(self.task_hash.0),
-            Sexp::atom(&self.driver),
+            opt_hash(self.result_id),
+            Sexp::atom(&self.config),
             Sexp::atom(&self.prover),
             Sexp::atom(&self.version),
             Sexp::atom(self.binary_hash.0),
             place_sexp(&self.place),
-            opt_num(self.seed),
+            Sexp::atom(if self.lemma_dependent { LEMMA_DEPENDENT } else { STANDALONE }),
+        ])
+    }
+
+    fn from_sexp(s: &Sexp) -> Result<RunEntry, DecodeError> {
+        match s.as_list() {
+            Some([result_id, config, prover, version, binary_hash, place, kind]) => Ok(RunEntry {
+                result_id: optional_hash(result_id)?,
+                config: text(config)?,
+                prover: text(prover)?,
+                version: text(version)?,
+                binary_hash: hash32(binary_hash)?,
+                place: place_of(place)?,
+                lemma_dependent: match kind.as_str() {
+                    Some(LEMMA_DEPENDENT) => true,
+                    Some(STANDALONE) => false,
+                    _ => return err_at(kind, "lemma-dependent or standalone"),
+                },
+            }),
+            _ => err_at(s, "run entry"),
+        }
+    }
+}
+
+impl ConflictEntry {
+    fn from_sexp(s: &Sexp) -> Result<ConflictEntry, DecodeError> {
+        let Some([said, run]) = s.as_list() else { return err_at(s, "conflict entry") };
+        let name = text(said)?;
+        if !LABELS.contains(&name.as_str()) {
+            return err_at(said, "conflict entry");
+        }
+        Ok(ConflictEntry { said: name, run: RunEntry::from_sexp(run)? })
+    }
+}
+
+impl ReplayFields {
+    fn sexp(&self) -> Sexp {
+        Sexp::list([
+            Sexp::atom(self.task_hash.0),
+            opt_hash(self.result_id),
+            Sexp::atom(&self.driver),
+            Sexp::atom(&self.prover),
+            Sexp::list(self.seed.map(|seed| Sexp::atom(seed.to_string()))),
+            self.config.encode(),
+            Sexp::atom(self.binary_hash.0),
+            place_sexp(&self.place),
+            opt_hash(self.calibration_id),
             opt_num(self.velocity),
             opt_num(self.local_micros),
             Sexp::atom(self.reference_micros.to_string()),
@@ -178,7 +282,7 @@ impl ReplayFields {
     }
 
     fn from_sexp(s: &Sexp) -> Result<ReplayFields, DecodeError> {
-        let Some([task_hash, driver, prover, version, binary_hash, place, seed, velocity, local, reference]) =
+        let Some([task_hash, result_id, driver, prover, seed, config, binary_hash, place, calibration_id, velocity, local, reference]) =
             s.as_list()
         else {
             return err_at(s, "replay fields");
@@ -187,11 +291,17 @@ impl ReplayFields {
         Ok(ReplayFields {
             task_hash: hash32(task_hash)?,
             driver: driver.as_atom().ok_or_else(|| DecodeError(Fault::at(driver, "driver")))?.to_vec(),
+            result_id: optional_hash(result_id)?,
             prover: text(prover)?,
-            version: text(version)?,
+            seed: match seed.as_list() {
+                Some([]) => None,
+                Some([seed]) => Some(number(seed)?),
+                _ => return err_at(seed, "seed"),
+            },
+            config: Configuration::decode(config).map_err(|e| DecodeError(e.0))?,
             binary_hash: hash32(binary_hash)?,
             place,
-            seed: opt_number(seed)?,
+            calibration_id: optional_hash(calibration_id)?,
             velocity: opt_number(velocity)?,
             local_micros: opt_number(local)?,
             reference_micros: number(reference)?,
@@ -213,15 +323,13 @@ impl DpEntry {
                 None => Sexp::atom(ABSENT),
             },
             Sexp::atom(ABSENT), // Partition tree hash
-            if self.conflict { Sexp::list([Sexp::atom("conflict")]) } else { Sexp::atom(ABSENT) },
-            Sexp::list(self.invalid.iter().map(|i| {
-                Sexp::list([
-                    Sexp::atom(&i.prover),
-                    Sexp::atom(&i.version),
-                    Sexp::atom(i.binary_hash.0),
-                    place_sexp(&i.place),
-                ])
-            })),
+            if self.conflict.is_empty() {
+                Sexp::atom(ABSENT)
+            } else {
+                let entry = |c: &ConflictEntry| Sexp::list([Sexp::atom(&c.said), c.run.sexp()]);
+                Sexp::List(std::iter::once(Sexp::atom("conflict")).chain(self.conflict.iter().map(entry)).collect())
+            },
+            Sexp::list(self.invalid.iter().map(RunEntry::sexp)),
         ]))
     }
 
@@ -269,23 +377,17 @@ impl DpEntry {
             _ => return err_at(certificate, "certificate"),
         };
         let conflict = match conflict.as_list() {
-            Some([tag]) if tag.as_str() == Some("conflict") => true,
-            None if absent(conflict) => false,
+            Some([tag, entries @ ..]) if tag.as_str() == Some("conflict") && entries.len() >= 2 => {
+                entries.iter().map(ConflictEntry::from_sexp).collect::<Result<Vec<_>, _>>()?
+            }
+            None if absent(conflict) => Vec::new(),
             _ => return err_at(conflict, "conflict"),
         };
         let invalid = invalid
             .as_list()
             .ok_or_else(|| DecodeError(Fault::at(invalid, "invalid")))?
             .iter()
-            .map(|i| match i.as_list() {
-                Some([prover, version, binary_hash, place]) => Ok(InvalidEntry {
-                    prover: text(prover)?,
-                    version: text(version)?,
-                    binary_hash: hash32(binary_hash)?,
-                    place: place_of(place)?,
-                }),
-                _ => err_at(i, "invalid entry"),
-            })
+            .map(RunEntry::from_sexp)
             .collect::<Result<Vec<_>, _>>()?;
         let replay = replay
             .as_list()

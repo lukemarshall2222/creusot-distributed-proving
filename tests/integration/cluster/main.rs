@@ -374,9 +374,7 @@ fn all_from_workers(stderr: &str, verdicts: u64) -> bool {
     let proved_runs: Option<u64> = line
         .split("prover results: ")
         .nth(1)
-        .and_then(|results| results.split(", ").find(|p| p.ends_with("proved-standalone")))
-        .and_then(|p| p.split(' ').next())
-        .and_then(|n| n.parse().ok());
+        .and_then(|results| results.split(", ").find_map(|p| p.strip_suffix(" proved-standalone")?.parse().ok()));
     number(" proved-standalone Verdicts (") == Some(verdicts)
         && number(" Result_Cache hits") == Some(0)
         && number(" from Workers") >= Some(verdicts)

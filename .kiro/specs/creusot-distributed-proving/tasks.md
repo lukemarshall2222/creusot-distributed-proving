@@ -767,7 +767,7 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
 
 ### Stage 4: dp-portfolio
 
-- [ ] 19. Implement Solver_Configurations, Portfolios and Races
+- [x] 19. Implement Solver_Configurations, Portfolios and Races
   - [x] 19.1 Implement the Solver_Configuration file and its validation (C3, C16)
     - Canonical TOML grammar and codec for Solver_Configurations and Portfolios, extending the `dp.toml` grammar and codec of task 3.2; Portfolio chosen by the portfolio option; `validate_config` for unknown prover-version pairs, parse errors, duplicate names, empty Portfolios, unknown names, duplicate entries and splitting transformations; warning when portfolio racing is on without the cluster option
     - As built: `dp.toml` has `[[solver]]` entries (name, prover, seed) and `[portfolio]` (`race`, the names that race on every prover call that goes to the Cluster, and `first_pass`, local or cluster); `validate_config` rejects unknown and duplicate names, an empty Portfolio, a Portfolio without the cluster option or together with the seeds option, and more than 64 members; a member whose prover the project does not have stops the Session before a solver starts. The seeds slice (`DP_PORTFOLIO_SEEDS`) stays. Open: option lists (OQ-N37; a Worker runs only its own command line and the Job's seed), Hard_Goal classification, the canonical TOML codec with its round-trip and fuzz tests
@@ -809,30 +809,39 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - Run of 2026-12-16 for 19.1 to 19.6, on aarch64-darwin: `ci/tlc` (21 configurations), `ci/sim`, `ci/trace-validation` (82 behaviours), `ci/integration-cluster` (40 tests), `ci/canaries`, `ci/fuzz-smoke`, `ci/creusot` (532 files), purity, traceability, tcb-check and the tests of the touched crates pass. Apalache found nothing in all runs of 3 steps and 40 random runs of up to 10; the full nightly lengths were not run. A mutation run of the functions of `race.rs` and `config.rs` left three mutants of `race.rs`: two are caught by tests added since, and the third is equivalent
     - **Validates: Requirements 9.1, 9.2, 9.3, 9.4, 9.5, 9.6, 9.7, 9.8, 9.9, 9.10, 9.11, 9.12, 9.13, 9.14, 9.15, 9.16, 9.18, 9.19, 9.20, 9.22, 9.23, 9.24, 9.25, 9.26, 9.27, 6.8**
 
-  - [-] 19.7 Wire Races into the Front_End and `proof.json`
+  - [x] 19.7 Wire Races into the Front_End and `proof.json`
     - Hard_Goal classification at escalation; Race Jobs submitted with the Solver_Configuration exactly as parsed; conflict detection with accepted Invalid Results; late Results; replay fields of R2.3 for the recorded Result
     - As built: the Front_End machine races the Portfolio's members on a prover call (the shell knows what each Job number stands for and gives dp-core the fact that a Result is for its Job's own Solver_Configuration); with `first_pass = "cluster"` the first sequential pass races on the Cluster too. A Result is checked against the Front_End's print for the prover that ran, the driver of that prover reads its answer, and the replay fields and the Invalid entries name it; an Invalid answer and a proof inside one race are a conflict. dp-replay reruns the recorded prover, which may be another than the legacy members name. Tests: `tests/sim/faults.rs` (race won by another prover, conflict inside a race, first pass on the Cluster) and `crates/dp-frontend/tests/cluster.rs` with real provers and replay. Open: the local machine as a member of a race, Result_Cache entries for members with another prover than the call's (not stored), `race.rs` as its own module with the P2.2 contracts, and unmodified why3find's own replay of an entry whose legacy prover is not the winner
     - Since 2026-11-19: with `portfolio.local_member` the call's own prover also runs on the Front_End's machine as one more member of a race, when a local solver slot is free (the machine's `racer`; the session property test and `tests/sim/faults.rs` cover it); runs of every Portfolio member are stored in the Result_Cache under their own run description, a stored proof of any member answers a call, and stored non-proofs answer it only when every member has one; and the final write sets the legacy `prover` member to the prover that won, so unmodified why3find replays the proof with it (`cluster.rs` checks this with the real tools)
+    - Since 2026-12-16: `frontend.rs` takes its Race decisions from `race.rs`. A Goal is a Hard_Goal by the rule `<TBD-10>`; a Race has at most `<TBD-8>` open Jobs and ends at `<TBD-9>` (options `portfolio.hard_after_timeouts`, `max_open_jobs`, `race_seconds`; values in tests are working values, not proposals); a member's options, driver and pipeline go to the Worker exactly as parsed, and its Result must name them. A Result after the end of its Race is labelled and logged (`LogEntry::Late`), can add a conflict, and changes no Verdict. `proof.json`, the Result message, the assignment and the Result_Cache entry have the new replay fields, and a field without a value is written as absent
+    - Choices to know: there is one Race per prover call, not one per Goal, and its deadline counts from the submission of the call's Jobs. A Race that no Worker ran goes to the local machine under the fallback option. A Race whose deadline passes without a Result is Unresolved, or Failed when all its ended Jobs had none. Certifications still running when why3find finishes are stopped, and no Result is read after that. A member with its own driver is still refused when the configuration is read, because why3find has no way yet to print with it. A certified entry has the Task_Hash of the run's own print, and the certificate's manifest that of the certifying print
     - _Requirements: 8.2, 8.6, 9.1, 9.12, 9.19, 10.1, 10.4, 10.7, 31.7, 31.11_
     - _Properties: 7, 30_
 
-  - [ ] 19.8 Extend the `proof.json` and conflict tests for portfolio Sessions
+  - [x] 19.8 Extend the `proof.json` and conflict tests for portfolio Sessions
     - **Property 30: proof.json and the Creusot_CLI report labels faithfully** (replay fields and conflicts)
     - `prop_proofjson.rs` replay-field cases; `tests/integration/cluster/race.rs` for conflict entries and the non-zero exit status
     - Switch row R7.2 to in scope with the switch step (Notes): `tests/integration/cluster/race.rs` is its last artifact; `targets.toml` gains `decode_label`, `most_informative`, `classify`; registry entries for `most_informative` and `classify` (R7.11 criterion 12)
+    - As built (2026-12-16): `race.rs` checks with the real tools a conflict inside a Race (both Results named, non-zero exit status), an Invalid answer without a proof (no conflict), and a winner recorded and replayed with its whole Solver_Configuration. `prop_proofjson.rs` has the replay fields without a value and conflicts of two Results or more. Nothing was left to switch: R7.2 is in scope since 2026-11-25, the registry has the three functions, and `targets.toml` names the whole files `verdict.rs` and `labels.rs`. R2.2 stays deferred until `eval/scripts/rq2_portfolio/` exists
     - **Validates: Requirements 10.1, 10.4, 10.5, 10.7, 9.19, 31.7, 31.8, 31.12**
 
-  - [ ] 19.9 Extend the replay tests to portfolio winners
+  - [x] 19.9 Extend the replay tests to portfolio winners
     - **Property 31: Offline replay confirms exactly what the evidence supports** (portfolio part)
     - `tests/replay/` with Race winners from `ci/integration-cluster` Sessions and absent-marker cases
+    - As built (2026-12-16): `ci/replay` reads the Session `race-winner` that the integration suite keeps, and requires winners with a seed, options and a pipeline. The tampered cases have each field that can be absent (not replayable), another option list or Driver (not confirmed), and the certificate of another Goal in an entry that is otherwise its own
     - **Validates: Requirements 10.8, 35.2, 35.5, 35.7**
 
-  - [ ] 19.10 Add the portfolio canary mode
+  - [x] 19.10 Add the portfolio canary mode
     - **Property 32: Canaries never reach a proof label** (portfolio mode)
+    - As built (2026-12-16): the mode existed already; its Races now have members with options and pipelines at solver seed 1, and at most one open Job of a Race at solver seed 2
     - **Validates: Requirements 33.5, 33.6**
 
-  - [ ] 19.11 Extend the scope-switch self-test to the stage-4 row
+  - [x] 19.11 Extend the scope-switch self-test to the stage-4 row
     - Seeded mutations in the self-test of task 2.3 for R7.2 (switched in 19.8): back to deferred fails `ci/traceability` (R7.11 criterion 12); a deleted artifact fails it (criterion 2); a deleted registry entry of `most_informative` or `classify` fails `ci/purity` (R7.3 criterion 4); `decode_label` removed from `targets.toml` fails `ci/traceability` (R7.13 criterion 6)
+    - As built (2026-12-16): `tools/traceability-check/tests/self_test.rs`, which calls `purity-check` and `mutants-gate` for the last two
+    - Runs of 2026-12-16 and 2026-12-17 for 19.7 to 19.11, on aarch64-darwin: `ci/creusot` (572 files), `ci/sim`, `ci/trace-validation` (86 behaviours; 94 runs outside the specification had their records checked), `ci/integration-cluster` (43 tests), `ci/replay`, `ci/canaries`, `ci/fuzz-smoke`, `ci/diff`, `ci/purity` and the tests of the touched crates pass. Not run: `ci/tlc` and Apalache (`Coordinator.tla` is unchanged), Kani, the mutation run
+    - Open: the test `cluster_off::without_the_option_every_solver_runs_here` is not stable. It passes in the last run of the suite, and failed in 2 of 6 runs on its own without added load: under the fallback `unresolved` the Goal `Slow` was proved, where the test expects the timeout of the first pass. Whether the test or the Front_End is at fault is not known. `easy_goals::no_worker_sees_a_goal_that_the_first_pass_proves` fails on a heavily loaded machine, with the code of 19.6 as well
+    - Open: `Coordinator.tla` takes it that an assignment sent again to a Worker that runs the Job arrives during the run. When it arrives later the Worker runs the Job once more, whose Result nobody waits for. `validate.py` names such a run as outside the specification (found by a random run; the validator of 19.6 rejects it too)
     - _Requirements: 40.2, 40.12, 32.4, 42.6_
     - _Properties: 37_
 

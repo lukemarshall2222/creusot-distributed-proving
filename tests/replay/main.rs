@@ -58,6 +58,7 @@ fn replay_confirms_the_kept_sessions_of_a_cluster() {
     };
     let conf = std::path::PathBuf::from(std::env::var_os("DP_CREUSOT_HOME").unwrap()).join("creusot_why3.conf");
     let mut sessions = 0;
+    let mut winners = 0;
     for dir in fs::read_dir(kept).unwrap().map(|d| d.unwrap().path()) {
         let before = fs::read(proof_path(&dir)).unwrap();
         let out = std::process::Command::new(&e.replay)
@@ -73,8 +74,18 @@ fn replay_confirms_the_kept_sessions_of_a_cluster() {
         assert!(report.contains("2 confirmed, 0 not confirmed, 0 contradicted"), "{}: {report}", dir.display());
         assert_eq!(fs::read(proof_path(&dir)).unwrap(), before);
         sessions += 1;
+        // The winners of a race whose Solver_Configuration has everything
+        // that one can have but a Driver (plan task 19.9).
+        winners += String::from_utf8(before)
+            .unwrap()
+            .lines()
+            .filter(|l| l.contains("\"dp\""))
+            .flat_map(|l| dp_formats::proofjson::DpEntry::from_member(l.split('"').nth(3).unwrap(), 1 << 20).unwrap().replay)
+            .filter(|r| r.seed.is_some() && !r.config.options.is_empty() && !r.config.pipeline.is_empty())
+            .count();
     }
-    assert!(sessions >= 3, "{sessions} Sessions");
+    assert!(sessions >= 4, "{sessions} Sessions");
+    assert!(winners >= 2, "{winners} winners with a seed, options and a pipeline");
 }
 
 /// The entry of a Goal in the report for programs.

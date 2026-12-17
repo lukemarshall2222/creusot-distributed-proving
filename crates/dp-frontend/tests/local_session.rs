@@ -568,7 +568,9 @@ fn a_proof_and_an_invalid_answer_for_one_goal_are_a_conflict() {
     // proof is the other prover's.
     let conflict = entry("Conflict");
     assert_eq!(conflict.label, "proved-standalone");
-    assert!(conflict.conflict);
+    assert_eq!(conflict.conflict.iter().map(|c| c.said.as_str()).collect::<Vec<_>>(), ["proved-standalone", "invalid"]);
+    assert_eq!(conflict.conflict[1].run, conflict.invalid[0]);
+    assert_eq!(conflict.conflict[0].run.result_id, conflict.replay[0].result_id);
     assert_eq!(goals["Conflict"]["prover"].as_str().map(|p| p.split('@').next().unwrap()), Some("z3"), "{proofs}");
     assert_eq!(conflict.replay.len(), 1);
     assert_eq!(conflict.replay[0].prover, "z3");
@@ -580,7 +582,7 @@ fn a_proof_and_an_invalid_answer_for_one_goal_are_a_conflict() {
     // A Goal without an Invalid answer has neither field.
     let easy = entry("Easy");
     assert_eq!(easy.label, "proved-standalone");
-    assert!(!easy.conflict && easy.invalid.is_empty());
+    assert!(easy.conflict.is_empty() && easy.invalid.is_empty());
     // A second Session takes the Results from the Result_Cache, the
     // Invalid one too: the conflict is found again.
     let out = prove_invalid(&p, &why3find);
@@ -611,7 +613,7 @@ fn an_invalid_answer_without_a_proof_is_the_outcome_of_its_goal() {
     let goals = &file["proofs"]["Arith"];
     let entry = DpEntry::from_member(goals["Conflict"]["dp"].as_str().unwrap(), 1 << 20).unwrap();
     assert_eq!(entry.label, "invalid");
-    assert!(!entry.conflict);
+    assert!(entry.conflict.is_empty());
     assert!(entry.replay.is_empty());
     assert!(!entry.invalid.is_empty());
     assert!(entry.invalid.iter().all(|i| i.prover == "alt-ergo" && i.binary_hash == p.stand_in), "{:?}", entry.invalid);

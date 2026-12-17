@@ -8,9 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dp_core::{
-    frontend::{step, Config, Effect, Evidence, FrontEnd, Input, Pass, Phase, Reply, State},
-    labels::ProverAnswer,
-    machine::Machine,
+    frontend::{step, Call, Config, Effect, Evidence, FrontEnd, Input, Pass, Phase, Racer, Reply, Run, State},
+    labels::{Outcome, ProverAnswer},
+    machine::{LogEntry, Machine},
+    race::{HardnessRule, JobStatus},
     trace::TlaAction,
     verdict::{Label, ResultFields, UnpatchedSolver},
 };
@@ -22,7 +23,7 @@ use dp_testkit::gen::session_events::{evidence, h, session};
 fn config(local_jobs: u64, seeds: u64) -> Config {
     Config {
         local_jobs,
-        seeds,
+        seeds, portfolio: 0, hardness: dp_core::race::HardnessRule::EveryEscalated, max_open: usize::MAX, race_limit: 0,
         fast_remote: false,
         certify: false,
         local_racer: false,
@@ -36,6 +37,18 @@ fn config(local_jobs: u64, seeds: u64) -> Config {
         unpatched: vec![UnpatchedSolver { prover: 1, version: 1, binary_hash: h(1) }],
         empty_imports_hash: h(0),
     }
+}
+
+/// The Job number `seed` of a call, whose list is its prover's seeds: no
+/// Job is replaced, so each number is that of its entry.
+fn submit(rid: u64, seed: u64) -> Effect {
+    Effect::Submit { rid, seed, config: seed, hard: false }
+}
+
+/// The numbers of the open Jobs of a call.
+fn open_jobs(call: &Call) -> Vec<u64> {
+    let open = |(_, j): &(usize, &dp_core::race::RaceJob)| j.status == JobStatus::Open;
+    call.race.jobs.iter().enumerate().filter(open).map(|(n, _)| n as u64).collect()
 }
 
 /// R7.1 criterion 2, restated independently of dp-core, for the context that
@@ -97,7 +110,7 @@ proptest! {
             // submitted, changes nothing: its Job stays open for another one
             // (R1.3 criteria 4 and 6, P1.3.2).
             if let Input::RemoteResult { rid, prover, signature_valid, registered, revoked, .. } = input {
-                let submitted = before.calls.iter().any(|c| c.rid == rid && c.prover == prover);
+                let submitted = before.calls.iter().chain(&before.past).any(|c| c.rid == rid && c.prover == prover);
                 if !(signature_valid && registered && submitted) {
                     prop_assert_eq!(out.action, TlaAction::Discard);
                 }
@@ -139,7 +152,7 @@ proptest! {
                         prop_assert!(local.insert(rid));
                     }
                     // Certification is off in these Sessions.
-                    Effect::Certify { .. } => prop_assert!(false, "certification is off"),
+                    Effect::Certify { .. } | Effect::CancelCertificate { .. } => prop_assert!(false, "certification is off"),
                     // Only a Session on the Cluster talks to the Coordinator.
                     Effect::Beat | Effect::LeaveCluster => prop_assert!(before.cluster),
                     Effect::CancelLocal { rid } => {
@@ -173,7 +186,7 @@ proptest! {
                         // the import-set hash is the recomputed one (P1.3.7)
                         prop_assert!(imports_consistent);
                         let call = before.calls.iter().find(|c| c.rid == rid).unwrap();
-                        prop_assert!(call.jobs.contains(&seed));
+                        prop_assert!(open_jobs(call).contains(&seed));
                         prop_assert_eq!(call.prover, prover);
                         // it names the reference limit of the call, and the
                         // limit that the Worker ran with is the one that
@@ -269,9 +282,9 @@ fn racing() -> State {
         effects,
         vec![
             Effect::Print { rid: 9 },
-            Effect::Submit { rid: 9, seed: 0 },
-            Effect::Submit { rid: 9, seed: 1 },
-            Effect::Submit { rid: 9, seed: 2 },
+            submit(9, 0),
+            submit(9, 1),
+            submit(9, 2),
         ]
     );
     state
@@ -299,10 +312,23 @@ fn a_race_is_won_by_its_first_proof_and_cancels_the_rest() {
     );
     assert!(state.calls.is_empty());
     assert_eq!(state.verdicts.entries.len(), 1);
-    // A Result of the ended race changes nothing.
-    let late = step(state.clone(), result(0, good(), true));
-    assert_eq!(late.action, TlaAction::Discard);
-    assert_eq!(late.state, state);
+    // A Result of the ended race is labelled and logged, and changes no
+    // Verdict (R2.2 criterion 18); the same one again is nothing.
+    for (late, label) in [
+        (good(), Label::ProvedStandalone),
+        (invalid(), Label::NonProof(Outcome::StandaloneInvalid)),
+        (unknown(), Label::NonProof(Outcome::Unknown)),
+    ] {
+        let out = step(state.clone(), result(0, late, true));
+        assert_eq!(out.log, vec![LogEntry::Late { call: 9, label }]);
+        assert!(out.effects.is_empty() && out.state.past.is_empty());
+        assert_eq!(out.state.verdicts, state.verdicts);
+        assert_eq!(step(out.state, result(0, late, true)).action, TlaAction::Discard);
+    }
+    // One that nobody signed for is not (R1.3).
+    assert_eq!(step(state.clone(), result(0, good(), false)).action, TlaAction::Discard);
+    // Nor is one of the Job whose Result was taken before.
+    assert_eq!(step(state, result(1, good(), true)).action, TlaAction::Discard);
 }
 
 #[test]
@@ -390,7 +416,8 @@ fn a_race_ends_at_its_deadline_and_the_fallback_moves_calls_home() {
             Effect::CancelJob { rid: 9, seed: 0 },
             Effect::CancelJob { rid: 9, seed: 1 },
             Effect::CancelJob { rid: 9, seed: 2 },
-            Effect::Answer { rid: 9, reply: Reply::Timeout },
+            // No Job has an outcome: unresolved (R2.2 criterion 14).
+            Effect::Answer { rid: 9, reply: Reply::Unknown },
         ]
     );
     assert!(state.calls.is_empty());
@@ -457,7 +484,7 @@ fn a_silent_coordinator_is_a_lost_cluster() {
         state = out.state;
         all.push(out.effects);
     }
-    assert_eq!(all[3], vec![Effect::Submit { rid: 9, seed: 0 }]);
+    assert_eq!(all[3], vec![submit(9, 0)]);
     assert_eq!(all[4], vec![Effect::Beat]);
     assert_eq!(all[6], vec![Effect::Beat]);
     assert_eq!(all[7], vec![Effect::LeaveCluster, Effect::StartLocal { rid: 9 }]);
@@ -484,7 +511,7 @@ fn the_first_pass_races_on_the_cluster_when_configured() {
     }
     assert_eq!(
         all[3],
-        vec![Effect::Submit { rid: 9, seed: 0 }, Effect::Submit { rid: 9, seed: 1 }, Effect::Submit { rid: 9, seed: 2 }]
+        vec![submit(9, 0), submit(9, 1), submit(9, 2)]
     );
     // Without a Cluster the same configuration runs the pass locally.
     let mut state = FrontEnd::init(&cfg);
@@ -534,14 +561,14 @@ fn certifying() -> State {
         state = out.state;
         last = out.effects;
     }
-    assert_eq!(last, vec![Effect::Certify { rid: 9, local: false }]);
+    assert_eq!(last, vec![Effect::Certify { rid: 9, run: Run::Own, local: false }]);
     state
 }
 
 // P-ID: P7.1.1 (b), P5.3.1
 #[test]
 fn a_checked_certificate_gives_the_label_certified() {
-    let out = step(certifying(), Input::Certificate { now: 2, rid: 9, facts: facts(true) });
+    let out = step(certifying(), Input::Certificate { now: 2, rid: 9, run: Run::Own, facts: facts(true) });
     assert_eq!(out.effects, vec![Effect::Answer { rid: 9, reply: Reply::Valid }]);
     assert_eq!(out.state.verdicts.entries, vec![dp_core::verdict::Verdict { goal: 5, label: Label::Certified }]);
 }
@@ -562,12 +589,12 @@ fn every_fact_is_needed_for_the_label_certified() {
             _ => f.stored = false,
         }
         assert_ne!(label_from_checker_output(f), Label::Certified, "fact {missing}");
-        let out = step(certifying(), Input::Certificate { now: 2, rid: 9, facts: f });
+        let out = step(certifying(), Input::Certificate { now: 2, rid: 9, run: Run::Own, facts: f });
         assert_eq!(out.effects, vec![Effect::Answer { rid: 9, reply: Reply::Unknown }], "fact {missing}");
         assert!(out.state.verdicts.entries.is_empty(), "fact {missing}");
     }
     // A certificate for a call that is not waiting for one changes nothing.
-    let out = step(certifying(), Input::Certificate { now: 2, rid: 8, facts: facts(true) });
+    let out = step(certifying(), Input::Certificate { now: 2, rid: 8, run: Run::Own, facts: facts(true) });
     assert!(out.effects.is_empty() && out.state.verdicts.entries.is_empty());
 }
 
@@ -612,7 +639,7 @@ fn the_local_member_of_a_race_can_win_it_or_lose_it() {
         }
         assert_eq!(
             last,
-            vec![Effect::Submit { rid: 9, seed: 0 }, Effect::Submit { rid: 9, seed: 1 }, Effect::StartLocal { rid: 9 }]
+            vec![submit(9, 0), submit(9, 1), Effect::StartLocal { rid: 9 }]
         );
         state
     };
@@ -775,7 +802,9 @@ fn the_policy_stop_ends_a_race_at_an_invalid_answer() {
     );
     assert!(state.calls.is_empty() && state.verdicts.entries.is_empty());
     // What the other Jobs still send is of an ended race.
-    assert_eq!(step(state, result(0, good(), true)).action, TlaAction::Discard);
+    let late = step(state, result(0, good(), true));
+    assert_eq!(late.log, vec![LogEntry::Late { call: 9, label: Label::ProvedStandalone }]);
+    assert!(late.effects.is_empty() && late.state.verdicts.entries.is_empty());
     // The policy `continue`, the default: the race goes on and can be won.
     let (state, effects) = run(racing_with(|_| {}), &[result(1, invalid(), true)]);
     assert!(effects.is_empty() && state.calls.len() == 1);
@@ -833,17 +862,24 @@ fn a_new_start_of_the_coordinator_replaces_every_open_job() {
     // The welcome on the first connection changes nothing: the Coordinator
     // has the Jobs. Nor does the same welcome again.
     let (state, effects) = run(racing(), &[joined(0, 4), joined(0, 4), result(1, unknown(), true)]);
-    assert!(effects.is_empty() && state.calls[0].jobs == vec![0, 2]);
+    assert!(effects.is_empty() && open_jobs(&state.calls[0]) == vec![0, 2]);
     let restarted = [joined(0, 5), joined(1, 4), joined(1, 5)];
     for again in restarted {
         let (state, effects) = run(state.clone(), &[again, again]);
-        assert_eq!(effects, vec![Effect::Submit { rid: 9, seed: 3 }, Effect::Submit { rid: 9, seed: 5 }]);
-        assert_eq!(state.calls[0].deadline, racing().calls[0].deadline, "the deadline of the race stays");
+        // The entries 0 and 2 of the list again.
+        assert_eq!(
+            effects,
+            vec![
+                Effect::Submit { rid: 9, seed: 3, config: 0, hard: false },
+                Effect::Submit { rid: 9, seed: 4, config: 2, hard: false },
+            ]
+        );
+        assert_eq!(state.calls[0].race.deadline, racing().calls[0].race.deadline, "the deadline of the race stays");
         // A Result for a Job that was replaced is for no open Job, and the
         // race is won by a replacement.
         assert_eq!(step(state.clone(), result(0, good(), true)).action, TlaAction::Discard);
         let (state, effects) = run(state, &[result(3, good(), true)]);
-        assert_eq!(effects, vec![Effect::CancelJob { rid: 9, seed: 5 }, Effect::Answer { rid: 9, reply: Reply::Valid }]);
+        assert_eq!(effects, vec![Effect::CancelJob { rid: 9, seed: 4 }, Effect::Answer { rid: 9, reply: Reply::Valid }]);
         assert!(state.calls.is_empty());
     }
     // A connection that closed before any welcome: what went out on it is
@@ -905,4 +941,196 @@ fn an_escalated_goal_has_its_answer_at_its_deadline() {
     // Zero: no such bound.
     let (state, _) = run(racing_with(|c| c.job_margin = 1_000), &[Input::Tick { now: 900 }]);
     assert_eq!(state.calls.len(), 1);
+}
+
+/// A reported proof of a binary that is not an Unpatched_Solver.
+fn unpinned() -> Evidence {
+    let mut e = good();
+    e.fields.binary_hash = h(9);
+    e
+}
+
+// P-ID: P2.2.3, P2.2.7, P2.2.10, P2.2.14
+//
+// No more Jobs of a Race are open than the bound allows, and the next one in
+// the order of the list goes out as soon as one ends.
+#[test]
+fn a_race_submits_its_jobs_in_order_and_within_the_bound() {
+    let bounded = |c: &mut Config| c.max_open = 2;
+    let state = racing_with(bounded);
+    assert_eq!(open_jobs(&state.calls[0]), vec![0, 1]);
+    for ended in [result(1, unknown(), true), Input::JobNotRun { now: 1, rid: 9, seed: 1 }] {
+        let (state, effects) = run(state.clone(), &[ended]);
+        assert_eq!(effects, vec![submit(9, 2)]);
+        assert_eq!(open_jobs(&state.calls[0]), vec![0, 2]);
+    }
+    // A new start of the Coordinator: the replacements come in the place of
+    // what they replace, before the entry that was not submitted yet.
+    let joined = |incarnation| Input::ClusterJoined { now: 1, connection: 0, incarnation };
+    let (restarted, effects) = run(state.clone(), &[joined(1), joined(2)]);
+    let again = |seed, config| Effect::Submit { rid: 9, seed, config, hard: false };
+    assert_eq!(effects, vec![again(3, 0), again(4, 1)]);
+    let (_, effects) = run(restarted, &[result(3, unknown(), true)]);
+    assert_eq!(effects, vec![submit(9, 2)]);
+    // Nothing is submitted once the deadline has passed, at 2 * 4 + 10.
+    let mut late = result(1, unknown(), true);
+    if let Input::RemoteResult { now, .. } = &mut late {
+        *now = 18;
+    }
+    let (state, effects) = run(state, &[late]);
+    assert_eq!(effects, vec![Effect::CancelJob { rid: 9, seed: 0 }, Effect::Answer { rid: 9, reply: Reply::Unknown }]);
+    assert!(state.calls.is_empty());
+    // A configured Race deadline takes the place of that one.
+    let limited = |c: &mut Config| c.race_limit = 3;
+    let (state, effects) = run(racing_with(limited), &[Input::Tick { now: 2 }]);
+    assert!(effects.is_empty());
+    let (_, effects) = run(state, &[Input::Tick { now: 3 }]);
+    assert_eq!(effects.len(), 4);
+}
+
+// P-ID: P2.2.11
+//
+// A Goal is classified once, when it is escalated, with the configured rule;
+// a Hard_Goal races the Portfolio, every other Goal the derived list.
+#[test]
+fn a_goal_is_classified_when_it_is_escalated() {
+    let session = |portfolio: u64, hardness: HardnessRule, cluster: bool, timeouts: u64| {
+        let mut cfg = config(1, 1);
+        (cfg.portfolio, cfg.hardness) = (portfolio, hardness);
+        let mut inputs = vec![Input::SessionStart { now: 0, cluster }, Input::GoalAnnounced { now: 0, goal: 5 }];
+        for rid in 0..2 {
+            inputs.extend([
+                Input::ProverCall { now: 0, rid, goal: 5, prover: 1, pass: Pass::Fast, micros: 4 },
+                Input::PrintFacts { now: 0, rid, task_count: 1 },
+                Input::LocalRun { now: 0, rid, evidence: if rid < timeouts { timeout() } else { unknown() } },
+            ]);
+        }
+        for rid in 2..4 {
+            inputs.extend([
+                Input::ProverCall { now: 0, rid, goal: 5, prover: 1, pass: Pass::Later, micros: 4 },
+                Input::PrintFacts { now: 0, rid, task_count: 1 },
+            ]);
+        }
+        let mut state = FrontEnd::init(&cfg);
+        let (mut classified, mut submitted) = (Vec::new(), Vec::new());
+        for input in inputs {
+            let out = step(state, input);
+            state = out.state;
+            classified.extend(out.log.into_iter().filter(|l| matches!(l, LogEntry::Classified { .. })));
+            submitted.extend(out.effects.into_iter().filter_map(|e| match e {
+                Effect::Submit { rid, config, hard, .. } => Some((rid, config, hard)),
+                _ => None,
+            }));
+        }
+        (classified, submitted)
+    };
+    let of_portfolio = vec![(2, 0, true), (2, 1, true), (3, 0, true), (3, 1, true)];
+    let derived = vec![(2, 0, false), (3, 0, false)];
+    let two = HardnessRule::FastTimeouts { at_least: 2 };
+    for (rule, timeouts, hard) in [(HardnessRule::EveryEscalated, 0, true), (two, 2, true), (two, 1, false), (two, 0, false)] {
+        let (classified, submitted) = session(2, rule, true, timeouts);
+        assert_eq!(classified, vec![LogEntry::Classified { goal: 5, hard }], "{rule:?} {timeouts}");
+        assert_eq!(submitted, if hard { of_portfolio.clone() } else { derived.clone() }, "{rule:?} {timeouts}");
+    }
+    // Without portfolio racing, and without a Cluster, there is no class.
+    assert_eq!(session(0, HardnessRule::EveryEscalated, true, 2), (vec![], derived));
+    assert_eq!(session(2, HardnessRule::EveryEscalated, false, 2), (vec![], vec![]));
+}
+
+// P-ID: P2.2.2, P2.2.5, P2.2.15, P2.2.16, P2.2.19
+//
+// A Race waits for the certificate of a Result that reports a proof, and goes
+// on meanwhile: whichever proof label comes first wins.
+#[test]
+fn a_race_waits_for_certificates_and_goes_on_meanwhile() {
+    let certifying = |c: &mut Config| c.certify = true;
+    let checked = |run, all| Input::Certificate { now: 2, rid: 9, run, facts: facts(all) };
+    let certify = |run| Effect::Certify { rid: 9, run, local: false };
+    let valid = Effect::Answer { rid: 9, reply: Reply::Valid };
+    let (state, effects) = run(racing_with(certifying), &[result(1, unpinned(), true)]);
+    assert_eq!(effects, vec![certify(Run::Job(1))]);
+    assert_eq!(open_jobs(&state.calls[0]), vec![0, 2]);
+
+    // The certificate is checked: the Race is won, and the rest cancelled.
+    let (won, effects) = run(state.clone(), &[checked(Run::Job(1), true)]);
+    let cancels = [Effect::CancelJob { rid: 9, seed: 0 }, Effect::CancelJob { rid: 9, seed: 2 }];
+    assert_eq!(effects, [&cancels[..], &[valid]].concat());
+    assert_eq!(won.verdicts.entries[0].label, Label::Certified);
+    // A late Result that reports a proof is unchecked, and nobody certifies it.
+    let late = step(won, result(0, unpinned(), true));
+    assert_eq!(late.log, vec![LogEntry::Late { call: 9, label: Label::NonProof(Outcome::Unchecked) }]);
+    assert!(late.effects.is_empty());
+
+    // Another Job is proved-standalone first: the certification is stopped.
+    let (_, effects) = run(state.clone(), &[result(0, good(), true)]);
+    assert_eq!(
+        effects,
+        vec![Effect::CancelJob { rid: 9, seed: 2 }, Effect::CancelCertificate { rid: 9, run: Run::Job(1) }, valid]
+    );
+
+    // All Jobs have ended, and the Race has not: it waits. A second reported
+    // proof joins the certification of the Goal. Without a proof label the
+    // Race is lost with the most informative outcome.
+    let (waits, effects) = run(state.clone(), &[result(0, unpinned(), true), result(2, timeout(), true)]);
+    assert!(effects.is_empty() && waits.calls.len() == 1);
+    // Also after the deadline, with nothing left to cancel.
+    let (waits, effects) = run(waits, &[Input::Tick { now: 30 }, Input::Tick { now: 31 }]);
+    assert!(effects.is_empty() && waits.calls.len() == 1);
+    for (all, reply) in [(true, Reply::Valid), (false, Reply::Unknown)] {
+        let (state, effects) = run(waits.clone(), &[checked(Run::Job(1), all)]);
+        assert_eq!(effects, vec![Effect::Answer { rid: 9, reply }]);
+        assert!(state.calls.is_empty() && state.past.is_empty());
+    }
+    // The certificate of another run is not this one's.
+    for other in [Run::Own, Run::Job(0)] {
+        assert_eq!(step(waits.clone(), checked(other, true)).action, TlaAction::Discard);
+    }
+
+    // At the deadline the open Jobs are cancelled once, and the Race waits.
+    let (_, effects) = run(state.clone(), &[Input::Tick { now: 18 }, Input::Tick { now: 19 }]);
+    assert_eq!(effects, cancels);
+    // A Result that comes after it still wins (R2.2 criterion 8).
+    let (_, effects) = run(state.clone(), &[Input::Tick { now: 18 }, result(0, good(), true)]);
+    assert_eq!(effects.last(), Some(&valid));
+
+    // R2.2 criterion 23: the Race ends with the fallback, and the label of
+    // the certificate is for the log only. The call runs at home.
+    let (home, effects) = run(state.clone(), &[Input::ClusterLost { now: 2 }]);
+    assert_eq!(effects, vec![Effect::StartLocal { rid: 9 }]);
+    let late = step(home.clone(), checked(Run::Job(1), true));
+    assert_eq!(late.log, vec![LogEntry::Late { call: 9, label: Label::Certified }]);
+    assert!(late.effects.is_empty() && late.state.verdicts.entries.is_empty() && late.state.calls == home.calls);
+    // The run at home reports a proof as well: it gets its own certificate.
+    let (_, effects) = run(home, &[Input::LocalRun { now: 3, rid: 9, evidence: unpinned() }, checked(Run::Own, true)]);
+    assert_eq!(effects, vec![certify(Run::Own), valid]);
+    // The policy `stop` ends the Race in the same way.
+    let stopping = |c: &mut Config| (c.certify, c.stop_on_invalid) = (true, true);
+    let (state, effects) = run(racing_with(stopping), &[result(1, unpinned(), true), result(0, invalid(), true)]);
+    assert_eq!(effects[1..], [Effect::CancelJob { rid: 9, seed: 2 }, Effect::Answer { rid: 9, reply: Reply::Unknown }]);
+    assert_eq!(step(state, checked(Run::Job(1), true)).log, vec![LogEntry::Late { call: 9, label: Label::Certified }]);
+    // why3find withdraws the call: nothing waits for the certificate.
+    let (_, effects) = run(racing_with(certifying), &[result(1, unpinned(), true), Input::CancelCall { now: 2, rid: 9 }]);
+    assert!(effects.contains(&Effect::CancelCertificate { rid: 9, run: Run::Job(1) }));
+}
+
+// P-ID: P2.2.2, P2.2.5
+#[test]
+fn the_local_member_of_a_race_can_await_a_certificate() {
+    let member = |c: &mut Config| (c.certify, c.local_racer, c.seeds) = (true, true, 1);
+    let checked = |all| Input::Certificate { now: 2, rid: 9, run: Run::Own, facts: facts(all) };
+    let reported = Input::LocalRun { now: 1, rid: 9, evidence: unpinned() };
+    let (state, effects) = run(racing_with(member), &[reported]);
+    assert_eq!(effects, vec![Effect::Certify { rid: 9, run: Run::Own, local: false }]);
+    assert_eq!((state.calls[0].racer, state.local_running), (Racer::Awaiting, 0));
+    // The Race is lost, and the call waits for the certificate.
+    let (waits, effects) = run(state.clone(), &[result(0, timeout(), true)]);
+    assert!(effects.is_empty() && waits.calls.len() == 1);
+    let (_, effects) = run(waits.clone(), &[checked(true)]);
+    assert_eq!(effects, vec![Effect::Answer { rid: 9, reply: Reply::Valid }]);
+    let (_, effects) = run(waits, &[checked(false)]);
+    assert_eq!(effects, vec![Effect::Answer { rid: 9, reply: Reply::Unknown }]);
+    // After the fallback the call waits for it as for that of its own run.
+    let (state, effects) = run(state, &[Input::ClusterLost { now: 2 }, checked(true)]);
+    assert_eq!(effects, vec![Effect::Answer { rid: 9, reply: Reply::Valid }]);
+    assert!(state.calls.is_empty());
 }

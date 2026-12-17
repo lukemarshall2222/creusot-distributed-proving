@@ -1,0 +1,12 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_elim_Discarded": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_elim_Lost": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_logged": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_new_LogEntry": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_push_LogEntry": { "prover": "alt-ergo", "time": 0.013 }
+    }
+  }
+}

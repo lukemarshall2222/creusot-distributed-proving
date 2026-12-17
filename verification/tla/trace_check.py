@@ -194,7 +194,7 @@ TraceNext == i <= Len(Trace) /\\ Step(Trace[i]) /\\ i' = i + 1
 TraceSpec == Init /\\ i = 1 /\\ [][TraceNext]_<<vars, i>>
 NotDone == i <= Len(Trace)
 ====
-""" % (sets("p", names("peer")), sets("d", names("worker")), sets("j", names("job")),
+""" % (sets("p", names("peer")), sets("d", names("worker") or ["none"]), sets("j", names("job")),
        sets("", sorted({b for _, e in evs for b in e["binaries"]})), ",\n  ".join(rows)), """SPECIFICATION TraceSpec
 CONSTANTS
   Peers <- TracePeers

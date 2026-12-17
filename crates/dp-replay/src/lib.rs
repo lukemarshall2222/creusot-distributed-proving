@@ -42,11 +42,11 @@ use dp_formats::{
     dispatch::{DriverAnswer, FromWhy3find, ProverInfo, ProverResult, ToWhy3find},
     hash::{self, Hash},
     lockfile::{current_platform, Kind, LockFile},
-    proofjson::{proof_file, DpEntry},
+    proofjson::{proof_file, DpEntry, ReplayFields},
 };
 use dp_shell::{
     solver,
-    why3find::{Bridge, BridgeError, Poll},
+    why3find::{Bridge, BridgeError, Poll, Printed},
 };
 use serde_json::Value;
 
@@ -409,41 +409,26 @@ impl Replay {
         if entry.imports_hash != hash::imports_hash(&[]) {
             return no("a non-empty recorded import set for a proved-standalone Verdict");
         }
-        // The prover and its binary: the recorded ones. The winner of a
-        // race may be another prover than the one of why3find's call, which
-        // is the one that the legacy members name.
-        let recorded = replay.prover.clone();
-        let Some(prover) = self
-            .provers()?
-            .values()
-            .find(|p| p.info.prover.split_once('@').map_or(p.info.prover.as_str(), |(n, _)| n) == recorded)
-        else {
-            return no(&format!("the recorded prover {recorded} is not configured here"));
+        let (call_prover, printed) = match self.reprint(gid, replay)? {
+            Ok(printed) => printed,
+            Err(outcome) => return Ok(outcome),
         };
-        let name = recorded;
-        let call_prover = &prover.info.prover.clone();
+        // The binary is the recorded one and the local pinned one.
+        let name = replay.prover.clone();
+        let prover = &self.provers()?[&call_prover];
         let (exe, binary_hash, info) = (prover.exe.clone(), prover.binary_hash, prover.info.clone());
         let Some(version) = prover.unpatched_version.clone() else {
             return binary("the local solver binary is not an Unpatched_Solver of the Lock_File");
         };
-        if replay.binary_hash != binary_hash || replay.version != version {
+        if replay.binary_hash != binary_hash || replay.config.version != version {
             return binary("the recorded solver binary is not the local pinned one");
         }
-        // The Goal, as this machine prints it.
-        let printed = self.bridge.print(gid, call_prover, &[])?;
-        if printed.tasks != 1 {
-            return no("the Goal does not print as one task");
-        }
-        let task_hash = hash::task_hash(&printed.bytes, info.digest.as_bytes(), b"");
-        if replay.driver != info.digest.as_bytes() || replay.task_hash != task_hash {
-            return Ok(Outcome::HashMismatch("the recorded Task_Hash is not that of the Goal as printed here".to_string()));
-        }
         // The run.
-        let velocity = match self.report.calibrations.get(call_prover) {
+        let velocity = match self.report.calibrations.get(&call_prover) {
             Some(v) => *v,
             None => {
-                let v = self.bridge.calibration(call_prover)?.max(1);
-                self.report.calibrations.insert(call_prover.to_string(), v);
+                let v = self.bridge.calibration(&call_prover)?.max(1);
+                self.report.calibrations.insert(call_prover.clone(), v);
                 v
             }
         };
@@ -452,6 +437,9 @@ impl Replay {
         let command = match replay.seed {
             Some(seed) => solver::with_seed(&info.command, seed),
             None => info.command.clone(),
+        };
+        let Some(command) = solver::with_options(&command, &replay.config.options) else {
+            return no("the recorded option list is no list of arguments of a command line");
         };
         self.rerun = Some(Rerun {
             prover: call_prover.clone(),
@@ -482,7 +470,7 @@ impl Replay {
             return Ok(Outcome::TimedOut { prover: name });
         }
         let Some(status) = done.status else { return no("the solver was ended by a signal") };
-        match self.bridge.read_answer(call_prover, status, &done.output)? {
+        match self.bridge.read_answer(&call_prover, status, &done.output)? {
             DriverAnswer::Valid => Ok(Outcome::Confirmed {
                 prover: name,
                 micros: (done.elapsed.as_micros() * 1_000_000 / u128::from(velocity)) as u64,
@@ -492,11 +480,61 @@ impl Replay {
         }
     }
 
+    /// The Goal as this machine prints it for the recorded run, with the
+    /// prover that ran, or the outcome if that print is not the recorded
+    /// one (R7.6 criterion 2).
+    ///
+    /// The winner of a race may be another prover than the one of
+    /// why3find's call, which is the one that the legacy members name.
+    fn reprint(&mut self, gid: &str, replay: &ReplayFields) -> Result<Result<(String, Printed), Outcome>, ReplayError> {
+        let no = |reason: String| Ok(Err(Outcome::Failed(reason)));
+        // An entry that lacks something that the recorded run had cannot be
+        // run again as it was (R2.3 criterion 8).
+        if let Some(field) = replay.absent() {
+            return no(format!("not replayable: the entry has no {field}"));
+        }
+        if let Some(driver) = &replay.config.driver {
+            return no(format!("the recorded Solver_Configuration names the driver {driver}, which this build does not print with"));
+        }
+        let recorded = &replay.prover;
+        let Some(info) = self
+            .provers()?
+            .values()
+            .map(|p| p.info.clone())
+            .find(|info| info.prover.split_once('@').map_or(info.prover.as_str(), |(n, _)| n) == recorded)
+        else {
+            return no(format!("the recorded prover {recorded} is not configured here"));
+        };
+        let printed = match self.bridge.print(gid, &info.prover, &replay.config.pipeline) {
+            Ok(printed) => printed,
+            Err(dp_shell::why3find::BridgeError::Refused(reason)) if !replay.config.pipeline.is_empty() => {
+                return no(format!("the recorded Transformation_Pipeline does not apply to the Goal: {reason}"));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if printed.tasks != 1 {
+            return no("the Goal does not print as one task".to_string());
+        }
+        let task_hash = hash::task_hash(&printed.bytes, info.digest.as_bytes(), &replay.config.pipeline_hash());
+        if replay.driver != info.digest.as_bytes() || replay.task_hash != task_hash {
+            return Ok(Err(Outcome::HashMismatch(
+                "the recorded Task_Hash is not that of the Goal as printed here".to_string(),
+            )));
+        }
+        Ok(Ok((info.prover, printed)))
+    }
+
     /// Replays a certified Verdict (R7.6 criterion 3): the stored
     /// certificate is checked again, by the local pinned checker, against
     /// this machine's own print of the Goal.
     fn check_certificate(&mut self, gid: &str, entry: &DpEntry) -> Result<Outcome, ReplayError> {
         let no = |reason: &str| Ok(Outcome::Failed(reason.to_string()));
+        // The run that reported the proof: its fields are those of every
+        // recorded Verdict, and they are for the Goal as printed here.
+        let [replay] = entry.replay.as_slice() else { return no("the entry does not have one set of replay fields") };
+        if let Err(outcome) = self.reprint(gid, replay)? {
+            return Ok(outcome);
+        }
         let Some(content) = entry.certificate else { return no("the certified entry names no certificate") };
         // A missing entry is a failure of its own (R5.4 criterion 9).
         let store = self.config.dir.join(".dp-certs");
