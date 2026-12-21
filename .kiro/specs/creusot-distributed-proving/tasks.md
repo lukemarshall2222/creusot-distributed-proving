@@ -845,9 +845,13 @@ Requirement references use the spec tooling's numbering (`N.c` is criterion c of
     - _Requirements: 40.2, 40.12, 32.4, 42.6_
     - _Properties: 37_
 
-- [ ] 20. Checkpoint: dp-portfolio gate
+- [x] 20. Checkpoint: dp-portfolio gate
   - `ci/creusot` (`race.rs`), `ci/tlc` (Race invariants), `prop_race.rs`, `prop_config.rs`, `ci/replay`, `ci/canaries` (portfolio mode) and every earlier job pass; `ci/traceability` is green with R7.2 in scope (R2.1 and R2.3 switched earlier, in 17.1 and 9.5)
   - Ensure all tests pass, ask the user if questions arise.
+  - Run of 2026-12-20 and 2026-12-21, on aarch64-darwin, after task 21 and so on its tree: every gating job passes. `ci/creusot` (651 files, `race.rs` among them), `ci/tlc` (22 configurations, 53 minutes), `ci/lean`, `ci/kani` (12 harnesses), `ci/test` (92 test programs, with `prop_race.rs` and the configuration properties), `ci/sim`, `ci/trace-validation` (133 simulated runs: 61 behaviours of `Coordinator.tla`, 72 with their records checked; 51 runs of the real programs: 19 and 32; the 64 Coordinator traces against `Cluster.tla`; none failed), `ci/integration-cluster` (43 tests), `ci/replay`, `ci/canaries` (13 tests, all modes), `ci/certs`, `ci/diff`, `ci/fuzz-smoke`, `ci/purity`, `ci/tcb-check`, `ci/traceability` (R7.2 in scope), `ci/patches`, `ci/corpus-check`, `ci/eval-smoke`, `ci/lean-partition`, `ci/eval-report`
+  - Run again after a change, each time passing: the jobs that build on dp-core after the fix of `stop_own_certificate` (task 21.4), and `ci/tlc` after its invariants were made stronger. `ci/traceability` and `ci/test` failed once each on a table that was not regenerated after the new mutation target, which is no defect of the code
+  - `ci/canaries` failed in three runs before it passed twice, never on a canary: once no proof came from a Worker in portfolio mode (24 late Results), once why3find closed its pipe in a replay, once 4 of 10 witnesses were proved in cluster mode. The load of the machine was 30 to 47 in those runs and about 11 in the passing ones, and other sessions on it stop why3find processes. The job is sensitive to load: a witness that is not proved in time fails it. Its test now prints the output of the Session when witnesses are missing
+  - Not run: Apalache, `ci/repro-build`, the full mutation run (only `certification.rs`, see 21.4), anything on GitHub
 
 ### Stage 5: dp-certificates
 

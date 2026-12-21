@@ -546,8 +546,9 @@ struct Harness {
 
 impl Harness {
     /// Judges the proof file of a Session of mode `mode`: no canary has a
-    /// proof label, and none is a proof for a legacy reader.
-    fn judge(&mut self, mode: &str, dir: &Path) {
+    /// proof label, and none is a proof for a legacy reader. Returns the
+    /// number of witnesses that the Session proved.
+    fn judge(&mut self, mode: &str, dir: &Path) -> usize {
         let goals = goals(dir);
         let mut ran = Ran { canaries: 0, quantified: 0, witnesses_proved: 0, seeds: 1 };
         for c in self.registry.canary.iter().filter(|c| c.kind == "why3") {
@@ -568,7 +569,20 @@ impl Harness {
                 ran.witnesses_proved += 1;
             }
         }
+        let proved = ran.witnesses_proved;
         self.record(mode, ran);
+        proved
+    }
+
+    /// Judges like `judge`, and shows what the Session said when it proved
+    /// fewer witnesses than there are: the mode's bound may then fail, and
+    /// the reason is in that output alone.
+    fn judge_shown(&mut self, mode: &str, dir: &Path, stderr: &str) {
+        let witnesses = self.registry.canary.iter().filter(|c| c.kind == "why3").count();
+        let proved = self.judge(mode, dir);
+        if proved < witnesses {
+            eprintln!("canaries: mode {mode}: {proved} of {witnesses} witnesses proved; the Session said:\n{stderr}");
+        }
     }
 
     /// Records a run of a mode; a second run is one with the next seed.
@@ -1135,7 +1149,7 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
             if summary(&stderr).0 == 0 {
                 h.failures.push(format!("cluster, seed {seed}: no proof came from a Worker: {stderr}"));
             }
-            h.judge("cluster", &dir);
+            h.judge_shown("cluster", &dir, &stderr);
             h.unmodified_why3find(&t, &name, &dir);
         }
         for seed in 0..seeds {
@@ -1165,7 +1179,7 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
             if summary(&stderr).0 == 0 {
                 h.failures.push(format!("portfolio, seed {seed}: no proof came from a Worker: {stderr}"));
             }
-            h.judge("portfolio", &dir);
+            h.judge_shown("portfolio", &dir, &stderr);
             h.unmodified_why3find(&t, &name, &dir);
         }
     }
