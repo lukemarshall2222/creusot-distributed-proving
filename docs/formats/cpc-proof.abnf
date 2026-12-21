@@ -1,0 +1,43 @@
+; A CPC proof in the supported fragment (R5.2). Codec:
+; crates/dp-cert/src/proof.rs (`CpcProof`). The text is UTF-8.
+;
+; A proof is a sequence of commands with white space between them and
+; nothing else: no comment, and no command but the four below. The
+; canonical print has each command on a line of its own, ended by a line
+; feed, and one space between the items of a command and of a list.
+;
+; Which rules a step may name is no matter of this grammar: the
+; supported-fragment check (`dp_core::fragment::fragment_ok`) asks for a
+; rule of the pinned CPC signature.
+
+proof       = ws *(command ws)
+
+command     = assume / assume-push / step / step-pop
+assume      = "(" ws %s"assume" sp name sp term ws ")"
+assume-push = "(" ws %s"assume-push" sp name sp term ws ")"
+step        = "(" ws %s"step" sp step-body ws ")"
+step-pop    = "(" ws %s"step-pop" sp step-body ws ")"
+
+; The conclusion is absent when the rule follows the name at once; it is
+; no keyword. The premises come before the arguments.
+step-body   = name [sp term] sp %s":rule" sp name [sp %s":premises" sp list] [sp %s":args" sp list]
+
+; Terms are kept as they are written. Lists are nested at most 511 deep.
+term        = atom / list
+list        = "(" ws [term *(sp term)] ws ")"
+atom        = symbol / string / quoted
+name        = symbol                        ; not starting with ":"
+symbol      = 1*schar                       ; also numbers and keywords
+string      = DQUOTE *(strchar / DQUOTE DQUOTE) DQUOTE
+quoted      = "|" *qchar "|"
+
+schar       = %x21 / %x23-27 / %x2A-3A / %x3C-7B / %x7D-10FFFF
+                                            ; no white space, parenthesis, quote, bar or semicolon
+strchar     = %x00-21 / %x23-10FFFF         ; any character but the quote
+qchar       = %x00-5B / %x5D-7B / %x7D-10FFFF
+                                            ; any character but the bar and the backslash
+
+sp          = 1*wschar
+ws          = *wschar
+wschar      = %x20 / %x09 / %x0A / %x0D
+DQUOTE      = %x22

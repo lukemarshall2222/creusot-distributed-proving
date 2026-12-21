@@ -38,8 +38,17 @@ pub const CORPUS_METADATA: usize = 1 << 26;
 /// not exported.
 pub const CORPUS_EXCLUSIONS: usize = 1 << 26;
 
+/// A CPC proof that is received for composition, and one that is printed
+/// (R5.2 criterion 13).
+pub const CPC_PROOF: usize = 1 << 28;
+/// An Alethe proof, the same.
+pub const ALETHE_PROOF: usize = 1 << 28;
+/// A Composed_Certificate with its input problem: a proof and a print of
+/// a Goal.
+pub const COMPOSED_CERTIFICATE: usize = 1 << 29;
+
 /// The formats of the registry by name, with their limits.
-pub const REGISTERED: [(&str, usize); 13] = [
+pub const REGISTERED: [(&str, usize); 16] = [
     ("result-message", RESULT_MESSAGE),
     ("cache-entry", CACHE_ENTRY),
     ("proofjson-extension", PROOFJSON_EXTENSION),
@@ -53,6 +62,9 @@ pub const REGISTERED: [(&str, usize); 13] = [
     ("corpus-metadata", CORPUS_METADATA),
     ("corpus-exclusions", CORPUS_EXCLUSIONS),
     ("worker-registry", WORKER_REGISTRY),
+    ("cpc-proof", CPC_PROOF),
+    ("alethe-proof", ALETHE_PROOF),
+    ("composed-certificate", COMPOSED_CERTIFICATE),
 ];
 
 // Formats that the registry lists as pending, and files that only the

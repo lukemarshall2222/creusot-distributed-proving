@@ -16,14 +16,26 @@ arguments as atoms. A fact is the atom `0` or `1`.
   (classify A d)
   (most-informative o1 … on) outcome names, any number
   (validate f1 f2 f3)        facts in the order of `CacheFacts`
+  (compose-plan T P I E L A D now deadline)
+                             the arguments of `compose_plan` (P5.2.8), with
+                             lists as lists: T a skeleton
+                             `(parsed format (commands) (open))`, a command
+                             `(kind pinned)`; P Lemma proofs
+                             `(lemma negation skeleton)`; I the import
+                             list; E elements
+                             `(id kind text (deps) (used) (names))`; L and A
+                             assertions `(name text)`; D the declared names
 
 The answer is an atom: a label name of `proof.json`, `accept` or
 `discard`, an outcome name of the TCB_Document or `proof`, the name of a
-validation result, or `error` for a request that is not one of these.
+validation result, the text of a plan or of the reason for which there is
+none, or `error` for a request that is not one of these.
 -/
 import DP.Trace
+import DP.Ref.ComposePlan
 
 open DP
+open DP.Ref
 
 /-! ### Canonical S-expressions -/
 
@@ -145,8 +157,65 @@ def answerWords : List String → String
     | _ => "error"
   | _ => "error"
 
+/-! ### The request of `compose_plan` -/
+
+def numbers : Sexp → Option (List Nat)
+  | .list items => items.mapM fun | .atom s => s.toNat? | .list _ => none
+  | .atom _ => none
+
+def commandOf : Sexp → Option Cmd
+  | .list [.atom k, .atom p] => do
+    let kind ← match k with
+      | "assume" => some CmdKind.assume | "step" => some CmdKind.step
+      | "assume-push" => some CmdKind.assumePush | "step-pop" => some CmdKind.stepPop
+      | "anchor" => some CmdKind.anchor | "other" => some CmdKind.other
+      | _ => none
+    pure { kind := kind, pinned := (← bit p) }
+  | _ => none
+
+def skeletonOf : Sexp → Option Skeleton
+  | .list [.atom p, .atom f, .list commands, opens] => do
+    let format ← match f with
+      | "cpc" => some PFormat.cpc | "alethe" => some PFormat.alethe | _ => none
+    pure { parsed := (← bit p), format := format, commands := (← commands.mapM commandOf),
+           opens := (← numbers opens) }
+  | _ => none
+
+def lemmaProofOf : Sexp → Option LemmaProof
+  | .list [.atom l, .atom n, skeleton] => do
+    pure { lemma := (← l.toNat?), negation := (← n.toNat?), proof := (← skeletonOf skeleton) }
+  | _ => none
+
+def elementOf : Sexp → Option Element
+  | .list [.atom id, .atom k, .atom text, deps, used, names] => do
+    let kind ← match k with
+      | "lemma" => some EKind.lemma | "hint" => some EKind.hint | _ => none
+    pure { id := (← id.toNat?), kind := kind, text := (← text.toNat?), deps := (← numbers deps),
+           used := (← numbers used), names := (← numbers names) }
+  | _ => none
+
+def assertionOf : Sexp → Option Assertion
+  | .list [.atom name, .atom text] => do pure { name := (← name.toNat?), text := (← text.toNat?) }
+  | _ => none
+
+def listOf {α : Type} (f : Sexp → Option α) : Sexp → Option (List α)
+  | .list items => items.mapM f
+  | .atom _ => none
+
+def composeAnswer : List Sexp → String
+  | [target, proofs, imports, pool, loc, assumed, declared, .atom now, .atom deadline] =>
+    let plan := do
+      pure (composePlan (← skeletonOf target) (← listOf lemmaProofOf proofs) (← numbers imports)
+        (← listOf elementOf pool) (← listOf assertionOf loc) (← listOf assertionOf assumed)
+        (← numbers declared) (← now.toNat?) (← deadline.toNat?))
+    match plan with
+    | some plan => planText plan
+    | none => "error"
+  | _ => "error"
+
 def answer (line : String) : String :=
   match parseWhole line.toUTF8.toList with
+  | some (.list (.atom "compose-plan" :: arguments)) => composeAnswer arguments
   | some (.list items) => match atoms items with
     | some words => answerWords words
     | none => "error"

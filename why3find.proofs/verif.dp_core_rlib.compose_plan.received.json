@@ -1,0 +1,11 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_elim_Some": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_len_LemmaProof": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_received": { "prover": "alt-ergo", "time": 0.054 },
+      "vc_received_one": { "prover": "alt-ergo", "time": 0.011 }
+    }
+  }
+}

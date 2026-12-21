@@ -78,4 +78,4 @@ fi
 
 # The differential test of the Rust functions against the references.
 cd ../..
-DP_LEAN_REF="$PWD/proofs/lean/.lake/build/bin/dp-lean-ref" cargo test -p dp-diff --test label_lean_vs_rust
+DP_LEAN_REF="$PWD/proofs/lean/.lake/build/bin/dp-lean-ref" cargo test -p dp-diff --test label_lean_vs_rust --test compose_lean_vs_rust

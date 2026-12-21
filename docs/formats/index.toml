@@ -113,6 +113,30 @@ roundtrip = "crates/dp-formats/tests/roundtrip.rs"
 fuzz = "fuzz/worker_registry/"
 size_limit = "1048576"
 
+[[format]]
+name = "cpc-proof"
+grammar = "docs/formats/cpc-proof.abnf"
+codec = "crates/dp-cert/src/proof.rs"
+roundtrip = "crates/dp-cert/tests/roundtrip.rs"
+fuzz = "fuzz/cpc_proof/"
+size_limit = "268435456"
+
+[[format]]
+name = "alethe-proof"
+grammar = "docs/formats/alethe-proof.abnf"
+codec = "crates/dp-cert/src/proof.rs"
+roundtrip = "crates/dp-cert/tests/roundtrip.rs"
+fuzz = "fuzz/alethe_proof/"
+size_limit = "268435456"
+
+[[format]]
+name = "composed-certificate"
+grammar = "docs/formats/composed-certificate.abnf"
+codec = "crates/dp-cert/src/compose.rs"
+roundtrip = "crates/dp-cert/tests/roundtrip.rs"
+fuzz = "fuzz/composed_certificate/"
+size_limit = "536870912"
+
 [[pending]]
 name = "checker-output"
 missing = ["grammar", "roundtrip"]

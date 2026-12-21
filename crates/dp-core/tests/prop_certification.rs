@@ -51,7 +51,7 @@ fn pool() -> impl Strategy<Value = Vec<Element>> {
             .filter_map(|(id, element)| {
                 let (lemma, text, deps, used) = element?;
                 let kind = if lemma { Kind::Lemma } else { Kind::Hint };
-                Some(Element { id: id as u64, kind, text, deps, used })
+                Some(Element { id: id as u64, kind, text, deps, used, names: vec![] })
             })
             .collect()
     })
@@ -171,7 +171,7 @@ proptest! {
         // none of this: what else the pool says changes nothing.
         if let Some(closure) = closure.filter(|closure| !closure.contains(&other.0)) {
             let mut changed: Vec<Element> = pool.iter().filter(|e| e.id != other.0).cloned().collect();
-            changed.insert(0, Element { id: other.0, kind: Kind::Lemma, text: other.1, deps: vec![0], used: vec![1] });
+            changed.insert(0, Element { id: other.0, kind: Kind::Lemma, text: other.1, deps: vec![0], used: vec![1], names: vec![] });
             prop_assert_eq!(import_closure(&imports, &changed), import_closure(&imports, &pool));
             prop_assert_eq!(oblig(&imports, &changed, &open), oblig(&imports, &pool, &open));
             prop_assert_eq!(
@@ -720,7 +720,7 @@ fn a_certificate_counts_until_the_certification_deadline() {
 // P-ID: P5.1.7
 #[test]
 fn a_hint_has_no_edges_and_a_lemma_that_the_proof_does_not_use_is_no_obligation() {
-    let element = |id, kind, text, used: &[u64]| Element { id, kind, text, deps: vec![], used: used.to_vec() };
+    let element = |id, kind, text, used: &[u64]| Element { id, kind, text, deps: vec![], used: used.to_vec(), names: vec![] };
     let pool = [
         element(1, Kind::Lemma, 11, &[2]),
         element(2, Kind::Lemma, 12, &[1]),

@@ -65,6 +65,8 @@ pub struct Element {
     /// The used Lemmas that its Provenance_Record names. Those of a hint are
     /// kept for audit and are no edges.
     pub used: Vec<u64>,
+    /// The Canonical_Names that its text uses, or the terms of a hint.
+    pub names: Vec<u64>,
 }
 
 /// `x` is one of `s`.
@@ -124,7 +126,7 @@ pub fn reaches(pool: Seq<Element>, roots: Seq<u64>, id: u64) -> bool {
 }
 
 #[ensures(result == among(s@, x))]
-fn contains(s: &[u64], x: u64) -> bool {
+pub(crate) fn contains(s: &[u64], x: u64) -> bool {
     let mut k = 0;
     #[invariant(k@ <= s@.len())]
     #[invariant(forall<i> 0 <= i && i < k@ ==> s[i] != x)]
@@ -142,7 +144,7 @@ fn contains(s: &[u64], x: u64) -> bool {
     Some(i) => stands_for(pool@, id, i@),
     None => missing(pool@, id),
 })]
-fn resolve(pool: &[Element], id: u64) -> Option<usize> {
+pub(crate) fn resolve(pool: &[Element], id: u64) -> Option<usize> {
     let mut k = 0;
     #[invariant(k@ <= pool@.len())]
     #[invariant(forall<i> 0 <= i && i < k@ ==> pool[i].id != id)]
@@ -271,7 +273,8 @@ fn matching(imports: &[u64], pool: &[Element], open: &[u64]) -> Vec<u64> {
 /// Result is a Lemma_Dependent_Result depends on its whole import list.
 #[ensures(match result {
     Ok(s) => (exists<m: Seq<u64>> matched(pool@, imports@, open@, m) && closure_of(pool@, m, s@))
-        && (forall<t: Seq<u64>> closure_of(pool@, imports@, t) ==> within(s@, t)),
+        && (forall<t: Seq<u64>> closure_of(pool@, imports@, t) ==> within(s@, t))
+        && (forall<i> 0 <= i && i < s@.len() ==> !missing(pool@, s[i])),
     Err(id) => missing(pool@, id) && reaches(pool@, imports@, id),
 })]
 pub fn oblig(imports: &[u64], pool: &[Element], open: &[u64]) -> Result<Vec<u64>, u64> {

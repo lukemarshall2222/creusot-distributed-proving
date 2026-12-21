@@ -10,7 +10,7 @@
 
 use std::{collections::BTreeSet, fs, io, path::Path};
 
-use dp_core::fragment::{fragment_ok, Command, CommandKind};
+use dp_core::fragment::{fragment_ok, Command, CommandKind, Format};
 
 /// One token of a script.
 #[derive(Debug, PartialEq, Eq)]
@@ -91,6 +91,7 @@ pub fn commands(proof: &[u8], rules: &BTreeSet<String>) -> Option<Vec<Command>> 
             b"step" => CommandKind::Step,
             b"assume-push" => CommandKind::AssumePush,
             b"step-pop" => CommandKind::StepPop,
+            b"anchor" => CommandKind::Anchor,
             _ => CommandKind::Other,
         };
         // The rule: the atom after the keyword `:rule` among the items of
@@ -121,10 +122,15 @@ pub fn commands(proof: &[u8], rules: &BTreeSet<String>) -> Option<Vec<Command>> 
     Some(out)
 }
 
-/// Whether a proof may be given to the checker: it reads as commands, has
-/// at least one, and `fragment_ok` accepts them.
+/// Whether a CPC proof may be given to the checker: it reads as commands,
+/// has at least one, and `fragment_ok` accepts them.
 pub fn in_fragment(proof: &[u8], rules: &BTreeSet<String>) -> bool {
-    commands(proof, rules).is_some_and(|commands| !commands.is_empty() && fragment_ok(&commands))
+    in_fragment_of(Format::Cpc, proof, rules)
+}
+
+/// The same for a proof of either format, with the rules of that format.
+pub fn in_fragment_of(format: Format, proof: &[u8], rules: &BTreeSet<String>) -> bool {
+    commands(proof, rules).is_some_and(|commands| !commands.is_empty() && fragment_ok(format, &commands))
 }
 
 /// The rules that the signature files under `dir` declare: the names of
@@ -215,6 +221,7 @@ mod tests {
             "(echo \"correct\")",
             "()",
             "((step @p9 :rule refl))",
+            "(anchor :step @p9)",
         ] {
             // Wherever it stands: first, last, and after a command on its line.
             for text in [format!("{command}\n{PROOF}"), format!("{PROOF}{command}\n"), PROOF.replacen('\n', &format!(" {command}\n"), 1)] {
@@ -271,6 +278,19 @@ mod tests {
         // The name of a step is no command name.
         assert!(!ok("(stepx @p1 :rule refl)"));
         assert!(!ok("(|step| @p1 :rule refl)"));
+    }
+
+    #[test]
+    fn each_format_has_its_own_commands() {
+        let alethe = "(assume a0 (> x 0))\n(anchor :step t2)\n(assume t1 (= x 1))\n(step t2 (cl false) :rule refl :discharge (t1))\n";
+        assert!(in_fragment_of(Format::Alethe, alethe.as_bytes(), &pinned()));
+        assert!(!in_fragment_of(Format::Cpc, alethe.as_bytes(), &pinned()));
+        // The scoped commands of CPC are no commands of Alethe, and a step
+        // of Alethe needs a rule of its list as well.
+        assert!(in_fragment_of(Format::Cpc, PROOF.as_bytes(), &pinned()));
+        assert!(!in_fragment_of(Format::Alethe, PROOF.as_bytes(), &pinned()));
+        assert!(!in_fragment_of(Format::Alethe, b"(step t1 (cl false) :rule hole)", &pinned()));
+        assert!(!in_fragment_of(Format::Alethe, b"(define-fun f () Bool false)\n(step t1 (cl) :rule refl)", &pinned()));
     }
 
     #[test]

@@ -1,0 +1,10 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_eq_Kind": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_eq_Step": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_eq_Vec_Source_Global": { "prover": "alt-ergo", "time": 0.011 }
+    }
+  }
+}

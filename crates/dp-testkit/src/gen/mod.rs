@@ -13,7 +13,8 @@
 //! | `arb_session_events` | `session_events` | inputs of the Front_End machine with their evidence |
 //! | `arb_fault_schedule` | `fault_schedule` | crashes, restarts, partitions, the network; fair schedules |
 //! | `arb_config_text` | `config_text` | settings and `dp.toml` texts, valid and invalid |
-//! | `arb_printed_goal`, `arb_lemma`, `arb_hint`, `arb_provenance`, `arb_proof_skeleton`, `arb_partition_tree`, `arb_raw_eval` | | stages 5 to 8 |
+//! | `arb_proof_skeleton` | `proofs` | proof commands, skeletons of received proofs, and composition problems with each fault of R5.2 |
+//! | `arb_printed_goal`, `arb_lemma`, `arb_hint`, `arb_provenance`, `arb_partition_tree`, `arb_raw_eval` | | stages 6 to 8 |
 
 pub mod cache_entry;
 pub mod checker_tuple;
@@ -24,6 +25,7 @@ pub mod dispatch;
 pub mod fault_schedule;
 pub mod message;
 pub mod proofjson;
+pub mod proofs;
 pub mod result;
 pub mod run_description;
 pub mod session_events;

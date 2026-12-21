@@ -256,6 +256,7 @@ name = "dp-certs-tests"
 version = "0.0.0"
 dependencies = [
  "dp-cert",
+ "dp-core",
 ]
 
 [[package]]
@@ -286,6 +287,7 @@ version = "0.0.0"
 dependencies = [
  "dp-core",
  "dp-formats",
+ "dp-testkit",
  "serde_json",
  "toml",
 ]

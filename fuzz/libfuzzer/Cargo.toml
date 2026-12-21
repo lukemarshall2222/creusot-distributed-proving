@@ -122,3 +122,24 @@ path = "../worker_registry/fuzz_target.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "cpc_proof"
+path = "../cpc_proof/fuzz_target.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "alethe_proof"
+path = "../alethe_proof/fuzz_target.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "composed_certificate"
+path = "../composed_certificate/fuzz_target.rs"
+test = false
+doc = false
+bench = false

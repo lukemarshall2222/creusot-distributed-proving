@@ -1,0 +1,10 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_contains": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_len_u64": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_subset": { "prover": "alt-ergo", "time": 0.021 }
+    }
+  }
+}

@@ -1,0 +1,25 @@
+; A Composed_Certificate with its input problem (R5.2 criterion 9). Codec:
+; crates/dp-cert/src/compose.rs (`Composed`).
+;
+; A canonical S-expression (canonical-sexp.abnf). The Task_Hash is that of
+; the input problem with the two hashes that follow it; a container whose
+; Task_Hash is another, or whose proof is not the canonical print of a
+; proof of its format (cpc-proof.abnf, alethe-proof.abnf), is refused.
+
+composed    = "(" %s"20:composed-certificate"
+                  format
+                  hash                 ; the Task_Hash of the input problem
+                  bytes                ; the hash of the Driver that printed it
+                  bytes                ; the hash of its Transformation_Pipeline
+                  bytes                ; the input problem: the local print of the Goal, byte for byte
+                  bytes                ; the proof, in the canonical print of its format
+              ")"
+
+format  = %s"3:cpc" / %s"6:alethe"
+
+hash    = %s"32:" 32OCTET
+bytes   = atom
+atom    = length ":" *OCTET           ; exactly <length> octets follow the colon
+length  = "0" / (%x31-39 *DIGIT)
+DIGIT   = %x30-39
+OCTET   = %x00-FF

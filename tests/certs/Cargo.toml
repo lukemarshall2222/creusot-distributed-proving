@@ -10,10 +10,15 @@ path = "lib.rs"
 
 [dependencies]
 dp-cert.workspace = true
+dp-core.workspace = true
 
 [[test]]
 name = "tamper"
 path = "tamper/main.rs"
+
+[[test]]
+name = "compose"
+path = "compose/main.rs"
 
 [lints]
 workspace = true

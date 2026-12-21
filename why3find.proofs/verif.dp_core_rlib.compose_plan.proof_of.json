@@ -1,0 +1,9 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_len_LemmaProof": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_proof_of": { "prover": "alt-ergo", "time": 0.017 }
+    }
+  }
+}

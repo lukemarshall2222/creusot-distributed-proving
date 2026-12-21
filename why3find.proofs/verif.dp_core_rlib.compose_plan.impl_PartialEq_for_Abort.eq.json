@@ -1,0 +1,10 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_elim_MissingImport": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_elim_MissingProof": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_eq_Abort": { "prover": "alt-ergo", "time": 0.123 }
+    }
+  }
+}

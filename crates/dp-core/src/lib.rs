@@ -10,6 +10,7 @@
 pub mod cache_key;
 pub mod calibration;
 pub mod certification;
+pub mod compose_plan;
 pub mod config;
 pub mod coord;
 pub mod dedup;

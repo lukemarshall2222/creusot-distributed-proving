@@ -18,7 +18,9 @@ use std::{
 };
 
 pub mod check;
+pub mod compose;
 pub mod fragment;
+pub mod proof;
 
 pub use check::{
     accepted, check_command, checker_entry, has_trusted_step, outcome, tables, tree_hash, Checker, CheckerOutcome, TCB_DOCUMENT,

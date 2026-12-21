@@ -11,6 +11,7 @@ path = "lib.rs"
 [dependencies]
 dp-core.workspace = true
 dp-formats.workspace = true
+dp-testkit = { path = "../../crates/dp-testkit" }
 serde_json = "1"
 toml = "0.8"
 
@@ -29,6 +30,10 @@ path = "cache_on_off/main.rs"
 [[test]]
 name = "label_lean_vs_rust"
 path = "label_lean_vs_rust/main.rs"
+
+[[test]]
+name = "compose_lean_vs_rust"
+path = "compose_lean_vs_rust/main.rs"
 
 [[test]]
 name = "export_vs_why3find"

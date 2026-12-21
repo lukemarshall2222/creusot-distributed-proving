@@ -38,6 +38,9 @@ file = "crates/dp-core/src/fragment.rs"
 file = "crates/dp-core/src/certification.rs"
 
 [[target]]
+file = "crates/dp-core/src/compose_plan.rs"
+
+[[target]]
 file = "crates/dp-core/src/frontend.rs"
 function = "decide"
 

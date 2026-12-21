@@ -17,7 +17,7 @@
 use std::{collections::BTreeMap, process::Command};
 
 use dp_core::{
-    certification,
+    certification, compose_plan,
     cache_key::{self, Atom, LookupFields, ValidationFacts},
     calibration, config, coord, dedup,
     escalation::{self, FastRun},
@@ -210,6 +210,7 @@ fn pool(r: &mut Rng) -> Vec<certification::Element> {
             text: r.below(12),
             deps: numbers(r, 3, 5),
             used: numbers(r, 2, 8),
+            names: numbers(r, 2, 6),
         })
         .collect()
 }
@@ -476,7 +477,7 @@ type Call = fn(&mut Rng) -> String;
 const CALLS: u64 = 300;
 
 /// Every function of the registry, by its path there.
-const FUNCTIONS: [(&str, Call); 78] = [
+const FUNCTIONS: [(&str, Call); 79] = [
     ("verdict::ends_job", |r| format!("{:?}", verdict::ends_job(remote(r)))),
     ("verdict::registry_in_use", |r| {
         let held: Vec<verdict::HeldRegistry> =
@@ -838,9 +839,27 @@ const FUNCTIONS: [(&str, Call); 78] = [
     ("trace::spec", |r| ACTIONS[r.below(23) as usize].spec().to_string()),
     ("fragment::fragment_ok", |r| {
         let commands: Vec<ProofCommand> = (0..r.below(8)).map(|_| proof_command(r)).collect();
-        format!("{:?}", fragment::fragment_ok(&commands))
+        format!("{:?}", fragment::fragment_ok(proof_format(r), &commands))
     }),
-    ("fragment::command_ok", |r| format!("{:?}", fragment::command_ok(proof_command(r)))),
+    ("fragment::command_ok", |r| format!("{:?}", fragment::command_ok(proof_format(r), proof_command(r)))),
+    ("compose_plan::compose_plan", |r| {
+        let skeleton = |r: &mut Rng| compose_plan::Skeleton {
+            parsed: r.below(8) != 0,
+            format: if r.below(8) == 0 { fragment::Format::Alethe } else { fragment::Format::Cpc },
+            commands: (0..r.below(3)).map(|_| ProofCommand { kind: CommandKind::Assume, rule_pinned: false }).collect(),
+            open: numbers(r, 4, 12),
+        };
+        let target = skeleton(r);
+        let proofs: Vec<compose_plan::LemmaProof> = (0..r.below(6))
+            .map(|_| compose_plan::LemmaProof { lemma: r.below(8), negation: 12 + r.below(4), proof: skeleton(r) })
+            .collect();
+        let (local, assumed) = (assertions(r), assertions(r));
+        let declared = numbers(r, 8, 6);
+        format!(
+            "{:?}",
+            compose_plan::compose_plan(&target, &proofs, &numbers(r, 3, 8), &pool(r), &local, &assumed, &declared, r.below(4), r.below(6))
+        )
+    }),
 ];
 
 fn worker_state(r: &mut Rng) -> worker::State {
@@ -851,8 +870,23 @@ fn worker_state(r: &mut Rng) -> worker::State {
 }
 
 fn proof_command(r: &mut Rng) -> ProofCommand {
-    let kinds = [CommandKind::Assume, CommandKind::Step, CommandKind::AssumePush, CommandKind::StepPop, CommandKind::Other];
-    ProofCommand { kind: kinds[r.below(5) as usize], rule_pinned: r.below(4) != 0 }
+    let kinds = [
+        CommandKind::Assume,
+        CommandKind::Step,
+        CommandKind::AssumePush,
+        CommandKind::StepPop,
+        CommandKind::Anchor,
+        CommandKind::Other,
+    ];
+    ProofCommand { kind: kinds[r.below(6) as usize], rule_pinned: r.below(4) != 0 }
+}
+
+fn proof_format(r: &mut Rng) -> fragment::Format {
+    if r.flag() {
+        fragment::Format::Cpc
+    } else {
+        fragment::Format::Alethe
+    }
 }
 
 /// FNV-1a: a digest that does not depend on the process.

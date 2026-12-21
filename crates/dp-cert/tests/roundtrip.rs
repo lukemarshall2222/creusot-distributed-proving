@@ -1,0 +1,238 @@
+// Feature: creusot-distributed-proving, Property 34: Exchanged formats parse strictly and print canonically
+// P-ID: P5.2.9, P5.2.10, P7.10.1, P7.10.2, P7.10.3, P7.10.4, P7.10.6, P7.10.7
+
+//! The proof codecs (R7.10): CPC proofs and Alethe proofs in their
+//! supported fragment, and Composed_Certificates.
+//!
+//! For any proof value, `parse(print(v)) = v`; for any text that the parser
+//! accepts, `parse(print(parse(t))) = parse(t)` and the print is canonical;
+//! a text over the size limit is refused before it is read; and a text
+//! with bytes that are no command is refused with an offset inside it.
+
+use dp_cert::{
+    compose::Composed,
+    proof::{AletheCommand, AletheProof, CpcCommand, CpcProof, CpcStep, Proof, ProofError, Term},
+};
+use dp_core::fragment::Format;
+use dp_formats::limits;
+use proptest::prelude::*;
+
+/// An atom: a symbol, a keyword-free name, a number, a string with quotes
+/// in it, or a quoted symbol.
+fn atom() -> impl Strategy<Value = String> {
+    prop_oneof![
+        "[a-zA-Z@$_.!<=>+*/-][a-zA-Z0-9@$_.!<=>+*/-]{0,6}",
+        "-?[0-9]{1,4}(\\.[0-9]{1,3})?",
+        "\"([a-z (;)|]|\"\"){0,6}\"",
+        "\\|[a-z (;)\"]{0,6}\\|",
+        "#b[01]{1,6}",
+    ]
+}
+
+fn name() -> impl Strategy<Value = String> {
+    "[a-zA-Z@_][a-zA-Z0-9@_.]{0,5}"
+}
+
+fn term() -> impl Strategy<Value = Term> {
+    let leaf = prop_oneof![atom().prop_map(Term::Atom), ":[a-z]{1,5}".prop_map(Term::Atom)];
+    leaf.prop_recursive(4, 24, 5, |inner| prop::collection::vec(inner, 0..5).prop_map(Term::List))
+}
+
+/// A term that is no keyword: the conclusion of a step.
+fn formula() -> impl Strategy<Value = Term> {
+    term().prop_filter("a keyword", |t| !t.as_atom().is_some_and(|a| a.starts_with(':')))
+}
+
+fn terms() -> impl Strategy<Value = Option<Vec<Term>>> {
+    prop::option::of(prop::collection::vec(term(), 0..4))
+}
+
+fn names() -> impl Strategy<Value = Option<Vec<String>>> {
+    prop::option::of(prop::collection::vec(name(), 0..4))
+}
+
+fn cpc_step() -> impl Strategy<Value = CpcStep> {
+    (name(), prop::option::of(formula()), name(), terms(), terms())
+        .prop_map(|(name, conclusion, rule, premises, args)| CpcStep { name, conclusion, rule, premises, args })
+}
+
+fn cpc_command() -> impl Strategy<Value = CpcCommand> {
+    prop_oneof![
+        (name(), term()).prop_map(|(name, formula)| CpcCommand::Assume { name, formula }),
+        (name(), term()).prop_map(|(name, formula)| CpcCommand::AssumePush { name, formula }),
+        cpc_step().prop_map(CpcCommand::Step),
+        cpc_step().prop_map(CpcCommand::StepPop),
+    ]
+}
+
+fn cpc() -> impl Strategy<Value = CpcProof> {
+    prop::collection::vec(cpc_command(), 0..8).prop_map(CpcProof)
+}
+
+fn alethe_command() -> impl Strategy<Value = AletheCommand> {
+    prop_oneof![
+        (name(), term()).prop_map(|(name, formula)| AletheCommand::Assume { name, formula }),
+        (name(), prop::collection::vec(term(), 0..4), name(), names(), terms(), names()).prop_map(
+            |(name, clause, rule, premises, args, discharge)| AletheCommand::Step { name, clause, rule, premises, args, discharge }
+        ),
+        (name(), terms()).prop_map(|(step, args)| AletheCommand::Anchor { step, args }),
+    ]
+}
+
+fn alethe() -> impl Strategy<Value = AletheProof> {
+    prop::collection::vec(alethe_command(), 0..8).prop_map(AletheProof)
+}
+
+/// The text with other white space between its tokens: more of it, and
+/// none where a parenthesis stands.
+fn respaced(text: &[u8], seed: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut k = 0;
+    let (mut string, mut quoted) = (false, false);
+    for (i, b) in text.iter().enumerate() {
+        match b {
+            b'"' if !quoted => string = !string,
+            b'|' if !string => quoted = !quoted,
+            _ => {}
+        }
+        if string || quoted || !matches!(b, b' ' | b'\n') {
+            out.push(*b);
+            continue;
+        }
+        let pick = seed.get(k % seed.len().max(1)).copied().unwrap_or(0);
+        k += 1;
+        let beside = |j: usize| matches!(text.get(j), Some(b'(' | b')'));
+        match pick % 4 {
+            0 if (i > 0 && beside(i - 1)) || beside(i + 1) => {}
+            1 => out.extend(b" \t\r\n "),
+            2 => out.extend(b"\n\n"),
+            _ => out.push(*b),
+        }
+    }
+    out
+}
+
+const LIMIT: usize = 1 << 20;
+
+fn offset_inside(e: &ProofError, text: &[u8]) -> bool {
+    e.offset <= text.len()
+}
+
+proptest! {
+    #![proptest_config(dp_testkit::config::cases("roundtrip_proofs", 1500))]
+
+    // Feature: creusot-distributed-proving, Property 34: Exchanged formats parse strictly and print canonically
+    #[test]
+    fn a_cpc_proof_is_read_back_from_its_print(proof in cpc(), seed in prop::collection::vec(any::<u8>(), 1..16)) {
+        prop_assert!(proof.well_formed());
+        let text = proof.print();
+        prop_assert_eq!(&CpcProof::parse(&text, LIMIT).unwrap(), &proof);
+        // Another text of the same proof prints to the canonical one.
+        let other = respaced(&text, &seed);
+        let read = CpcProof::parse(&other, LIMIT).unwrap();
+        prop_assert_eq!(&read, &proof);
+        prop_assert_eq!(read.print(), text);
+    }
+
+    #[test]
+    fn an_alethe_proof_is_read_back_from_its_print(proof in alethe(), seed in prop::collection::vec(any::<u8>(), 1..16)) {
+        prop_assert!(proof.well_formed());
+        let text = proof.print();
+        prop_assert_eq!(&AletheProof::parse(&text, LIMIT).unwrap(), &proof);
+        let other = respaced(&text, &seed);
+        let read = AletheProof::parse(&other, LIMIT).unwrap();
+        prop_assert_eq!(&read, &proof);
+        prop_assert_eq!(read.print(), text);
+    }
+
+    // P5.2.10, P7.10.4, P7.10.7: any bytes are refused or read, without a
+    // panic, and what is refused is refused at a place inside the text.
+    #[test]
+    fn any_text_is_read_or_refused(
+        proof in cpc(),
+        other in alethe(),
+        junk in prop::collection::vec(prop::sample::select(b"() \n\"|;:@ax1".to_vec()), 0..40),
+        at in any::<prop::sample::Index>(),
+    ) {
+        for text in [proof.print(), other.print()] {
+            let mut changed = text.clone();
+            let at = at.index(changed.len() + 1);
+            changed.splice(at..at, junk.iter().copied());
+            for format in [Format::Cpc, Format::Alethe] {
+                match Proof::parse(format, &changed, LIMIT) {
+                    Ok(read) => prop_assert_eq!(Proof::parse(format, &read.print(), LIMIT).unwrap(), read),
+                    Err(e) => prop_assert!(offset_inside(&e, &changed), "{e}"),
+                }
+                // P7.10.6: over the limit, the text is not read.
+                if !text.is_empty() {
+                    let e = Proof::parse(format, &text, text.len() - 1).unwrap_err();
+                    prop_assert_eq!((e.offset, e.what), (0, "the text is over the size limit"));
+                }
+            }
+            // Bytes after the last command are no proof.
+            let mut trailing = text.clone();
+            trailing.extend(b" x");
+            prop_assert!(CpcProof::parse(&trailing, LIMIT).is_err() && AletheProof::parse(&trailing, LIMIT).is_err());
+        }
+    }
+
+    #[test]
+    fn a_composed_certificate_is_read_back_from_its_print(
+        proof in prop_oneof![cpc().prop_map(Proof::Cpc), alethe().prop_map(Proof::Alethe)],
+        input in prop::collection::vec(any::<u8>(), 0..80),
+        driver in prop::collection::vec(any::<u8>(), 0..12),
+        pipeline in prop::collection::vec(any::<u8>(), 0..12),
+        flip in any::<prop::sample::Index>(),
+    ) {
+        let composed = Composed::new(&proof, &input, &driver, &pipeline);
+        let bytes = composed.print();
+        let read = Composed::parse(&bytes, limits::COMPOSED_CERTIFICATE).unwrap();
+        prop_assert_eq!(&read, &composed);
+        prop_assert_eq!(read.print(), bytes.clone());
+        prop_assert_eq!(Proof::parse(read.format, &read.proof, LIMIT).unwrap(), proof);
+        // A container with one byte changed is not read as another
+        // certificate for the same Task_Hash: it is refused, or it is read
+        // with what its own bytes say and prints to them.
+        let mut changed = bytes.clone();
+        let at = flip.index(changed.len());
+        changed[at] ^= 1;
+        match Composed::parse(&changed, limits::COMPOSED_CERTIFICATE) {
+            Err(_) => {}
+            Ok(other) => {
+                prop_assert_eq!(other.print(), changed);
+                prop_assert!(other != composed);
+            }
+        }
+        prop_assert!(Composed::parse(&bytes, bytes.len() - 1).is_err());
+        let mut trailing = bytes.clone();
+        trailing.push(b' ');
+        prop_assert!(Composed::parse(&trailing, limits::COMPOSED_CERTIFICATE).is_err());
+    }
+}
+
+/// What a real cvc5 prints is read, and printed as it was.
+#[test]
+fn a_proof_as_cvc5_prints_it_is_its_own_canonical_print() {
+    let text = "(assume @p1 (> x 2))\n\
+(assume @p2 (forall (@list (@var \"z\" Int)) (> (f (@var \"z\" Int)) (@var \"z\" Int))))\n\
+(step @p4 :rule bool-double-not-elim :args ((>= x 3)))\n\
+(step @p46 :rule instantiate :premises (@p2) :args ((@list x)))\n\
+(assume-push @p111 (>= x 3))\n\
+(step @p87 false :rule eq_resolve :premises (@p46 @p4))\n\
+(step-pop @p115 :rule scope :premises (@p87))\n\
+(step @p88 :rule process_scope :premises (@p115) :args (false))\n\
+(step @p110 false :rule chain_m_resolution :premises (@p88 @p46) :args (false (@list true true false) (@list (>= (+ x (* -1 (f x))) 0) (>= (f x) 3) (>= x 3))))\n";
+    let proof = CpcProof::parse(text.as_bytes(), LIMIT).unwrap();
+    assert_eq!(proof.print(), text.as_bytes());
+    assert_eq!(proof.0.len(), 9);
+    assert_eq!(proof.assumed().len(), 2);
+}
+
+/// The size limits are those of the registry.
+#[test]
+fn the_formats_have_their_limits() {
+    assert_eq!(limits::of("cpc-proof"), Some(limits::CPC_PROOF));
+    assert_eq!(limits::of("alethe-proof"), Some(limits::ALETHE_PROOF));
+    assert_eq!(limits::of("composed-certificate"), Some(limits::COMPOSED_CERTIFICATE));
+    assert!(limits::COMPOSED_CERTIFICATE > limits::CPC_PROOF);
+}
