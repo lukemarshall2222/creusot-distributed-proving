@@ -561,7 +561,7 @@ impl Replay {
                 "the local checker or its signature files are not those of the Lock_File".to_string(),
             ));
         }
-        if certificate.checker_hash != binary || certificate.signature_hash != signature {
+        if certificate.check.binary_hash != binary || certificate.check.signature_hash != signature {
             return Ok(Outcome::BinaryMismatch(
                 "the certificate was checked with another checker or other signature files".to_string(),
             ));
@@ -588,15 +588,31 @@ impl Replay {
         if !dp_cert::fragment::in_fragment(&certificate.proof, &checker.rules()?) {
             return no("banned command: the certificate is not in the supported fragment");
         }
+        // The stored run is an acceptance with the option list of this
+        // build's TCB_Document (R5.3 criterion 13); the run is made again
+        // below, so the record itself is trusted for nothing.
+        let entry = dp_cert::checker_entry().map_err(|e| ReplayError::Io(std::io::Error::other(e.to_string())))?;
+        if certificate.check.options != entry.options || certificate.check.checker != entry.name {
+            return no("option mismatch: the certificate was checked with another option list than the TCB_Document records");
+        }
+        if certificate.check.outcome != dp_cert::CheckerOutcome::Accept {
+            return no("the stored checker run is no acceptance without steps taken on trust");
+        }
         let start = std::time::Instant::now();
-        let accepted = checker.check(
+        let checked = checker.check_all(
             &printed.bytes,
             &certificate.extension,
             &certificate.proof,
             Duration::from_secs(600),
             &self.tmp,
         )?;
-        if !accepted {
+        if !checked.options_listed {
+            return no("option mismatch: the checker's options are not those of the TCB_Document");
+        }
+        if let Err(reason) = &checked.assumptions {
+            return no(&format!("assumption mismatch: {reason}"));
+        }
+        if !checked.certifies() {
             return no("the checker does not accept the certificate");
         }
         Ok(Outcome::Confirmed { prover: "certificate".to_string(), micros: start.elapsed().as_micros() as u64 })

@@ -107,12 +107,39 @@ fn what_an_interrupted_write_left_is_not_an_entry() {
     let tmp = dir.join(".dp-certs").join(format!(".{}.1.tmp", content.to_hex()));
     fs::rename(&entry, &tmp).unwrap();
     fs::remove_file(tmp.join("manifest")).unwrap();
+    // Other crash points of a write: stopped after the first file, in the
+    // middle of a file, and with every file written but not yet renamed.
+    let files = honest.files();
+    let left = |writer: u32, whole: usize, cut: Option<usize>| {
+        let dir = dir.join(".dp-certs").join(format!(".{}.{writer}.tmp", content.to_hex()));
+        fs::create_dir(&dir).unwrap();
+        for (i, (name, bytes)) in files.iter().enumerate() {
+            if i < whole {
+                fs::write(dir.join(name), bytes).unwrap();
+            } else if let (true, Some(cut)) = (i == whole, cut) {
+                fs::write(dir.join(name), &bytes[..cut.min(bytes.len())]).unwrap();
+            }
+        }
+    };
+    left(2, 1, None);
+    left(3, 1, Some(7));
+    left(4, 3, Some(0));
+    left(5, files.len(), None);
+    assert!(dp_cert::Certificate::load(&dir.join(".dp-certs"), content).is_err());
     let _ = fs::remove_dir_all(dir.join(".dp-cache"));
     let stderr = session(&frontend, &patched, &lock, &dir);
     // The certificate is produced and stored again; the leftover is not used.
     assert!(stderr.contains("1 certified Verdicts; certificates checked: 1 produced here"), "{stderr}");
     assert_eq!(easy(&dir).certificate, Some(content));
     assert_eq!(dp_cert::Certificate::load(&dir.join(".dp-certs"), content).unwrap(), honest);
+    // The entry has the checker run that accepted the certificate (R5.4
+    // criterion 1): the pinned checker's name, version and hashes, the
+    // option list of the TCB_Document, and its answer.
+    let check = &honest.check;
+    assert_eq!((check.checker.as_str(), check.status, check.outcome), ("ethos", Some(0), dp_cert::CheckerOutcome::Accept));
+    assert_eq!(check.options, dp_cert::checker_entry().unwrap().options);
+    assert!(!check.version.is_empty() && String::from_utf8_lossy(&check.output).trim_end().ends_with("correct"), "{check:?}");
+    assert!(stderr.contains(&format!("checker ethos {} binary {}", check.version, check.binary_hash.to_hex())), "{stderr}");
     // An entry with a file missing is no entry either.
     fs::remove_file(entry.join("proof")).unwrap();
     let _ = fs::remove_dir_all(dir.join(".dp-cache"));

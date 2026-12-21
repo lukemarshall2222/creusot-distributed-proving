@@ -407,7 +407,7 @@
               { "prover": "alt-ergo", "time": 0.036 },
               { "prover": "alt-ergo", "time": 0.057 },
               { "prover": "z3", "time": 0.047 },
-              { "prover": "z3", "time": 0.058 },
+              { "prover": "cvc5", "time": 0.058 },
               { "prover": "alt-ergo", "time": 0.036 },
               { "prover": "z3", "time": 0.044 },
               { "prover": "alt-ergo", "time": 0.235 },

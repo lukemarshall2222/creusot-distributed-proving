@@ -539,6 +539,10 @@ fn facts(all: bool) -> dp_core::verdict::CheckFacts {
         accepted: all,
         complete: all,
         stored: all,
+        options_listed: all,
+        assumptions_asserted: all,
+        in_fragment: all,
+        no_hole: all,
     }
 }
 
@@ -581,7 +585,7 @@ fn a_checked_certificate_gives_the_label_certified() {
 #[test]
 fn every_fact_is_needed_for_the_label_certified() {
     use dp_core::verdict::label_from_checker_output;
-    for missing in 0..7 {
+    for missing in 0..11 {
         let mut f = facts(true);
         match missing {
             0 => f.produced = false,
@@ -590,7 +594,11 @@ fn every_fact_is_needed_for_the_label_certified() {
             3 => f.bound_to_local_print = false,
             4 => f.accepted = false,
             5 => f.complete = false,
-            _ => f.stored = false,
+            6 => f.stored = false,
+            7 => f.options_listed = false,
+            8 => f.assumptions_asserted = false,
+            9 => f.in_fragment = false,
+            _ => f.no_hole = false,
         }
         assert_ne!(label_from_checker_output(f, 0, 0), Label::Certified, "fact {missing}");
         let state = step(certifying(), Input::Proof { now: 2, rid: 9, run: Run::Own }).state;

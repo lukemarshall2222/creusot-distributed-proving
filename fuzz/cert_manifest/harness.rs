@@ -23,7 +23,8 @@ pub fn run(data: &[u8]) {
     let content = hash::sha256(data);
     let dir = store.join(content.to_hex());
     fs::create_dir_all(&dir).expect("a temporary directory");
-    for (name, bytes) in [("goal", GOAL), ("proof", PROOF), ("manifest", data)] {
+    let check = dp_cert::CheckRecord::accepting(Hash([2; 32]), Hash([3; 32])).print();
+    for (name, bytes) in [("goal", GOAL), ("proof", PROOF), ("check", check.as_slice()), ("manifest", data)] {
         fs::write(dir.join(name), bytes).expect("a temporary file");
     }
     if let Ok(certificate) = Certificate::load(&store, content) {
@@ -47,8 +48,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
         task_hash: Hash([1; 32]),
         driver: b"driver".to_vec(),
         prover: "cvc5@1.4.1".into(),
-        checker_hash: Hash([2; 32]),
-        signature_hash: Hash([3; 32]),
+        check: dp_cert::CheckRecord::accepting(Hash([2; 32]), Hash([3; 32])),
     };
     let content = certificate.store(&store, &mut dp_shell::store::write_dir_atomic).expect("a temporary store");
     let manifest = fs::read(store.join(content.to_hex()).join("manifest")).expect("the manifest");

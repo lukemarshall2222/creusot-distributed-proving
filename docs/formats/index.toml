@@ -137,12 +137,18 @@ roundtrip = "crates/dp-cert/tests/roundtrip.rs"
 fuzz = "fuzz/composed_certificate/"
 size_limit = "536870912"
 
-[[pending]]
+[[format]]
 name = "checker-output"
-missing = ["grammar", "roundtrip"]
-reason = "R5.3 and R5.4 are in scope. The classifier of the checker's output is fuzzed (fuzz/checker_output/); the checker-output record of the Certificate_Store, which is what round-trips, is not written yet."
+grammar = "docs/formats/checker-output.abnf"
+codec = "crates/dp-cert/src/check.rs"
+roundtrip = "crates/dp-cert/tests/roundtrip.rs"
+fuzz = "fuzz/checker_output/"
+size_limit = "1048576"
 
-[[pending]]
+[[format]]
 name = "tcb-checker-entries"
-missing = ["grammar", "roundtrip", "fuzz"]
-reason = "R7.8 is in scope. The checker entries of docs/tcb.toml are decoded and checked by crates/dp-formats/src/tcb.rs (with unit tests), which the Front_End, dp-replay and tools/tcb-check use; plan task 23.1 adds the grammar, the round-trip cases and the fuzz target."
+grammar = "docs/formats/tcb-checker-entries.abnf"
+codec = "crates/dp-formats/src/tcb.rs"
+roundtrip = "crates/dp-formats/tests/prop_tcb.rs"
+fuzz = "fuzz/tcb_checkers/"
+size_limit = "1048576"

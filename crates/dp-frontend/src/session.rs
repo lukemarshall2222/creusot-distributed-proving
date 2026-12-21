@@ -34,6 +34,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use dp_core::fragment::Format;
 use dp_core::{
     cache_key::{self, LookupFields, Validation, ValidationFacts},
     calibration,
@@ -1380,6 +1381,10 @@ impl<E: Env, W: Why3find> Session<E, W> {
             accepted: false,
             complete: false,
             stored: false,
+            options_listed: false,
+            assumptions_asserted: false,
+            in_fragment: false,
+            no_hole: false,
         };
         let now = self.now();
         let refuse = |session: &mut Self| {
@@ -1451,7 +1456,11 @@ impl<E: Env, W: Why3find> Session<E, W> {
             .and_then(|content| {
                 dp_cert::Certificate::load_with(&store, Hash(content), &mut |path| env.read_file(path)).ok()
             })
-            .filter(|stored| stored.goal == cert.goal && stored.prover == cert.prover);
+            // R5.3 criterion 8: the input that the stored certificate
+            // records is this print, by Task_Hash and byte for byte.
+            .filter(|stored| {
+                stored.task_hash == cert.task_hash && stored.goal == cert.goal && stored.prover == cert.prover
+            });
         match stored {
             Some(stored) => {
                 *self.cert_sources.entry("from the store").or_insert(0) += 1;
@@ -1544,7 +1553,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
         // R5.3 criterion 19: a certificate outside the supported fragment
         // is not given to the checker, which would run it as a script; the
         // Result stays unchecked.
-        if !dp_cert::fragment::in_fragment(&proof, &certification.rules) {
+        cert.facts.in_fragment = dp_cert::fragment::in_fragment(&proof, &certification.rules);
+        if !cert.facts.in_fragment {
             eprintln!(
                 "dp-frontend: goal {}: the certificate has a banned command (it is not in the supported fragment); it is not checked",
                 cert.gid
@@ -1552,6 +1562,22 @@ impl<E: Env, W: Why3find> Session<E, W> {
             *self.cert_sources.entry("refused for a banned command").or_insert(0) += 1;
             self.cert_finish(cert);
             return Ok(());
+        }
+        // Criterion 15: the certificate is a CPC proof, which has no
+        // Alethe holes.
+        cert.facts.no_hole = dp_cert::no_hole(Format::Cpc, &proof, &certification.rules, certification.proof_limit);
+        // Criterion 9, beside the checker's own reference check: what the
+        // certificate assumes is asserted by this Session's print, as this
+        // program reads both. A certificate that fails is not checked: no
+        // answer of the checker could give it a label.
+        match dp_cert::assumptions_asserted(Format::Cpc, &proof, &cert.goal, certification.proof_limit) {
+            Ok(()) => cert.facts.assumptions_asserted = true,
+            Err(reason) => {
+                eprintln!("dp-frontend: goal {}: assumption mismatch, the certificate is not checked: {reason}", cert.gid);
+                *self.cert_sources.entry("refused for an assumption mismatch").or_insert(0) += 1;
+                self.cert_finish(cert);
+                return Ok(());
+            }
         }
         cert.facts.produced = true;
         cert.facts.complete = !dp_cert::has_trusted_step(&proof);
@@ -1582,6 +1608,20 @@ impl<E: Env, W: Why3find> Session<E, W> {
         let pinned = |kind: Kind, hash: Hash| self.lock.pins(kind, &self.platform).any(|(_, pin)| pin == hash);
         cert.facts.checker_pinned = pinned(Kind::Checker, checker_hash);
         cert.facts.signature_pinned = pinned(Kind::CheckerSignature, certification.signature_hash);
+        // Criteria 13 and 16: the options of this run are those of the
+        // TCB_Document's entry, and none of them is banned.
+        let signature = certification.signature.display().to_string();
+        cert.facts.options_listed = dp_cert::options_listed(
+            &dp_cert::check::check_arguments(&certification.signature, &certification.entry),
+            &certification.entry,
+            &signature,
+            "%r",
+        );
+        if !cert.facts.options_listed {
+            eprintln!("dp-frontend: goal {}: option mismatch, the checker is not run", cert.gid);
+            self.cert_finish(cert);
+            return Ok(());
+        }
         self.cert_runs += 1;
         let run = CERT_BASE + self.cert_runs;
         let spec = RunSpec {
@@ -1632,6 +1672,26 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 if outcome == dp_cert::CheckerOutcome::AcceptWithTrustSteps {
                     cert.facts.complete = false;
                 }
+                // R5.3 criterion 12: the checker that ran and what it did.
+                let record = self.certification.clone().map(|certification| dp_cert::CheckRecord {
+                    version: self
+                        .lock
+                        .pins(Kind::Checker, &self.platform)
+                        .find(|(_, pin)| *pin == checker_hash)
+                        .map_or(String::new(), |(tool, _)| tool.version.clone()),
+                    checker: certification.entry.name.clone(),
+                    binary_hash: checker_hash,
+                    options: certification.entry.options.clone(),
+                    signature_hash: certification.signature_hash,
+                    status: if done.timed_out { None } else { done.status },
+                    // Of a run that was stopped, nothing is kept: what it
+                    // had printed by then is no answer.
+                    output: if done.timed_out { Vec::new() } else { done.output.clone() },
+                    outcome,
+                });
+                if let Some(record) = &record {
+                    eprintln!("dp-frontend: goal {}: {}", cert.gid, record.log_line(done.elapsed_micros));
+                }
                 if !cert.facts.accepted {
                     // Why the checker did not accept, in its own words.
                     let said = String::from_utf8_lossy(&done.output);
@@ -1643,9 +1703,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                         if done.timed_out { "its time limit ended".to_string() } else { format!("{said:?}") }
                     );
                 }
-                if let (true, Some(certification)) =
-                    (cert.facts.accepted, self.certification.clone())
-                {
+                if let (true, Some(record)) = (cert.facts.accepted, record) {
                     let certificate = dp_cert::Certificate {
                         goal: cert.goal.clone(),
                         extension: cert.extension.clone(),
@@ -1653,8 +1711,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                         task_hash: cert.task_hash,
                         driver: cert.driver.clone(),
                         prover: cert.prover.clone(),
-                        checker_hash,
-                        signature_hash: certification.signature_hash,
+                        check: record,
                     };
                     let env = &mut self.env;
                     match certificate.store(&self.dir.join(".dp-certs"), &mut |dir, files| env.write_dir(dir, files)) {

@@ -1,0 +1,33 @@
+; The record of one run of a Certificate_Checker (R5.3 criterion 12, R5.4
+; criterion 1). Codec: crates/dp-cert/src/check.rs (`CheckRecord`). It is
+; the file `check` of an entry of the Certificate_Store, named by its hash
+; in the entry's manifest (certificate-manifest.abnf).
+;
+; A canonical S-expression (canonical-sexp.abnf). The output is what the
+; checker printed, any bytes; the outcome is what the checker-output table
+; of the TCB_Document gives the exit status and the output
+; (tcb-checker-entries.abnf). A record that is not in this form, the
+; number included, is refused.
+
+record      = "(" %s"8:dp-check"
+                  text                 ; the name of the checker's Lock_File entry
+                  text                 ; its version there; empty if the binary is not a pinned one
+                  hash                 ; the hash of the checker binary that ran
+                  "(" *text ")"        ; the option list, as the TCB_Document writes it
+                  hash                 ; the hash of the signature files that were loaded
+                  status
+                  bytes                ; the output of the run
+                  outcome
+              ")"
+
+status      = %s"6:signal" / number    ; the exit status; `signal` for a run that had none
+outcome     = %s"6:accept" / %s"23:accept-with-trust-steps" / %s"6:reject"
+
+hash    = %s"32:" 32OCTET
+number  = atom                        ; its octets are a decimal number below 2^32 without leading zeros
+text    = atom                        ; its octets are UTF-8
+bytes   = atom
+atom    = length ":" *OCTET           ; exactly <length> octets follow the colon
+length  = "0" / (%x31-39 *DIGIT)
+DIGIT   = %x30-39
+OCTET   = %x00-FF

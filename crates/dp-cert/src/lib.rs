@@ -21,9 +21,11 @@ pub mod check;
 pub mod compose;
 pub mod fragment;
 pub mod proof;
+pub mod reference;
 
 pub use check::{
-    accepted, check_command, checker_entry, has_trusted_step, outcome, tables, tree_hash, Checker, CheckerOutcome, TCB_DOCUMENT,
+    accepted, assumptions_asserted, check_command, checker_entry, has_trusted_step, no_hole, options_listed, outcome, tables,
+    tree_hash, CheckRecord, Checked, Checker, CheckerOutcome, TCB_DOCUMENT,
 };
 
 use dp_formats::{
@@ -140,9 +142,10 @@ pub struct Certificate {
     pub driver: Vec<u8>,
     /// The prover whose driver printed the Goal, as why3find names it.
     pub prover: String,
-    /// Hashes of the checker binary and of its signature files.
-    pub checker_hash: Hash,
-    pub signature_hash: Hash,
+    /// The checker run that accepted the proof: the checker's identity,
+    /// its options and signature files, and what it answered (R5.4
+    /// criterion 1).
+    pub check: CheckRecord,
 }
 
 #[derive(Debug)]
@@ -168,7 +171,7 @@ impl From<io::Error> for StoreError {
 }
 
 impl Certificate {
-    /// The manifest: everything of the entry but the two files, which it
+    /// The manifest: everything of the entry but the three files, which it
     /// names by their hashes. The content hash of the entry is the hash of
     /// the manifest.
     fn manifest(&self) -> Vec<u8> {
@@ -180,8 +183,7 @@ impl Certificate {
             Sexp::atom(self.task_hash.0),
             Sexp::atom(&self.driver),
             Sexp::atom(&self.prover),
-            Sexp::atom(self.checker_hash.0),
-            Sexp::atom(self.signature_hash.0),
+            Sexp::atom(hash::sha256(&self.check.print()).0),
         ]))
     }
 
@@ -190,8 +192,13 @@ impl Certificate {
     }
 
     /// The files of the entry in the Certificate_Store.
-    pub fn files(&self) -> [(&'static str, Vec<u8>); 3] {
-        [("goal", self.goal.clone()), ("proof", self.proof.clone()), ("manifest", self.manifest())]
+    pub fn files(&self) -> [(&'static str, Vec<u8>); 4] {
+        [
+            ("goal", self.goal.clone()),
+            ("proof", self.proof.clone()),
+            ("check", self.check.print()),
+            ("manifest", self.manifest()),
+        ]
     }
 
     /// Stores the entry under `store/<content hash>/` (R5.4) with the
@@ -231,8 +238,7 @@ impl Certificate {
         }
         let damaged = || StoreError::Damaged("the manifest is not a certificate manifest".into());
         let parsed = sexp::parse(&manifest, dp_formats::limits::CERTIFICATE_MANIFEST).map_err(|_| damaged())?;
-        let Some([tag, goal_hash, extension, proof_hash, task_hash, driver, prover, checker, signature]) =
-            parsed.as_list()
+        let Some([tag, goal_hash, extension, proof_hash, task_hash, driver, prover, check_hash]) = parsed.as_list()
         else {
             return Err(damaged());
         };
@@ -247,8 +253,13 @@ impl Certificate {
             task_hash: hash32(task_hash)?,
             driver: driver.as_atom().ok_or_else(damaged)?.to_vec(),
             prover: prover.as_str().ok_or_else(damaged)?.to_string(),
-            checker_hash: hash32(checker)?,
-            signature_hash: hash32(signature)?,
+            check: {
+                let bytes = read("check")?;
+                if hash::sha256(&bytes) != hash32(check_hash)? {
+                    return Err(StoreError::Damaged("a file does not have the hash that the manifest names".into()));
+                }
+                CheckRecord::parse(&bytes, check::RECORD_LIMIT).map_err(StoreError::Damaged)?
+            },
         };
         if hash::sha256(&certificate.goal) != hash32(goal_hash)? || hash::sha256(&certificate.proof) != hash32(proof_hash)?
         {
@@ -275,8 +286,7 @@ mod tests {
             task_hash: Hash([1; 32]),
             driver: b"driver".to_vec(),
             prover: "cvc5@".into(),
-            checker_hash: Hash([2; 32]),
-            signature_hash: Hash([3; 32]),
+            check: CheckRecord::accepting(Hash([2; 32]), Hash([3; 32])),
         }
     }
 

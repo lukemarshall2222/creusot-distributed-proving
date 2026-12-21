@@ -9,7 +9,8 @@
 //! - A proof is extracted only from output that starts with `unsat`, and
 //!   has a proof step.
 
-use dp_cert::{accepted, extract_proof, has_trusted_step, outcome, CheckerOutcome};
+use dp_cert::{accepted, extract_proof, has_trusted_step, outcome, CheckRecord, CheckerOutcome};
+use dp_formats::hash::Hash;
 
 pub fn run(data: &[u8]) {
     let Some((first, output)) = data.split_first() else { return };
@@ -47,6 +48,17 @@ pub fn run(data: &[u8]) {
         let _ = has_trusted_step(&proof);
     }
     let _ = has_trusted_step(output);
+    // The record of the run, as the Certificate_Store keeps it (R5.4
+    // criterion 1): whatever the checker printed is kept byte for byte.
+    let mut record = CheckRecord::accepting(Hash([2; 32]), Hash([3; 32]));
+    (record.status, record.output, record.outcome) = (status, output.to_vec(), said);
+    let printed = record.print();
+    assert_eq!(CheckRecord::parse(&printed, printed.len()).as_ref(), Ok(&record));
+    assert!(CheckRecord::parse(&printed, printed.len() - 1).is_err(), "a record over the size limit was read");
+    // And the input itself as a record: only a canonical one is read.
+    if let Ok(read) = CheckRecord::parse(data, 1 << 16) {
+        assert_eq!(read.print(), data, "a record that is not its own print was read");
+    }
 }
 
 pub fn seeds() -> Vec<Vec<u8>> {

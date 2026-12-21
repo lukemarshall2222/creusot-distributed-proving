@@ -260,6 +260,10 @@ proptest! {
                 accepted: true,
                 complete: true,
                 stored: true,
+                options_listed: true,
+                assumptions_asserted: true,
+                in_fragment: true,
+                no_hole: true,
             };
             prop_assert_eq!(label_from_checker_output(facts, 0, 1), Label::NonProof(Outcome::Unchecked));
         }

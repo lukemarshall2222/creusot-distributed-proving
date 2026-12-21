@@ -2,7 +2,8 @@
 // P-ID: P5.2.9, P5.2.10, P7.10.1, P7.10.2, P7.10.3, P7.10.4, P7.10.6, P7.10.7
 
 //! The proof codecs (R7.10): CPC proofs and Alethe proofs in their
-//! supported fragment, and Composed_Certificates.
+//! supported fragment, Composed_Certificates, and the record of a checker
+//! run that the Certificate_Store keeps.
 //!
 //! For any proof value, `parse(print(v)) = v`; for any text that the parser
 //! accepts, `parse(print(parse(t))) = parse(t)` and the print is canonical;
@@ -10,11 +11,13 @@
 //! with bytes that are no command is refused with an offset inside it.
 
 use dp_cert::{
+    check::RECORD_LIMIT,
     compose::Composed,
     proof::{AletheCommand, AletheProof, CpcCommand, CpcProof, CpcStep, Proof, ProofError, Term},
 };
 use dp_core::fragment::Format;
-use dp_formats::limits;
+use dp_cert::{CheckRecord, CheckerOutcome};
+use dp_formats::{hash::Hash, limits};
 use proptest::prelude::*;
 
 /// An atom: a symbol, a keyword-free name, a number, a string with quotes
@@ -228,9 +231,101 @@ fn a_proof_as_cvc5_prints_it_is_its_own_canonical_print() {
     assert_eq!(proof.assumed().len(), 2);
 }
 
+fn check_record() -> impl Strategy<Value = CheckRecord> {
+    (
+        ("[a-z]{0,8}", "[0-9a-z.+-]{0,12}", any::<[u8; 32]>(), any::<[u8; 32]>()),
+        prop::collection::vec("[ -~]{0,20}", 0..5),
+        prop::option::of(prop_oneof![0u32..3, any::<u32>()]),
+        prop::collection::vec(any::<u8>(), 0..80),
+        prop_oneof![Just(CheckerOutcome::Accept), Just(CheckerOutcome::AcceptWithTrustSteps), Just(CheckerOutcome::Reject)],
+    )
+        .prop_map(|((checker, version, binary, signature), options, status, output, outcome)| CheckRecord {
+            checker,
+            version,
+            binary_hash: Hash(binary),
+            options,
+            signature_hash: Hash(signature),
+            status,
+            output,
+            outcome,
+        })
+}
+
+proptest! {
+    #![proptest_config(dp_testkit::config::cases("roundtrip_check_record", 1500))]
+
+    // Feature: creusot-distributed-proving, Property 34: Exchanged formats parse strictly and print canonically
+    #[test]
+    fn a_checker_output_record_is_read_back_from_its_print(
+        record in check_record(),
+        other in check_record(),
+        at in any::<prop::sample::Index>(),
+        change in (0u8..3, any::<u8>()),
+        junk in prop::collection::vec(any::<u8>(), 0..120),
+    ) {
+        let printed = record.print();
+        prop_assert_eq!(CheckRecord::parse(&printed, printed.len()), Ok(record.clone()));
+        // The limit is checked first, and a record of exactly its size is read.
+        prop_assert!(CheckRecord::parse(&printed, printed.len() - 1).is_err());
+        // Two records print alike only if they are one.
+        prop_assert_eq!(other.print() == printed, other == record);
+        // A changed byte, a missing byte and a byte too many: refused, or
+        // another record in its own canonical form. Never the same one.
+        let mut changed = printed.clone();
+        let i = at.index(changed.len());
+        match change.0 {
+            0 => changed[i] ^= change.1 | 1,
+            1 => { changed.remove(i); }
+            _ => changed.insert(i, change.1),
+        }
+        match CheckRecord::parse(&changed, RECORD_LIMIT) {
+            Ok(read) => {
+                prop_assert_eq!(read.print(), changed);
+                prop_assert_ne!(read, record.clone());
+            }
+            Err(e) => prop_assert!(e.starts_with("checker-output: "), "{}", e),
+        }
+        // Bytes after the record are refused.
+        let mut longer = printed.clone();
+        longer.push(b' ');
+        prop_assert!(CheckRecord::parse(&longer, RECORD_LIMIT).is_err());
+        // Any bytes: read only as their own canonical print.
+        if let Ok(read) = CheckRecord::parse(&junk, RECORD_LIMIT) {
+            prop_assert_eq!(read.print(), junk);
+        }
+    }
+}
+
+/// A number is written in one way: a leading zero, a sign and a status
+/// beyond 32 bits are other spellings or no status.
+#[test]
+fn the_exit_status_of_a_record_has_one_spelling() {
+    let record = CheckRecord::accepting(Hash([2; 32]), Hash([3; 32]));
+    let printed = record.print();
+    let text = |from: &str, to: &str| {
+        let i = printed.windows(from.len()).position(|w| w == from.as_bytes()).expect("the status is in the print");
+        let mut out = printed[..i].to_vec();
+        out.extend_from_slice(to.as_bytes());
+        out.extend_from_slice(&printed[i + from.len()..]);
+        out
+    };
+    assert_eq!(CheckRecord::parse(&printed, RECORD_LIMIT), Ok(record.clone()));
+    let signal = CheckRecord::parse(&text("1:0", "6:signal"), RECORD_LIMIT).unwrap();
+    assert_eq!(signal, CheckRecord { status: None, ..record.clone() });
+    let large = CheckRecord::parse(&text("1:0", "10:4294967295"), RECORD_LIMIT).unwrap();
+    assert_eq!(large.status, Some(u32::MAX));
+    for other in ["2:00", "2:+0", "2:-0", "10:4294967296", "0:", "4:none", "3:0x0"] {
+        assert!(CheckRecord::parse(&text("1:0", other), RECORD_LIMIT).is_err(), "{other}");
+    }
+    // An outcome outside the table, and a hash of another length.
+    assert!(CheckRecord::parse(&text("6:accept)", "8:accepted)"), RECORD_LIMIT).is_err());
+    assert!(CheckRecord::parse(&text("5:ethos", "5:ethos1:x"), RECORD_LIMIT).is_err());
+}
+
 /// The size limits are those of the registry.
 #[test]
 fn the_formats_have_their_limits() {
+    assert_eq!(limits::of("checker-output"), Some(RECORD_LIMIT));
     assert_eq!(limits::of("cpc-proof"), Some(limits::CPC_PROOF));
     assert_eq!(limits::of("alethe-proof"), Some(limits::ALETHE_PROOF));
     assert_eq!(limits::of("composed-certificate"), Some(limits::COMPOSED_CERTIFICATE));

@@ -108,7 +108,7 @@ theorem certified_facts (g : S.Goal) (c : CheckEvent W) (l : Label)
   have hl : labelFromChecker (checkFacts S g c) = Label.certified := by simpa using h
   have hall := (labelFromChecker_certified _).mp hl
   simp only [certifies, checkFacts, Bool.and_eq_true] at hall
-  obtain ⟨⟨⟨⟨⟨⟨⟨_, hp⟩, hs⟩, hb, _⟩, ha⟩, _⟩, _⟩, _⟩ := hall
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨_, hp⟩, hs⟩, hb, _⟩, ha⟩, _⟩, _⟩, _⟩, _⟩ := hall
   exact ⟨hp, hs, ha, (S.hashEq_iff _ _).mp hb⟩
 
 /-! ### The invariant -/

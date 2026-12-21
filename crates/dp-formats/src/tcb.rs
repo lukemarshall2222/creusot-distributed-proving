@@ -333,6 +333,22 @@ pub fn tables(text: &[u8], limit: usize) -> Result<Tables, Error> {
     }
 }
 
+/// The checker entries and the two tables as a document of their own, in
+/// the one form in which this program writes them
+/// (`docs/formats/tcb-checker-entries.abnf`). The readers above take it
+/// back to the same values; they also read a TCB_Document that people
+/// wrote, with its other tables.
+pub fn print(entries: &[CheckerEntry], tables: &Tables) -> String {
+    #[derive(Serialize)]
+    struct Document<'a> {
+        checker: &'a [CheckerEntry],
+        checker_output: &'a [OutputRow],
+        outcome_label: &'a [OutcomeLabel],
+    }
+    toml::to_string(&Document { checker: entries, checker_output: &tables.checker_output, outcome_label: &tables.outcome_label })
+        .expect("strings, lists of strings and one boolean are TOML")
+}
+
 /// The entry of a format, which a Session that checks certificates of
 /// that format must have.
 pub fn checker<'a>(entries: &'a [CheckerEntry], format: &str) -> Result<&'a CheckerEntry, Error> {

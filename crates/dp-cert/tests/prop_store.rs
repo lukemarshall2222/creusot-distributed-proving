@@ -7,7 +7,7 @@
 
 use std::{fs, path::PathBuf};
 
-use dp_cert::Certificate;
+use dp_cert::{Certificate, CheckRecord};
 use dp_formats::hash::Hash;
 use proptest::prelude::*;
 
@@ -24,8 +24,7 @@ fn certificate() -> impl Strategy<Value = Certificate> {
             task_hash: Hash(task),
             driver,
             prover,
-            checker_hash: Hash(checker),
-            signature_hash: Hash(signature),
+            check: CheckRecord::accepting(Hash(checker), Hash(signature)),
         })
 }
 
@@ -62,7 +61,7 @@ proptest! {
     /// The content hash names the whole entry: two entries that differ in
     /// anything have different names.
     #[test]
-    fn entries_that_differ_have_different_names(c in certificate(), which in 0u8..8, byte in any::<u8>()) {
+    fn entries_that_differ_have_different_names(c in certificate(), which in 0u8..14, byte in any::<u8>()) {
         let mut d = c.clone();
         match which {
             0 => d.goal.push(byte),
@@ -71,8 +70,15 @@ proptest! {
             3 => d.task_hash.0[usize::from(byte) % 32] ^= 1,
             4 => d.driver.push(byte),
             5 => d.prover.push('x'),
-            6 => d.checker_hash.0[usize::from(byte) % 32] ^= 1,
-            _ => d.signature_hash.0[usize::from(byte) % 32] ^= 1,
+            6 => d.check.binary_hash.0[usize::from(byte) % 32] ^= 1,
+            7 => d.check.signature_hash.0[usize::from(byte) % 32] ^= 1,
+            // The checker run of the entry (R5.4 criterion 1).
+            8 => d.check.checker.push('x'),
+            9 => d.check.version.push('x'),
+            10 => d.check.options.push("--x".into()),
+            11 => d.check.status = d.check.status.map(|s| s + 1 + u32::from(byte)),
+            12 => d.check.output.push(byte),
+            _ => d.check.outcome = dp_cert::CheckerOutcome::AcceptWithTrustSteps,
         }
         prop_assert_ne!(c.content_hash(), d.content_hash());
     }
@@ -80,10 +86,10 @@ proptest! {
     /// Any change of a stored file, a missing file, and an entry under
     /// another name are all found when the entry is loaded.
     #[test]
-    fn a_damaged_entry_does_not_load(c in certificate(), file in 0usize..3, at in any::<prop::sample::Index>(), fault in 0u8..4) {
+    fn a_damaged_entry_does_not_load(c in certificate(), file in 0usize..4, at in any::<prop::sample::Index>(), fault in 0u8..4) {
         let store = store();
         let content = c.store(&store, &mut dp_shell::store::write_dir_atomic).unwrap();
-        let path = store.join(content.to_hex()).join(["goal", "proof", "manifest"][file]);
+        let path = store.join(content.to_hex()).join(["goal", "proof", "check", "manifest"][file]);
         let mut stored = fs::read(&path).unwrap();
         match fault {
             0 if !stored.is_empty() => {
@@ -109,6 +115,66 @@ proptest! {
     }
 }
 
+proptest! {
+    #![proptest_config(dp_testkit::config::cases("property_28", 120))]
+
+    // Feature: creusot-distributed-proving, Property 28: The Certificate_Store is content-addressed and crash-safe
+    /// A writer that stops at any point of a write leaves no entry or the
+    /// whole entry (P5.4.2, P5.4.5): the files are written one after the
+    /// other into a temporary directory, each possibly cut short, and the
+    /// rename is what makes the entry. Before the rename nothing loads
+    /// and the store has no entry; the next writer then stores the entry
+    /// whole, whatever was left; after the rename the entry is complete,
+    /// and a writer that comes again changes nothing (P5.4.3).
+    #[test]
+    fn property_28_store_crash_safe(
+        c in certificate(),
+        written in 0usize..5,
+        cut in any::<prop::sample::Index>(),
+        renamed in any::<bool>(),
+        writer in 1u32..4,
+    ) {
+        let store = store();
+        fs::create_dir_all(&store).unwrap();
+        let content = c.content_hash();
+        let files = c.files();
+        // The writer's temporary directory at the crash: `written` whole
+        // files, and the next one cut somewhere.
+        let tmp = store.join(format!(".{}.{writer}.tmp", content.to_hex()));
+        fs::create_dir(&tmp).unwrap();
+        for (i, (name, bytes)) in files.iter().enumerate() {
+            if i < written {
+                fs::write(tmp.join(name), bytes).unwrap();
+            } else if i == written {
+                fs::write(tmp.join(name), &bytes[..cut.index(bytes.len() + 1)]).unwrap();
+            }
+        }
+        let complete = written >= files.len();
+        if complete && renamed {
+            // The crash came after the rename: the entry is there, whole.
+            fs::rename(&tmp, store.join(content.to_hex())).unwrap();
+            prop_assert_eq!(Certificate::load(&store, content).unwrap(), c.clone());
+        } else {
+            // No entry: nothing loads, under this name or any other.
+            prop_assert!(Certificate::load(&store, content).is_err());
+            prop_assert!(!store.join(content.to_hex()).exists());
+        }
+        // The next writer stores the entry, or keeps the one that is there.
+        prop_assert_eq!(c.store(&store, &mut dp_shell::store::write_dir_atomic).unwrap(), content);
+        prop_assert_eq!(Certificate::load(&store, content).unwrap(), c.clone());
+        let entry = store.join(content.to_hex());
+        let mut names: Vec<String> = fs::read_dir(&entry).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        prop_assert_eq!(names, ["check", "goal", "manifest", "proof"]);
+        // What the stopped writer left is still no entry.
+        for other in fs::read_dir(&store).unwrap() {
+            let name = other.unwrap().file_name().to_string_lossy().into_owned();
+            prop_assert!(name == content.to_hex() || name.ends_with(".tmp"), "{}", name);
+        }
+        fs::remove_dir_all(store).unwrap();
+    }
+}
+
 /// What a writer that was stopped leaves behind is no entry: a temporary
 /// directory is not loaded, and the next writer still stores the entry.
 #[test]
@@ -121,8 +187,7 @@ fn an_interrupted_write_leaves_no_entry() {
         task_hash: Hash([1; 32]),
         driver: b"d".to_vec(),
         prover: "cvc5@".into(),
-        checker_hash: Hash([2; 32]),
-        signature_hash: Hash([3; 32]),
+        check: CheckRecord::accepting(Hash([2; 32]), Hash([3; 32])),
     };
     let content = c.content_hash();
     // The temporary directory of a writer, with the files and no rename.

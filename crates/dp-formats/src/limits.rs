@@ -47,8 +47,14 @@ pub const ALETHE_PROOF: usize = 1 << 28;
 /// a Goal.
 pub const COMPOSED_CERTIFICATE: usize = 1 << 29;
 
+/// The record of one checker run in an entry of the Certificate_Store:
+/// the checker's identity and what it printed.
+pub const CHECKER_OUTPUT: usize = 1 << 20;
+/// The checker entries and tables of the TCB_Document: the document.
+pub const TCB_CHECKER_ENTRIES: usize = TCB_DOCUMENT;
+
 /// The formats of the registry by name, with their limits.
-pub const REGISTERED: [(&str, usize); 16] = [
+pub const REGISTERED: [(&str, usize); 18] = [
     ("result-message", RESULT_MESSAGE),
     ("cache-entry", CACHE_ENTRY),
     ("proofjson-extension", PROOFJSON_EXTENSION),
@@ -65,6 +71,8 @@ pub const REGISTERED: [(&str, usize); 16] = [
     ("cpc-proof", CPC_PROOF),
     ("alethe-proof", ALETHE_PROOF),
     ("composed-certificate", COMPOSED_CERTIFICATE),
+    ("checker-output", CHECKER_OUTPUT),
+    ("tcb-checker-entries", TCB_CHECKER_ENTRIES),
 ];
 
 // Formats that the registry lists as pending, and files that only the

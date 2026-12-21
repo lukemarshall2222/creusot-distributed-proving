@@ -534,6 +534,26 @@ pub struct CheckFacts {
     /// The certificate is stored completely (R5.4), so it can be audited and
     /// replayed.
     pub stored: bool,
+    /// The option list of the checker run is the one that the TCB_Document
+    /// records for the format of the certificate (R5.3 criterion 13).
+    pub options_listed: bool,
+    /// Every formula that the certificate assumes is an Assertion of the
+    /// local print, as the Front_End itself reads both (criterion 9).
+    pub assumptions_asserted: bool,
+    /// The certificate passes `fragment_ok` (criterion 19).
+    pub in_fragment: bool,
+    /// The certificate is no Alethe proof with a hole or with a rule
+    /// outside the pinned rule list, while the TCB_Document does not record
+    /// the Carcara part of AS-6 as confirmed (criterion 15).
+    pub no_hole: bool,
+}
+
+/// The binding checks that a checker run does not itself make (R5.3
+/// criteria 9, 13, 15 and 19; the others are `checker_pinned`,
+/// `signature_pinned` and `bound_to_local_print`).
+#[logic(open)]
+pub fn bindings(f: CheckFacts) -> bool {
+    pearlite! { f.options_listed && f.assumptions_asserted && f.in_fragment && f.no_hole }
 }
 
 /// The checker accepted a certificate that passes every binding check, and
@@ -542,6 +562,7 @@ pub struct CheckFacts {
 pub fn checked(f: CheckFacts) -> bool {
     pearlite! {
         f.produced && f.checker_pinned && f.signature_pinned && f.bound_to_local_print && f.accepted && f.stored
+            && bindings(f)
     }
 }
 
@@ -565,8 +586,14 @@ pub fn certifies(f: CheckFacts) -> bool {
     == (checked(f) && !f.complete && at@ <= deadline@))]
 #[ensures(result != Label::ProvedStandalone)]
 pub fn label_from_checker_output(f: CheckFacts, at: Time, deadline: Time) -> Label {
-    let checked =
-        f.produced && f.checker_pinned && f.signature_pinned && f.bound_to_local_print && f.accepted && f.stored;
+    let bindings = f.options_listed && f.assumptions_asserted && f.in_fragment && f.no_hole;
+    let checked = f.produced
+        && f.checker_pinned
+        && f.signature_pinned
+        && f.bound_to_local_print
+        && f.accepted
+        && f.stored
+        && bindings;
     if !checked || at > deadline {
         Label::NonProof(Outcome::Unchecked)
     } else if f.complete {

@@ -143,3 +143,10 @@ path = "../composed_certificate/fuzz_target.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "tcb_checkers"
+path = "../tcb_checkers/fuzz_target.rs"
+test = false
+doc = false
+bench = false

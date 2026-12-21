@@ -454,8 +454,10 @@ proptest! {
 
         // The label of a checker run (P5.3.1), with storage and time.
         let (now, deadline, race) = times;
-        let [produced, checker, signature, bound, accepted, complete, stored] = checker_tuple::bits(facts);
-        let checked = produced && checker && signature && bound && accepted && stored && now <= deadline;
+        let [produced, checker, signature, bound, accepted, complete, stored, listed, assumptions, fragment, hole] =
+            checker_tuple::bits(facts);
+        let bind = checker && signature && bound && listed && assumptions && fragment && hole;
+        let checked = produced && bind && accepted && stored && now <= deadline;
         let expected = match (checked, complete) {
             (true, true) => Label::Certified,
             (true, false) => Label::NonProof(Outcome::CheckedIncomplete),
@@ -676,6 +678,10 @@ const ALL: CheckFacts = CheckFacts {
     accepted: true,
     complete: true,
     stored: true,
+    options_listed: true,
+    assumptions_asserted: true,
+    in_fragment: true,
+    no_hole: true,
 };
 
 // P-ID: P5.1.2, P5.1.10

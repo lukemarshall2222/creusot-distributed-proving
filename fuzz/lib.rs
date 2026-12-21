@@ -43,6 +43,8 @@ pub mod result_message;
 pub mod sexp;
 #[path = "status_report/harness.rs"]
 pub mod status_report;
+#[path = "tcb_checkers/harness.rs"]
+pub mod tcb_checkers;
 #[path = "trace_record/harness.rs"]
 pub mod trace_record;
 #[path = "worker_registry/harness.rs"]
@@ -54,7 +56,7 @@ pub const LIMIT: usize = 1 << 16;
 /// A harness and its seeds, by the name of its directory.
 pub type Target = (&'static str, fn(&[u8]), fn() -> Vec<Vec<u8>>);
 
-pub const TARGETS: [Target; 18] = [
+pub const TARGETS: [Target; 19] = [
     ("cjson", cjson::run, cjson::seeds),
     ("dispatch", dispatch::run, dispatch::seeds),
     ("trace_record", trace_record::run, trace_record::seeds),
@@ -73,4 +75,5 @@ pub const TARGETS: [Target; 18] = [
     ("cpc_proof", cpc_proof::run, cpc_proof::seeds),
     ("alethe_proof", alethe_proof::run, alethe_proof::seeds),
     ("composed_certificate", composed_certificate::run, composed_certificate::seeds),
+    ("tcb_checkers", tcb_checkers::run, tcb_checkers::seeds),
 ];

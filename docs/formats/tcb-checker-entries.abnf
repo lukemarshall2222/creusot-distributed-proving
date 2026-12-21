@@ -1,0 +1,54 @@
+; The checker entries and the two checker tables of the TCB_Document
+; (R7.8 criteria 3 and 4, R5.3 criteria 2, 13 and 16). Codec:
+; crates/dp-formats/src/tcb.rs (`checkers`, `tables`, `print`).
+;
+; The TCB_Document (docs/tcb.toml) is TOML that people write, and these
+; tables stand in it among others; the readers take the three arrays of
+; tables below from any TOML document and refuse an unknown key in one of
+; them. This grammar is the form in which `print` writes them, which is
+; what round-trips. Beyond the grammar, a document is refused when an
+; entry or a table has a problem (`CheckerEntry::problems`,
+; `Tables::problems`): among them an option list with a banned option,
+; without `--reference=<input>` exactly once or, for cpc, without
+; `--require-proof-of-false`; a signature file that no option loads; two
+; entries for one format; rows of a checker that do not end with the row
+; for everything else, which must be `reject`; an acceptance without an
+; exit status and the checker's word; and an outcome-to-label table other
+; than accept to certified, accept-with-trust-steps to checked-incomplete
+; and reject to unchecked.
+
+document        = *checker *output-row *outcome-label
+
+checker         = %s"[[checker]]" LF
+                  %s"format = " ( DQUOTE %s"cpc" DQUOTE / DQUOTE %s"alethe" DQUOTE ) LF
+                  %s"name = " string LF
+                  %s"options = " strings LF            ; `<signature>` is the signature directory, `<input>` the reference
+                  %s"signature_files = " strings LF    ; paths in the signature directory
+                  %s"banned_options = " strings LF     ; option names, without a value
+                  [ %s"carcara_part_confirmed = " ( %s"true" / %s"false" ) LF ]   ; the alethe entry, and only it
+                  [ LF ]
+
+output-row      = %s"[[checker_output]]" LF
+                  %s"checker = " string LF
+                  %s"status = " string LF              ; an exit status in decimal, or "any"
+                  %s"output = " string LF              ; the last line that is not empty, or "any"
+                  %s"outcome = " string LF             ; accept, accept-with-trust-steps or reject
+                  [ LF ]
+
+outcome-label   = %s"[[outcome_label]]" LF
+                  %s"outcome = " string LF
+                  %s"label = " string LF
+                  [ LF ]
+
+strings         = "[" [ string *( ", " string ) ] "]"
+                / "[" LF 1*( 4SP string "," LF ) "]"   ; a list too long for one line
+string          = DQUOTE *( unescaped / escape ) DQUOTE   ; a TOML basic string
+                / "'" *literal "'"                         ; or a TOML literal string
+unescaped       = %x20-21 / %x23-5B / %x5D-7E / %x80-10FFFF
+escape          = "\" ( DQUOTE / "\" / %s"b" / %s"t" / %s"n" / %s"f" / %s"r" / %s"u" 4HEXDIG / %s"U" 8HEXDIG )
+literal         = %x09 / %x20-26 / %x28-7E / %x80-10FFFF
+
+DQUOTE  = %x22
+SP      = %x20
+LF      = %x0A
+HEXDIG  = %x30-39 / %x41-46 / %x61-66

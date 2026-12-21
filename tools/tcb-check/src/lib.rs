@@ -69,6 +69,10 @@ pub fn implemented_label(outcome: &str) -> &'static str {
         accepted: outcome != dp_formats::tcb::REJECT,
         complete: outcome == dp_formats::tcb::ACCEPT,
         stored: true,
+        options_listed: true,
+        assumptions_asserted: true,
+        in_fragment: true,
+        no_hole: true,
     };
     match label_from_checker_output(facts, 0, 0) {
         Label::ProvedStandalone => "proved-standalone",

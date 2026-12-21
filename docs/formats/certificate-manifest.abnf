@@ -1,8 +1,9 @@
 ; The manifest of an entry of the Certificate_Store (R5.4). Codec:
 ; crates/dp-cert/src/lib.rs (`Certificate`). The entry is the directory
-; named by the hash of its manifest, with the files `goal`, `proof` and
-; `manifest`; an entry whose files do not have the hashes that the
-; manifest names, or whose manifest is not canonical, is damaged.
+; named by the hash of its manifest, with the files `goal`, `proof`,
+; `check` (checker-output.abnf) and `manifest`; an entry whose files do
+; not have the hashes that the manifest names, or whose manifest or
+; checker-output record is not canonical, is damaged.
 
 manifest        = "(" %s"14:dp-certificate"
                       hash                 ; the hash of the file `goal`, the reference of the check
@@ -11,8 +12,7 @@ manifest        = "(" %s"14:dp-certificate"
                       hash                 ; the Task_Hash
                       bytes                ; the Driver
                       text                 ; the prover that produced the proof
-                      hash                 ; the hash of the checker binary
-                      hash                 ; the hash of the signature files
+                      hash                 ; the hash of the file `check`, the record of the checker run
                   ")"
 
 ; Shared rules. Every value is a canonical S-expression

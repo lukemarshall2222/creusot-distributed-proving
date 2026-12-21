@@ -189,6 +189,10 @@ fn check_facts(r: &mut Rng) -> CheckFacts {
         accepted: mostly(r),
         complete: mostly(r),
         stored: mostly(r),
+        options_listed: mostly(r),
+        assumptions_asserted: mostly(r),
+        in_fragment: mostly(r),
+        no_hole: mostly(r),
     }
 }
 

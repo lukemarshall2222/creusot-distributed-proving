@@ -10,7 +10,7 @@ arguments as atoms. A fact is the atom `0` or `1`.
 
   (label A f1 … f9)          A: an answer name; facts in the order of
                              `ResultFacts`
-  (checker f1 … f8)          facts in the order of `CheckFacts`
+  (checker f1 … f12)         facts in the order of `CheckFacts`
   (accept f1 … f8)           the six `RemoteFacts`, then `taskHashMatches`
                              and `oneTask`
   (classify A d)
@@ -126,12 +126,13 @@ def answerWords : List String → String
                          importMark := b4, importsEmpty := b5, importsHashEmpty := b6,
                          unpatched := b7, binaryMismatch := b8, certifyAll := b9 })
     | _, _ => "error"
-  | ["checker", f1, f2, f3, f4, f5, f6, f7, f8] =>
-    match [f1, f2, f3, f4, f5, f6, f7, f8].mapM bit with
-    | some [b1, b2, b3, b4, b5, b6, b7, b8] =>
+  | ["checker", f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12] =>
+    match [f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12].mapM bit with
+    | some [b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12] =>
       labelName (labelFromChecker { produced := b1, checkerPinned := b2, signaturePinned := b3,
                                     boundToLocalPrint := b4, accepted := b5, complete := b6, stored := b7,
-                                    inTime := b8 })
+                                    inTime := b8, optionsListed := b9, assumptionsAsserted := b10,
+                                    inFragment := b11, noHole := b12 })
     | _ => "error"
   | ["accept", f1, f2, f3, f4, f5, f6, f7, f8] =>
     match [f1, f2, f3, f4, f5, f6, f7, f8].mapM bit with

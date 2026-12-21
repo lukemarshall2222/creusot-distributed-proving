@@ -1,7 +1,8 @@
 // Feature: creusot-distributed-proving, Property 1: Proof labels come only from the two routes
 // Feature: creusot-distributed-proving, Property 3: The label of a Result is decided by its facts alone
+// Feature: creusot-distributed-proving, Property 27: Checker outcomes map to labels by one exact rule
 // Feature: creusot-distributed-proving, Property 30: proof.json and the Creusot_CLI report labels faithfully
-// P-ID: P7.1.1, P7.1.3, P7.1.5, P7.1.6, P5.3.1, P7.2.3, P7.2.4, P7.2.6, P7.2.7, P7.2.8, P7.12.2
+// P-ID: P7.1.1, P7.1.3, P7.1.5, P7.1.6, P5.3.1, P5.3.2, P5.3.4, P5.3.5, P5.3.6, P5.3.11, P5.3.12, P7.2.3, P7.2.4, P7.2.6, P7.2.7, P7.2.8, P7.12.2
 
 //! Tests of the Verdict_Recorder's decision functions (`verdict.rs`,
 //! `labels.rs`). Where the inputs are few, every combination is tried; the
@@ -129,7 +130,7 @@ fn an_answer_that_is_no_proof_gets_its_classification() {
 
 #[test]
 fn certified_needs_every_fact_of_the_check() {
-    for bits in 0u32..(1 << 8) {
+    for bits in 0u32..(1 << 12) {
         let bit = |i: u32| bits & (1 << i) != 0;
         let facts = CheckFacts {
             produced: bit(0),
@@ -139,16 +140,122 @@ fn certified_needs_every_fact_of_the_check() {
             accepted: bit(4),
             complete: bit(5),
             stored: bit(6),
+            options_listed: bit(8),
+            assumptions_asserted: bit(9),
+            in_fragment: bit(10),
+            no_hole: bit(11),
         };
         // The last fact: the outcome and the storage came by the deadline.
         let in_time = bit(7);
         let got = label_from_checker_output(facts, if in_time { 5 } else { 6 }, 5);
-        assert_eq!(got == Label::Certified, bits == (1 << 8) - 1, "{bits:08b}");
+        assert_eq!(got == Label::Certified, bits == (1 << 12) - 1, "{bits:012b}");
         assert_ne!(got, Label::ProvedStandalone);
-        let checked = bit(0) && bit(1) && bit(2) && bit(3) && bit(4) && bit(6) && in_time;
+        // P5.3.1: every binding check, an acceptance, the storage, in time.
+        let bind = bit(1) && bit(2) && bit(3) && bit(8) && bit(9) && bit(10) && bit(11);
+        let checked = bit(0) && bind && bit(4) && bit(6) && in_time;
         if got != Label::Certified {
             let expected = if checked { Outcome::CheckedIncomplete } else { Outcome::Unchecked };
             assert_eq!(got, Label::NonProof(expected), "{bits:08b}");
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(dp_testkit::config::cases("property_27", 4000))]
+
+    // Feature: creusot-distributed-proving, Property 27: Checker outcomes map to labels by one exact rule
+    /// P5.3.1 with its consequences, over the tuples of a checker run and
+    /// any two times, also near the largest: `label(r)` is certified
+    /// exactly when the outcome is an acceptance without trusted steps,
+    /// every binding check passes, and the outcome and the storage came
+    /// by the certification deadline; checked-incomplete exactly when the
+    /// same holds of an acceptance with trusted steps; unchecked
+    /// otherwise; and never proved-standalone.
+    #[test]
+    fn property_27_checker_outcome_rule(
+        facts in dp_testkit::gen::checker_tuple::facts(),
+        times in prop_oneof![(0u64..6, 0u64..6), (any::<u64>(), any::<u64>()), (u64::MAX - 2..=u64::MAX, u64::MAX - 2..=u64::MAX)],
+        fail in 0usize..11,
+    ) {
+        let (at, deadline) = times;
+        let [produced, checker, signature, bound, accepted, complete, stored, options, assumptions, fragment, hole] =
+            dp_testkit::gen::checker_tuple::bits(facts);
+        // bind(r): the binary, the signature files, the input, the option
+        // list, the assumptions, the fragment and the holes.
+        let bind = checker && signature && bound && options && assumptions && fragment && hole;
+        let in_time = at <= deadline;
+        let expected = if produced && accepted && bind && stored && in_time {
+            if complete { Label::Certified } else { Label::NonProof(Outcome::CheckedIncomplete) }
+        } else {
+            Label::NonProof(Outcome::Unchecked)
+        };
+        let got = label_from_checker_output(facts, at, deadline);
+        // P5.3.5: one of the three labels, and the one of the rule.
+        prop_assert_eq!(got, expected);
+        prop_assert_eq!(got == Label::Certified, certifying(&facts) && in_time);
+        // P5.3.2 and P5.3.6: without an acceptance there is no proof label.
+        if !accepted {
+            prop_assert_eq!(got, Label::NonProof(Outcome::Unchecked));
+        }
+        // P5.3.4, P5.3.11, P5.3.12 and criteria 7, 8, 9, 13, 14, 15, 18 and
+        // 19: any one failing fact gives unchecked, whatever the others
+        // are, except that a certificate with trusted steps alone gives
+        // checked-incomplete.
+        let mut one = CheckFacts {
+            produced: true,
+            checker_pinned: true,
+            signature_pinned: true,
+            bound_to_local_print: true,
+            accepted: true,
+            complete: true,
+            stored: true,
+            options_listed: true,
+            assumptions_asserted: true,
+            in_fragment: true,
+            no_hole: true,
+        };
+        prop_assert_eq!(label_from_checker_output(one, at, at), Label::Certified);
+        let failed: &mut bool = match fail {
+            0 => &mut one.produced,
+            1 => &mut one.checker_pinned,
+            2 => &mut one.signature_pinned,
+            3 => &mut one.bound_to_local_print,
+            4 => &mut one.accepted,
+            5 => &mut one.complete,
+            6 => &mut one.stored,
+            7 => &mut one.options_listed,
+            8 => &mut one.assumptions_asserted,
+            9 => &mut one.in_fragment,
+            _ => &mut one.no_hole,
+        };
+        *failed = false;
+        let alone = if fail == 5 { Outcome::CheckedIncomplete } else { Outcome::Unchecked };
+        prop_assert_eq!(label_from_checker_output(one, at, at), Label::NonProof(alone));
+        // The deadline is the last instant that is in time.
+        if at < u64::MAX {
+            prop_assert_eq!(label_from_checker_output(one, at + 1, at), Label::NonProof(Outcome::Unchecked));
+        }
+        // And with that fact failing in the generated tuple, never a
+        // proof label and, but for the trusted steps, unchecked.
+        let mut with = facts;
+        let failed: &mut bool = match fail {
+            0 => &mut with.produced,
+            1 => &mut with.checker_pinned,
+            2 => &mut with.signature_pinned,
+            3 => &mut with.bound_to_local_print,
+            4 => &mut with.accepted,
+            5 => &mut with.complete,
+            6 => &mut with.stored,
+            7 => &mut with.options_listed,
+            8 => &mut with.assumptions_asserted,
+            9 => &mut with.in_fragment,
+            _ => &mut with.no_hole,
+        };
+        *failed = false;
+        let label = label_from_checker_output(with, at, deadline);
+        prop_assert!(matches!(label, Label::NonProof(Outcome::Unchecked | Outcome::CheckedIncomplete)));
+        if fail != 5 {
+            prop_assert_eq!(label, Label::NonProof(Outcome::Unchecked));
         }
     }
 }
@@ -397,7 +504,17 @@ fn meets_criterion_2(e: &Evidence, certify_all: bool) -> bool {
 
 /// R7.1 criterion 3 and R5.3 criterion 17, restated: every fact of the check.
 fn certifying(f: &CheckFacts) -> bool {
-    f.produced && f.checker_pinned && f.signature_pinned && f.bound_to_local_print && f.accepted && f.complete && f.stored
+    f.produced
+        && f.checker_pinned
+        && f.signature_pinned
+        && f.bound_to_local_print
+        && f.accepted
+        && f.complete
+        && f.stored
+        && f.options_listed
+        && f.assumptions_asserted
+        && f.in_fragment
+        && f.no_hole
 }
 
 fn session_config(certify: bool, certify_all: bool, local_jobs: u64, seeds: u64, policies: (bool, bool)) -> frontend::Config {
