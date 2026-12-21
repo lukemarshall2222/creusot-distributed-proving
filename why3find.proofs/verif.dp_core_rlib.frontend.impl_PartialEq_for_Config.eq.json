@@ -5,6 +5,7 @@
       "vc_eq_Config": { "prover": "z3", "time": 0.01 },
       "vc_eq_HardnessRule": { "prover": "alt-ergo", "time": 0.011 },
       "vc_eq_Hash": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_eq_Limits": { "prover": "alt-ergo", "time": 0.01 },
       "vc_eq_Vec_UnpatchedSolver_Global": {
         "prover": "alt-ergo",
         "time": 0.011

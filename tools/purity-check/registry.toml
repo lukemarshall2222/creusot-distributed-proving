@@ -157,6 +157,61 @@ kind = "decision"
 decides = "whether a Goal is escalated (R1.2)"
 
 [[function]]
+path = "certification::needs_cert"
+kind = "decision"
+decides = "whether a Result needs certification (R5.1)"
+
+[[function]]
+path = "certification::import_closure"
+kind = "decision"
+decides = "the import closure of a Result, or a missing import (R5.1 criterion 5)"
+
+[[function]]
+path = "certification::oblig"
+kind = "decision"
+decides = "the certification obligation of a Result (R5.1 criterion 2)"
+
+[[function]]
+path = "certification::extended_problem"
+kind = "decision"
+decides = "the assertions of the extended problem of a Result (R5.1 criterion 3)"
+
+[[function]]
+path = "certification::lemma_problem"
+kind = "decision"
+decides = "the Lemma problem of a Lemma (R5.1 criterion 3)"
+
+[[function]]
+path = "certification::leaf_select"
+kind = "decision"
+decides = "which Result counts for a leaf Partition (R5.1 criterion 10)"
+
+[[function]]
+path = "certification::cert_start"
+kind = "decision"
+decides = "the certification start of a Result (R5.1)"
+
+[[function]]
+path = "certification::leaves_start"
+kind = "decision"
+decides = "the certification start of a partitioned Goal (R5.1)"
+
+[[function]]
+path = "certification::deadlines"
+kind = "decision"
+decides = "the proof deadline and the certification deadline (R5.1)"
+
+[[function]]
+path = "certification::may_certify"
+kind = "decision"
+decides = "whether a Result is certified at its acceptance (R5.1 criteria 1 and 9)"
+
+[[function]]
+path = "certification::missed"
+kind = "decision"
+decides = "whether a deadline labels a Result unchecked (R5.1 criteria 4, 6 and 7)"
+
+[[function]]
 path = "race::best"
 kind = "decision"
 decides = "the most informative outcome of the ended Jobs of a race (R2.2 criterion 14)"

@@ -29,6 +29,7 @@ fn config(local_jobs: u64, seeds: u64) -> Config {
         local_racer: false,
         job_margin: 10,
         goal_limit: 0,
+        cert_limits: dp_core::certification::Limits { proof: 0, check: 0 },
         silence_limit: 0,
         beat_period: u64::MAX,
         certify_all: false,
@@ -152,7 +153,7 @@ proptest! {
                         prop_assert!(local.insert(rid));
                     }
                     // Certification is off in these Sessions.
-                    Effect::Certify { .. } | Effect::CancelCertificate { .. } => prop_assert!(false, "certification is off"),
+                    Effect::Certify { .. } | Effect::Check { .. } | Effect::CancelCertificate { .. } => prop_assert!(false, "certification is off"),
                     // Only a Session on the Cluster talks to the Coordinator.
                     Effect::Beat | Effect::LeaveCluster => prop_assert!(before.cluster),
                     Effect::CancelLocal { rid } => {
@@ -568,7 +569,10 @@ fn certifying() -> State {
 // P-ID: P7.1.1 (b), P5.3.1
 #[test]
 fn a_checked_certificate_gives_the_label_certified() {
-    let out = step(certifying(), Input::Certificate { now: 2, rid: 9, run: Run::Own, facts: facts(true) });
+    let checked = Input::Certificate { now: 2, rid: 9, run: Run::Own, facts: facts(true) };
+    let out = step(certifying(), Input::Proof { now: 2, rid: 9, run: Run::Own });
+    assert_eq!(out.effects, vec![Effect::Check { rid: 9, run: Run::Own }]);
+    let out = step(out.state, checked);
     assert_eq!(out.effects, vec![Effect::Answer { rid: 9, reply: Reply::Valid }]);
     assert_eq!(out.state.verdicts.entries, vec![dp_core::verdict::Verdict { goal: 5, label: Label::Certified }]);
 }
@@ -588,11 +592,15 @@ fn every_fact_is_needed_for_the_label_certified() {
             5 => f.complete = false,
             _ => f.stored = false,
         }
-        assert_ne!(label_from_checker_output(f), Label::Certified, "fact {missing}");
-        let out = step(certifying(), Input::Certificate { now: 2, rid: 9, run: Run::Own, facts: f });
+        assert_ne!(label_from_checker_output(f, 0, 0), Label::Certified, "fact {missing}");
+        let state = step(certifying(), Input::Proof { now: 2, rid: 9, run: Run::Own }).state;
+        let out = step(state, Input::Certificate { now: 2, rid: 9, run: Run::Own, facts: f });
         assert_eq!(out.effects, vec![Effect::Answer { rid: 9, reply: Reply::Unknown }], "fact {missing}");
         assert!(out.state.verdicts.entries.is_empty(), "fact {missing}");
     }
+    // Nor does a certificate count whose proofs the machine never took.
+    let out = step(certifying(), Input::Certificate { now: 2, rid: 9, run: Run::Own, facts: facts(true) });
+    assert_eq!(out.effects, vec![Effect::Answer { rid: 9, reply: Reply::Unknown }]);
     // A certificate for a call that is not waiting for one changes nothing.
     let out = step(certifying(), Input::Certificate { now: 2, rid: 8, run: Run::Own, facts: facts(true) });
     assert!(out.effects.is_empty() && out.state.verdicts.entries.is_empty());
@@ -1045,11 +1053,15 @@ fn a_goal_is_classified_when_it_is_escalated() {
 fn a_race_waits_for_certificates_and_goes_on_meanwhile() {
     let certifying = |c: &mut Config| c.certify = true;
     let checked = |run, all| Input::Certificate { now: 2, rid: 9, run, facts: facts(all) };
+    let proof = |run| Input::Proof { now: 1, rid: 9, run };
     let certify = |run| Effect::Certify { rid: 9, run, local: false };
     let valid = Effect::Answer { rid: 9, reply: Reply::Valid };
     let (state, effects) = run(racing_with(certifying), &[result(1, unpinned(), true)]);
     assert_eq!(effects, vec![certify(Run::Job(1))]);
     assert_eq!(open_jobs(&state.calls[0]), vec![0, 2]);
+    // Its proofs come in time, and go to the checker.
+    let (state, effects) = run(state, &[proof(Run::Job(1))]);
+    assert_eq!(effects, vec![Effect::Check { rid: 9, run: Run::Job(1) }]);
 
     // The certificate is checked: the Race is won, and the rest cancelled.
     let (won, effects) = run(state.clone(), &[checked(Run::Job(1), true)]);
@@ -1101,12 +1113,13 @@ fn a_race_waits_for_certificates_and_goes_on_meanwhile() {
     assert_eq!(late.log, vec![LogEntry::Late { call: 9, label: Label::Certified }]);
     assert!(late.effects.is_empty() && late.state.verdicts.entries.is_empty() && late.state.calls == home.calls);
     // The run at home reports a proof as well: it gets its own certificate.
-    let (_, effects) = run(home, &[Input::LocalRun { now: 3, rid: 9, evidence: unpinned() }, checked(Run::Own, true)]);
-    assert_eq!(effects, vec![certify(Run::Own), valid]);
+    let (_, effects) = run(home, &[Input::LocalRun { now: 3, rid: 9, evidence: unpinned() }, proof(Run::Own), checked(Run::Own, true)]);
+    assert_eq!(effects, vec![certify(Run::Own), Effect::Check { rid: 9, run: Run::Own }, valid]);
     // The policy `stop` ends the Race in the same way.
     let stopping = |c: &mut Config| (c.certify, c.stop_on_invalid) = (true, true);
-    let (state, effects) = run(racing_with(stopping), &[result(1, unpinned(), true), result(0, invalid(), true)]);
-    assert_eq!(effects[1..], [Effect::CancelJob { rid: 9, seed: 2 }, Effect::Answer { rid: 9, reply: Reply::Unknown }]);
+    let (state, effects) =
+        run(racing_with(stopping), &[result(1, unpinned(), true), proof(Run::Job(1)), result(0, invalid(), true)]);
+    assert_eq!(effects[2..], [Effect::CancelJob { rid: 9, seed: 2 }, Effect::Answer { rid: 9, reply: Reply::Unknown }]);
     assert_eq!(step(state, checked(Run::Job(1), true)).log, vec![LogEntry::Late { call: 9, label: Label::Certified }]);
     // why3find withdraws the call: nothing waits for the certificate.
     let (_, effects) = run(racing_with(certifying), &[result(1, unpinned(), true), Input::CancelCall { now: 2, rid: 9 }]);
@@ -1122,6 +1135,8 @@ fn the_local_member_of_a_race_can_await_a_certificate() {
     let (state, effects) = run(racing_with(member), &[reported]);
     assert_eq!(effects, vec![Effect::Certify { rid: 9, run: Run::Own, local: false }]);
     assert_eq!((state.calls[0].racer, state.local_running), (Racer::Awaiting, 0));
+    let (state, effects) = run(state, &[Input::Proof { now: 1, rid: 9, run: Run::Own }]);
+    assert_eq!(effects, vec![Effect::Check { rid: 9, run: Run::Own }]);
     // The Race is lost, and the call waits for the certificate.
     let (waits, effects) = run(state.clone(), &[result(0, timeout(), true)]);
     assert!(effects.is_empty() && waits.calls.len() == 1);

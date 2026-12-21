@@ -8,10 +8,13 @@
       "vc_elim_Lost": { "prover": "alt-ergo", "time": 0.013 },
       "vc_elim_Proved": { "prover": "alt-ergo", "time": 0.013 },
       "vc_elim_Rejected": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_elim_Uncertified": { "prover": "alt-ergo", "time": 0.01 },
       "vc_eq_Acceptance": { "prover": "alt-ergo", "time": 0.013 },
       "vc_eq_Label": { "prover": "alt-ergo", "time": 0.012 },
       "vc_eq_LogEntry": { "prover": "z3", "time": 0.043 },
-      "vc_eq_Outcome": { "prover": "alt-ergo", "time": 0.013 }
+      "vc_eq_Outcome": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_eq_Overdue": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_eq_Run": { "prover": "alt-ergo", "time": 0.011 }
     }
   }
 }

@@ -25,6 +25,7 @@ pub enum TlaAction {
     ClusterLost,
     Tick,
     FinalWrite,
+    Proof,
     Certificate,
     // Coordinator and Worker actions.
     FrontEndJoined,
@@ -43,7 +44,7 @@ pub enum TlaAction {
 
 impl TlaAction {
     /// Every action, in the order of `verification/tla/actions.toml`.
-    pub const ALL: [TlaAction; 25] = [
+    pub const ALL: [TlaAction; 26] = [
         TlaAction::SessionStart,
         TlaAction::GoalAnnounced,
         TlaAction::ProverCall,
@@ -57,6 +58,7 @@ impl TlaAction {
         TlaAction::ClusterLost,
         TlaAction::Tick,
         TlaAction::FinalWrite,
+        TlaAction::Proof,
         TlaAction::Certificate,
         TlaAction::FrontEndJoined,
         TlaAction::WorkerJoined,
@@ -87,6 +89,7 @@ impl TlaAction {
             TlaAction::ClusterLost => "ClusterLost",
             TlaAction::Tick => "Tick",
             TlaAction::FinalWrite => "FinalWrite",
+            TlaAction::Proof => "Proof",
             TlaAction::Certificate => "Certificate",
             TlaAction::FrontEndJoined => "FrontEndJoined",
             TlaAction::WorkerJoined => "WorkerJoined",
@@ -132,6 +135,7 @@ impl TlaAction {
             | TlaAction::ClusterLost
             | TlaAction::Tick
             | TlaAction::FinalWrite
+            | TlaAction::Proof
             | TlaAction::Certificate
             | TlaAction::ForwardCancelled
             | TlaAction::Heartbeat

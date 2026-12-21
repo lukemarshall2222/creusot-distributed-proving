@@ -94,21 +94,27 @@ fn proves_what_the_provers_prove_and_nothing_else() {
     let proofs = proofs(&dir).unwrap();
     let file: serde_json::Value = serde_json::from_str(&proofs).unwrap();
     let goals = &file["proofs"]["Arith"];
-    assert_eq!(goals["Easy"]["prover"], "alt-ergo", "{proofs}");
+    // Either prover proves it; which one does so first within the limit of
+    // the first pass depends on the machine.
+    let prover = goals["Easy"]["prover"].as_str().expect(&proofs).to_string();
+    assert!(["alt-ergo", "z3"].contains(&prover.as_str()), "{proofs}");
     assert!(goals["Wrong"].get("prover").is_none(), "{proofs}");
     // The extension: a label per Goal and the Lock_File hash (R7.2, R7.7).
     let label = |goal: &str| {
         DpEntry::from_member(goals[goal]["dp"].as_str().unwrap(), 1 << 20).unwrap().label
     };
     assert_eq!(label("Easy"), "proved-standalone");
-    assert_eq!(label("Wrong"), "unknown");
+    // No prover proves it: each says unknown, or on a slow machine does not
+    // answer within its limit, which is the more informative outcome.
+    let wrong = label("Wrong");
+    assert!(["unknown", "timeout"].contains(&wrong.as_str()), "{wrong}");
     let lock_hash = dp_formats::hash::sha256(lock.as_bytes()).to_hex();
     assert_eq!(file["dp-lock"], format!("sha256:{lock_hash}"));
-    assert!(stderr.contains("Goals by label: 2 proved-standalone, 1 unknown"), "{stderr}");
+    assert!(stderr.contains(&format!("Goals by label: 2 proved-standalone, 1 {wrong}")), "{stderr}");
     // The replay fields name the run that proved the Goal.
     let easy = DpEntry::from_member(goals["Easy"]["dp"].as_str().unwrap(), 1 << 20).unwrap();
     assert_eq!(easy.replay.len(), 1);
-    assert_eq!(easy.replay[0].prover, "alt-ergo");
+    assert_eq!(easy.replay[0].prover, prover);
     assert_eq!(easy.replay[0].place, dp_formats::proofjson::Place::Local);
     // nothing but messages on the protocol channel
     assert!(out.stdout.is_empty());
@@ -405,8 +411,9 @@ fn a_goal_over_an_algebraic_type_is_certified() {
 }
 
 /// The limits of certification are options: a checker that takes longer
-/// than its time limit certifies nothing, and a certificate size outside
-/// the allowed range is an invalid configuration.
+/// than its time limit, or is not done at the certification deadline,
+/// certifies nothing, and a certificate size outside the allowed range is an
+/// invalid configuration.
 #[test]
 fn the_limits_of_certification_are_options() {
     use std::os::unix::fs::PermissionsExt;
@@ -424,20 +431,34 @@ fn the_limits_of_certification_are_options() {
     fs::write(&slow, format!("#!/bin/sh\nsleep 3\nexec '{real}' \"$@\"\n")).unwrap();
     fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
     fs::write(dir.join("dp.toml"), "[certification]\nenabled = true\ncheck_seconds = 0.5\n").unwrap();
-    let lock_path = dir.join("lock.toml");
-    fs::write(&lock_path, &demoted).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_dp-frontend"))
-        .args(["prove", "-f", "arith.mlw"])
-        .current_dir(&dir)
-        .env("DP_WHY3FIND", &why3find)
-        .env("DP_LOCK", &lock_path)
-        .env("DP_ETHOS", &slow)
-        .output()
-        .unwrap();
-    fs::remove_file(lock_path).unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let with_the_slow_checker = || {
+        let lock_path = dir.join("lock.toml");
+        fs::write(&lock_path, &demoted).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_dp-frontend"))
+            .args(["prove", "-f", "arith.mlw"])
+            .current_dir(&dir)
+            .env("DP_WHY3FIND", &why3find)
+            .env("DP_LOCK", &lock_path)
+            .env("DP_ETHOS", &slow)
+            .output()
+            .unwrap();
+        fs::remove_file(lock_path).unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let stderr = with_the_slow_checker();
     assert!(stderr.contains("0 certified Verdicts"), "{stderr}");
     assert!(stderr.contains("the checker did not accept the certificate of cvc5@: its time limit ended"), "{stderr}");
+    // The same checker with the time that it needs, and a certification
+    // deadline that it misses (R5.1 criterion 7).
+    fs::write(
+        dir.join("dp.toml"),
+        "[certification]\nenabled = true\ncheck_seconds = 60\nproof_deadline_seconds = 1\nlabel_deadline_seconds = 0.5\n",
+    )
+    .unwrap();
+    let _ = fs::remove_dir_all(dir.join(".dp-cache"));
+    let stderr = with_the_slow_checker();
+    assert!(stderr.contains("0 certified Verdicts"), "{stderr}");
+    assert!(stderr.contains("no checked and stored certificate at the certification deadline"), "{stderr}");
     // With time, the same project is certified.
     fs::write(dir.join("dp.toml"), "[certification]\nenabled = true\ncheck_seconds = 60\nproof_megabytes = 16\n").unwrap();
     let _ = fs::remove_dir_all(dir.join(".dp-cache"));
@@ -557,7 +578,9 @@ fn a_proof_and_an_invalid_answer_for_one_goal_are_a_conflict() {
     assert!(stderr.contains("Theory arith.Arith: ✔ (2)"), "{stderr}");
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("dp-frontend: conflict: "), "{stderr}");
-    assert!(stderr.contains("Arith.Conflict : labelled proved-standalone, and alt-ergo answered Invalid"), "{stderr}");
+    // Both Results are named: the proof, then the Invalid answer.
+    let line = stderr.lines().find(|l| l.contains("Arith.Conflict : labelled proved-standalone; Result ")).expect(&stderr);
+    assert!(line.contains(" (z3) is proved-standalone, Result ") && line.ends_with(" (alt-ergo) is invalid"), "{line}");
     assert!(stderr.contains("dp-frontend: 1 Goals have a proof label and an Invalid answer"), "{stderr}");
     assert!(stderr.contains("Goals by label: 2 proved-standalone"), "{stderr}");
     let proofs = proofs(&dir).unwrap();

@@ -106,14 +106,10 @@ theorem certified_facts (g : S.Goal) (c : CheckEvent W) (l : Label)
     · assumption
     · cases h0
   have hl : labelFromChecker (checkFacts S g c) = Label.certified := by simpa using h
-  unfold labelFromChecker at hl
-  simp only [checkFacts] at hl
-  split at hl
-  · rename_i hall
-    simp only [Bool.and_eq_true] at hall
-    obtain ⟨⟨⟨⟨⟨⟨_, hp⟩, hs⟩, hb, _⟩, ha⟩, _⟩, _⟩ := hall
-    exact ⟨hp, hs, ha, (S.hashEq_iff _ _).mp hb⟩
-  · split at hl <;> cases hl
+  have hall := (labelFromChecker_certified _).mp hl
+  simp only [certifies, checkFacts, Bool.and_eq_true] at hall
+  obtain ⟨⟨⟨⟨⟨⟨⟨_, hp⟩, hs⟩, hb, _⟩, ha⟩, _⟩, _⟩, _⟩ := hall
+  exact ⟨hp, hs, ha, (S.hashEq_iff _ _).mp hb⟩
 
 /-! ### The invariant -/
 

@@ -1,6 +1,6 @@
 --- crates/dp-core/src/calibration.rs
 +++ replace > with >= in scale
-@@ -37,14 +37,14 @@
+@@ -37,17 +37,17 @@
      }
      let high = whole * velocity;
      let low = if velocity != 0 && part > u64::MAX / velocity {
@@ -16,3 +16,6 @@
          high + low
      }
  }
+ 
+ /// Whether a Worker can be given a Job for a prover that it offers with
+ /// this Calibration (R1.4 criterion 3): there is one, and it is positive. It

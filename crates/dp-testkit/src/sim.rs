@@ -146,6 +146,8 @@ pub struct World {
     /// Nodes whose checker accepts the scripted proof with steps taken on
     /// trust: it ends normally and says `incomplete`.
     pub trusting_checkers: BTreeSet<Node>,
+    /// The time that the checker of every node takes, in microseconds.
+    pub checker_micros: u64,
     /// The file store of every node. It outlives a crash of its node: a
     /// file is written whole or not at all.
     pub files: BTreeMap<(Node, PathBuf), Vec<u8>>,
@@ -179,6 +181,7 @@ impl World {
             import_liars: BTreeMap::new(),
             wrong_proofs: BTreeSet::new(),
             trusting_checkers: BTreeSet::new(),
+            checker_micros: 2_000,
             files: BTreeMap::new(),
             most_runs: BTreeMap::new(),
             started: Vec::new(),
@@ -430,7 +433,7 @@ impl Env for SimEnv {
             // of its reference.
             let correct = spec.input == scripted_proof(reference);
             behaviour = Behaviour {
-                micros: 2_000,
+                micros: w.checker_micros,
                 output: match (correct, w.trusting_checkers.contains(&self.node)) {
                     (true, false) => b"correct\n".to_vec(),
                     (true, true) => b"incomplete\n".to_vec(),

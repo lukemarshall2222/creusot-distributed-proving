@@ -3,7 +3,7 @@
   "proofs": {
     "Coma": {
       "vc_eq_Call": { "prover": "alt-ergo", "time": 0.051 },
-      "vc_eq_Option_Run": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_eq_Option_Certification": { "prover": "alt-ergo", "time": 0.012 },
       "vc_eq_Pass": { "prover": "alt-ergo", "time": 0.011 },
       "vc_eq_Place": { "prover": "alt-ergo", "time": 0.011 },
       "vc_eq_Race": { "prover": "alt-ergo", "time": 0.013 },

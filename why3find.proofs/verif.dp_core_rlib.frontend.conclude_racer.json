@@ -2,9 +2,11 @@
   "profile": [],
   "proofs": {
     "Coma": {
+      "vc_cert_start": { "prover": "alt-ergo", "time": 0.015 },
       "vc_clone_Config": { "prover": "alt-ergo", "time": 0.017 },
       "vc_clone_HardnessRule": { "prover": "alt-ergo", "time": 0.015 },
       "vc_clone_Hash": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_clone_Limits": { "prover": "alt-ergo", "time": 0.014 },
       "vc_clone_UnpatchedSolver": { "prover": "alt-ergo", "time": 0.017 },
       "vc_clone_Vec_UnpatchedSolver_Global": {
         "prover": "alt-ergo",
@@ -15,6 +17,7 @@
       "vc_clone_usize": { "prover": "alt-ergo", "time": 0.021 },
       "vc_conclude_racer": { "prover": "z3", "time": 0.101 },
       "vc_context": { "prover": "alt-ergo", "time": 0.015 },
+      "vc_deadlines'0": { "prover": "alt-ergo", "time": 0.015 },
       "vc_decide": { "prover": "alt-ergo", "time": 0.027 },
       "vc_give_up": { "prover": "alt-ergo", "time": 0.017 },
       "vc_go_on": { "prover": "alt-ergo", "time": 0.017 },

@@ -79,7 +79,15 @@ fn proofs(dir: &Path) -> String {
 
 /// The proof file without the solver times, which differ between runs.
 fn shape(proofs: &str) -> String {
-    proofs.lines().filter(|l| !l.contains("\"time\"")).collect::<Vec<_>>().join("\n")
+    let line = |l: &str| {
+        let Some((_, member)) = l.split_once("\"dp\": \"") else { return l.to_string() };
+        let mut entry = DpEntry::from_member(&member[..member.find('"').unwrap()], 1 << 20).unwrap();
+        for replay in &mut entry.replay {
+            assert!(replay.result_id.take().is_some(), "{l}");
+        }
+        format!("{entry:?}")
+    };
+    proofs.lines().filter(|l| !l.contains("\"time\"")).map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// The label of a root Goal in the proof file.

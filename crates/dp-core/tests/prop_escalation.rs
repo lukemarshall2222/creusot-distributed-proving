@@ -111,6 +111,7 @@ fn config(o: Options) -> Config {
         fast_remote: false,
         job_margin: 10,
         goal_limit: 0,
+        cert_limits: dp_core::certification::Limits { proof: 0, check: 0 },
         local_racer: o.local_racer,
         certify: o.certify,
         silence_limit: 0,
@@ -342,6 +343,7 @@ proptest! {
             Input::GoalAnnounced { now: 0, goal: 1 },
             call(1, Pass::Fast), print(1),
             Input::LocalRun { now: 0, rid: 1, evidence: e },
+            Input::Proof { now: 0, rid: 1, run: Run::Own },
             Input::Certificate { now: 0, rid: 1, run: Run::Own, facts },
             call(2, Pass::Later), print(2),
         ] {

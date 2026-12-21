@@ -4,14 +4,15 @@
 //! Fail-safe rule (design, Error Handling): `label` returns
 //! proved-standalone from exactly one branch, whose condition is every
 //! condition of R7.1 criterion 2. Every other branch returns a non-proof
-//! label. No function of this module returns certified; that route arrives
-//! with the certificate stage, and until then every Result that needs
-//! certification is labelled unchecked.
+//! label. Only `label_from_checker_output` returns certified, from exactly
+//! one branch too: `label` gives a Result that needs certification
+//! unchecked, until a checker run on a certificate gives it another label.
 
 use creusot_std::prelude::{Clone, DeepModel, PartialEq, *};
 
 use crate::{
-    frontend::GoalId,
+    certification::needs_cert,
+    frontend::{GoalId, Time},
     labels::{classify, most_informative, Outcome, ProverAnswer},
 };
 
@@ -300,7 +301,7 @@ fn is_unpatched(r: ResultFields, ctx: &Context) -> bool {
 }
 
 #[ensures(result == lemma_dependent(r, *ctx))]
-fn is_lemma_dependent(r: ResultFields, ctx: &Context) -> bool {
+pub(crate) fn is_lemma_dependent(r: ResultFields, ctx: &Context) -> bool {
     ctx.import_mark
         || r.imports != 0
         || !same_hash(r.imports_hash, ctx.empty_imports_hash)
@@ -332,11 +333,11 @@ pub fn label(r: ResultFields, ctx: &Context) -> Label {
                 Acceptance::Accepted => true,
                 _ => false,
             };
-            if accepted && !ctx.certify_all && !r.partition && !dependent {
+            if accepted && !needs_cert(r, ctx) {
                 Label::ProvedStandalone
             } else {
-                // It needs certification, which this build cannot give, or it
-                // is not bound to the local print.
+                // It needs certification (R5.1), or it is not bound to the
+                // local print.
                 Label::NonProof(Outcome::Unchecked)
             }
         }
@@ -530,33 +531,47 @@ pub struct CheckFacts {
     pub accepted: bool,
     /// The certificate has no step that the checker takes on trust.
     pub complete: bool,
-    /// The certificate is stored completely (R5.4), so it can be replayed.
+    /// The certificate is stored completely (R5.4), so it can be audited and
+    /// replayed.
     pub stored: bool,
+}
+
+/// The checker accepted a certificate that passes every binding check, and
+/// the certificate is stored.
+#[logic(open)]
+pub fn checked(f: CheckFacts) -> bool {
+    pearlite! {
+        f.produced && f.checker_pinned && f.signature_pinned && f.bound_to_local_print && f.accepted && f.stored
+    }
 }
 
 /// Every condition under which a certificate gives the label certified
 /// (R5.3 criterion 17, R7.1 criterion 3).
 #[logic(open)]
 pub fn certifies(f: CheckFacts) -> bool {
-    pearlite! {
-        f.produced && f.checker_pinned && f.signature_pinned && f.bound_to_local_print
-            && f.accepted && f.complete && f.stored
-    }
+    pearlite! { checked(f) && f.complete }
 }
 
 /// The label that a checker run gives (design: `label_from_checker_output`).
-/// It is certified exactly when every fact holds. A certificate that the
-/// pinned checker accepted, but with trusted steps or without a complete
-/// store entry, is checked-incomplete; anything else is unchecked.
-#[ensures((result == Label::Certified) == certifies(f))]
+/// `at` is when the checker's outcome and the end of the storage were both
+/// known, and `deadline` the certification deadline (P5.3.1).
+///
+/// It is certified exactly when every fact holds by the deadline. A
+/// certificate that the pinned checker accepted with steps taken on trust is
+/// checked-incomplete. Anything else is unchecked: a certificate whose
+/// storage failed (R5.4 criterion 6) and one that is late included.
+#[ensures((result == Label::Certified) == (certifies(f) && at@ <= deadline@))]
+#[ensures((result == Label::NonProof(Outcome::CheckedIncomplete))
+    == (checked(f) && !f.complete && at@ <= deadline@))]
 #[ensures(result != Label::ProvedStandalone)]
-pub fn label_from_checker_output(f: CheckFacts) -> Label {
-    let checked = f.produced && f.checker_pinned && f.signature_pinned && f.bound_to_local_print && f.accepted;
-    if checked && f.complete && f.stored {
-        Label::Certified
-    } else if checked {
-        Label::NonProof(Outcome::CheckedIncomplete)
-    } else {
+pub fn label_from_checker_output(f: CheckFacts, at: Time, deadline: Time) -> Label {
+    let checked =
+        f.produced && f.checker_pinned && f.signature_pinned && f.bound_to_local_print && f.accepted && f.stored;
+    if !checked || at > deadline {
         Label::NonProof(Outcome::Unchecked)
+    } else if f.complete {
+        Label::Certified
+    } else {
+        Label::NonProof(Outcome::CheckedIncomplete)
     }
 }

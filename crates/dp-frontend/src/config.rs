@@ -57,6 +57,9 @@ pub struct Options {
     /// and the largest certificate taken, in bytes.
     pub check_limit: Option<Duration>,
     pub proof_limit: usize,
+    /// The time from the start of a certification to its proof deadline, and
+    /// from there to its certification deadline; zero: no such deadline.
+    pub cert_limits: (Duration, Duration),
     pub trace: Option<(std::path::PathBuf, Retention)>,
     /// Records that the default trace keeps in memory.
     pub trace_keep: usize,
@@ -181,6 +184,23 @@ pub fn load_with(
     let check_given = source("DP_CHECK_SECONDS")?.is_some() || file.certification.check_seconds.is_some();
     let check =
         pick(source, "certification.check_seconds", "DP_CHECK_SECONDS", seconds, file.certification.check_seconds, 0.0)?;
+    let deadline = |option: &str, env: &str, file| pick(source, option, env, seconds, file, 0.0);
+    let proof_deadline = deadline(
+        "certification.proof_deadline_seconds",
+        "DP_PROOF_DEADLINE_SECONDS",
+        file.certification.proof_deadline_seconds,
+    )?;
+    let label_deadline = deadline(
+        "certification.label_deadline_seconds",
+        "DP_LABEL_DEADLINE_SECONDS",
+        file.certification.label_deadline_seconds,
+    )?;
+    if label_deadline.value > 0.0 && proof_deadline.value == 0.0 {
+        return Err(format!(
+            "{}: the time starts at the proof deadline, and certification.proof_deadline_seconds sets none",
+            label_deadline.shown
+        ));
+    }
     let proof_megabytes = pick(
         source,
         "certification.proof_megabytes",
@@ -427,6 +447,10 @@ pub fn load_with(
         fast_budget: fast_given.then(|| Duration::from_secs_f64(fast.value)),
         checker: if certify.value { checker } else { None },
         certify_all: certify_all.value,
+        cert_limits: (
+            Duration::from_secs_f64(proof_deadline.value),
+            Duration::from_secs_f64(label_deadline.value),
+        ),
         check_limit: check_given.then(|| Duration::from_secs_f64(check.value)),
         proof_limit: (proof_megabytes.value as usize) << 20,
         trace: trace_file.map(|f| {

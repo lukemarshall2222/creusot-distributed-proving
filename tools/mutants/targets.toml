@@ -35,6 +35,9 @@ file = "crates/dp-core/src/calibration.rs"
 file = "crates/dp-core/src/fragment.rs"
 
 [[target]]
+file = "crates/dp-core/src/certification.rs"
+
+[[target]]
 file = "crates/dp-core/src/frontend.rs"
 function = "decide"
 

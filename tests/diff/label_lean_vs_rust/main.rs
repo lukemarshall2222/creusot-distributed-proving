@@ -3,7 +3,7 @@
 
 //! The decision functions of dp-core against the executable Lean
 //! references of `proofs/lean/DP/Trace.lean` (R7.1 criterion 5), on every
-//! input: `label` (8 answers, 9 facts), `label_from_checker_output` (7
+//! input: `label` (8 answers, 9 facts), `label_from_checker_output` (8
 //! facts), `accept_remote` (8 facts), `classify` and `validate_entry` (3
 //! facts, each way to fail the first); and `most_informative` on every
 //! list of at most four outcomes.
@@ -154,7 +154,7 @@ fn the_rust_functions_are_the_lean_references() {
             requests.push((request("classify", arguments), rust.to_string()));
         }
     }
-    for n in 0..(1 << 7) {
+    for n in 0..(1 << 8) {
         let bit = |i: u32| n & (1 << i) != 0;
         let facts = CheckFacts {
             produced: bit(0),
@@ -165,7 +165,10 @@ fn the_rust_functions_are_the_lean_references() {
             complete: bit(5),
             stored: bit(6),
         };
-        requests.push((request("checker", bits(n, 7)), label_name(label_from_checker_output(facts)).to_string()));
+        // The last fact: the outcome came by the deadline.
+        let at = if bit(7) { 5 } else { 6 };
+        let label = label_from_checker_output(facts, at, 5);
+        requests.push((request("checker", bits(n, 8)), label_name(label).to_string()));
     }
     for n in 0..(1 << 8) {
         let bit = |i: u32| n & (1 << i) != 0;
@@ -214,7 +217,7 @@ fn the_rust_functions_are_the_lean_references() {
             requests.push((request("validate", bits(n, 3)), validation_name(validate_entry(&facts, &pins)).to_string()));
         }
     }
-    assert_eq!(requests.len(), 8 * 512 + 16 + 128 + 256 + (1 + 8 + 64 + 512 + 4096) + (4 + 4 * 3));
+    assert_eq!(requests.len(), 8 * 512 + 16 + 256 + 256 + (1 + 8 + 64 + 512 + 4096) + (4 + 4 * 3));
     // What the reference does not read is an error, not a guess.
     for unread in ["(5:label)", "5:label", "(8:validate1:11:11:2)", "(16:most-informative5:other)", "(05:label)", ""] {
         requests.push((unread.to_string(), "error".to_string()));

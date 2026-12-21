@@ -1,0 +1,21 @@
+--- crates/dp-core/src/certification.rs
++++ replace < with <= in leaves_start
+@@ -545,17 +545,17 @@
+                 if r.accepted > last {
+                     last = r.accepted;
+                 }
+             }
+             None => return race,
+         }
+         k += 1;
+     }
+-    if last < race {
++    if last <= /* ~ changed by cargo-mutants ~ */ race {
+         last
+     } else {
+         race
+     }
+ }
+ 
+ /// The two limits of certification.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, DeepModel)]

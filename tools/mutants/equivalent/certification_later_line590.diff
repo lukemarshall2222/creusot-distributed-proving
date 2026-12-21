@@ -1,0 +1,21 @@
+--- crates/dp-core/src/certification.rs
++++ replace > with >= in later
+@@ -582,17 +582,17 @@
+ /// fit.
+ #[logic(open)]
+ pub fn after(at: Time, limit: Time) -> Int {
+     pearlite! { if limit@ == 0 || at@ + limit@ > u64::MAX@ { u64::MAX@ } else { at@ + limit@ } }
+ }
+ 
+ #[ensures(result@ == after(at, limit))]
+ fn later(at: Time, limit: Time) -> Time {
+-    if limit == 0 || at > u64::MAX - limit {
++    if limit == 0 || at >= /* ~ changed by cargo-mutants ~ */ u64::MAX - limit {
+         u64::MAX
+     } else {
+         at + limit
+     }
+ }
+ 
+ /// The deadlines of a Result whose certification starts at `start` (P5.1.3):
+ /// with both limits given the label is there by `start + <TBD-14> +

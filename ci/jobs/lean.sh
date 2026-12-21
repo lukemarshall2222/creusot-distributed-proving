@@ -1,9 +1,10 @@
 #!/bin/sh
 # ci/lean (R7.1, P7.1.2): the Lean library builds, `verdict_sound`,
-# `certified_sound`, `final_label_sound` and `verdict_stable` are proved
-# without `sorry` and without axioms beyond those of Lean's logic, `Verdict.lean` depends on the model and the trace
-# alone, and the Rust decision functions agree with the executable Lean
-# references on every input.
+# `certified_sound`, `final_label_sound`, `verdict_stable`, `compose_sound`
+# (P5.2.1), `certifiable` (P7.1.8) and `pass_sound` are proved without
+# `sorry` and without axioms beyond those of Lean's logic, `Verdict.lean`
+# depends on the model and the trace alone, and the Rust decision
+# functions agree with the executable Lean references on every input.
 #
 # Run from the repository root inside a shell with Lean and cargo.
 set -eu
@@ -19,7 +20,7 @@ fi
 
 # The theorems rest on nothing but Lean's own axioms.
 audit=$(mktemp)
-theorems="verdict_sound certified_sound final_label_sound verdict_stable"
+theorems="verdict_sound certified_sound final_label_sound verdict_stable compose_sound certifiable pass_sound"
 {
   echo 'import DP'
   for theorem in $theorems; do echo "#print axioms DP.$theorem"; done
@@ -30,7 +31,7 @@ for theorem in $theorems; do
   grep -q "DP.$theorem" "$audit" || { echo "ci/lean: no axiom report for $theorem" >&2; exit 1; }
 done
 if tr -d '[],\n' < "$audit" | tr ' ' '\n' | grep -E '^[A-Za-z_.]+$' \
-    | grep -vE "^(DP\.(verdict_sound|certified_sound|final_label_sound|verdict_stable)|depends|does|not|depend|on|any|axioms|axioms:|'DP\.(verdict_sound|certified_sound|final_label_sound|verdict_stable)'|propext|Classical\.choice|Quot\.sound)$"; then
+    | grep -vE "^(DP\.(verdict_sound|certified_sound|final_label_sound|verdict_stable|compose_sound|certifiable|pass_sound)|depends|does|not|depend|on|any|axioms|axioms:|'DP\.(verdict_sound|certified_sound|final_label_sound|verdict_stable|compose_sound|certifiable|pass_sound)'|propext|Classical\.choice|Quot\.sound)$"; then
   echo "ci/lean: an axiom outside propext, Classical.choice and Quot.sound" >&2
   exit 1
 fi
@@ -70,7 +71,7 @@ for needed in DP.Verdict DP.Trace DP.Model; do
   echo "$closure" | grep -qx "$needed" || { echo "ci/lean: the imports of Verdict.lean were not read" >&2; exit 1; }
 done
 if echo "$closure" \
-    | grep -xE 'DP\.(Admission|Canon|Hints|Compose|Partition|Certifiable)'; then
+    | grep -xE 'DP\.(Admission|Canon|Hints|Proof|Compose|Partition|Certifiable)'; then
   echo "ci/lean: the imports of Verdict.lean reach a file that verdict_sound may not depend on" >&2
   exit 1
 fi

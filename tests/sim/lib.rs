@@ -350,6 +350,9 @@ pub struct Setup {
     /// Certification is on, and no solver is an Unpatched_Solver: every
     /// reported proof needs a certificate.
     pub certify: bool,
+    /// The time from the start of a certification to its proof deadline, and
+    /// from there to its certification deadline; zero: no such deadline.
+    pub cert_limits: (u64, u64),
     /// The call's own prover also runs on the Front_End's machine as a
     /// member of every race.
     pub local_member: bool,
@@ -388,6 +391,7 @@ impl Setup {
             other_prints: BTreeMap::new(),
             offered: vec![PROVER.into(), OTHER_PROVER.into()],
             certify: false,
+            cert_limits: (0, 0),
             local_member: false,
             cache: false,
             fallback_unresolved: false,
@@ -574,7 +578,7 @@ impl Cluster {
     /// The machines, before any of them took a turn.
     fn build(seed: u64, faults: Faults, workers: u32, strangers: u32, script: Vec<Call>, setup: Setup) -> Cluster {
         let Setup {
-            seeds, speeds, portfolio, hard_after, max_open, race_limit, first_pass_on_cluster, fast, other_prints, offered, certify, local_member, cache,
+            seeds, speeds, portfolio, hard_after, max_open, race_limit, first_pass_on_cluster, fast, other_prints, offered, certify, cert_limits, local_member, cache,
             fallback_unresolved, stop_on_invalid, fast_budget, goal_limit, traced, kept, second,
         } = setup;
         // P1.6.15, for the configuration of this run.
@@ -666,6 +670,7 @@ impl Cluster {
                 rules: std::sync::Arc::new([dp_testkit::sim::SCRIPTED_RULE.to_string()].into()),
             }),
             certify_all: false,
+            cert_limits: (Duration::from_micros(cert_limits.0), Duration::from_micros(cert_limits.1)),
             export: None,
             export_index: None,
             run_seed: None,

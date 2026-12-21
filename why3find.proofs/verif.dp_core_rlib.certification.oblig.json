@@ -1,0 +1,11 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_closure": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_deref_Vec_u64_Global": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_matching": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_oblig": { "prover": "cvc5", "time": 0.41 }
+    }
+  }
+}

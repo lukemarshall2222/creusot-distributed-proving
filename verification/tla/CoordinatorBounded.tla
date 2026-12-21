@@ -27,6 +27,8 @@ ConstInit ==
   /\ MaxJobs = 4
   /\ MaxOpen = 2
   /\ RaceDeadline = 2
+  /\ ProofDeadline = 1
+  /\ CertDeadline = 1
   /\ Answers = {"proof", "uncertified", "invalid", "noproof"}
   /\ StopOnInvalid \in BOOLEAN
   /\ MaxFaults = 4
@@ -43,7 +45,7 @@ Connected ==
   /\ verdict = [g \in Goals |-> {}]
   /\ solving = [g \in Goals |-> FALSE]
   /\ age = [g \in Goals |-> 0]
-  /\ race = [g \in Goals |-> [st |-> "going", job |-> [n \in Numbers |->
+  /\ race = [g \in Goals |-> [NoRace EXCEPT !.st = "going", !.job = [n \in Numbers |->
        IF n = 1 \/ (n = 2 /\ g # "g1_OF_GOAL") THEN "waiting" ELSE "none"]]]
   /\ heardJoin = 1 /\ fellBack = FALSE /\ knownRevoked = {}
   /\ up = TRUE /\ inc = 1 /\ session = TRUE /\ joins = 1
@@ -69,6 +71,7 @@ Invariants ==
   /\ FallbackCovers /\ OffMeansLocal
   /\ OpenJobBound /\ RaceComposition /\ WonIsProved /\ LostAwaitsNothing
   /\ RaceDeadlineEnds /\ FallbackEndsRaces
+  /\ CertifiedHasStoredEntry /\ CertificationInTime /\ RaceBound
 
 StepInvariants ==
   /\ VerdictStableStep /\ AssignmentsAllowedStep /\ UnassignableStaysQueuedStep

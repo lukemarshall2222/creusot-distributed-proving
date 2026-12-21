@@ -4,7 +4,7 @@
     "Coma": {
       "vc_cancel_jobs": { "prover": "alt-ergo", "time": 0.013 },
       "vc_elim_Some": { "prover": "alt-ergo", "time": 0.015 },
-      "vc_proved": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_proved'0": { "prover": "alt-ergo", "time": 0.012 },
       "vc_push_Effect": { "prover": "alt-ergo", "time": 0.016 },
       "vc_record_verdict": { "prover": "alt-ergo", "time": 0.014 },
       "vc_remember": { "prover": "alt-ergo", "time": 0.018 },

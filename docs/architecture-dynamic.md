@@ -130,9 +130,9 @@ flowchart TD
     crit -->|no| certon{"Certification on?"}
     certon -->|no| unchecked["unchecked"]
     certon -->|yes| cert["Certification (section 5)"]
-    cert --> facts{"Proof produced, in the supported fragment,<br/>checker and signature pinned,<br/>checked against the local print,<br/>accepted, no trusted step, stored?"}
+    cert --> facts{"Proof produced, in the supported fragment,<br/>checker and signature pinned,<br/>checked against the local print,<br/>accepted, stored, no trusted step,<br/>both deadlines kept?"}
     facts -->|all| certified(["certified"])
-    facts -->|"accepted, but incomplete"| ci["checked-incomplete"]
+    facts -->|"all but the trusted step"| ci["checked-incomplete"]
     facts -->|otherwise| unchecked
 ```
 
@@ -166,6 +166,18 @@ sequenceDiagram
     FE->>ST: store goal, proof and manifest atomically
     FE->>FE: label from the facts of the check
 ```
+
+Two deadlines bound this, when they are set
+(`certification.proof_deadline_seconds` and
+`certification.label_deadline_seconds`). At the proof deadline the Goal
+must have its proof; at the certification deadline the certificate must be
+checked and stored. A goal that misses either is `unchecked` from then
+on: the producer or checker is stopped, and a later certificate changes
+nothing. Without the options there is no deadline.
+
+Every certificate that the checker accepts is stored, also one with
+trusted steps, which gives `checked-incomplete`. If storing fails, the
+goal is `unchecked`.
 
 ## 6. A Result_Cache lookup
 

@@ -14,6 +14,7 @@ use creusot_std::prelude::{Clone, DeepModel, PartialEq, *};
 
 use crate::{
     calibration::limits_match,
+    certification::{cert_start, deadlines, may_certify, missed, Deadlines, Limits, Overdue},
     escalation::{cache_excludes, escalate, FastRun, Route},
     labels::{most_informative, Outcome},
     machine::{LogEntry, Machine, Step},
@@ -116,6 +117,18 @@ pub enum Run {
     Job(u64),
 }
 
+/// A certification that goes on for a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, DeepModel)]
+pub struct Certification {
+    /// The run that asked for it.
+    pub run: Run,
+    /// The deadlines of the Result of that run. A Result that joins the
+    /// certification has them too: its own are never earlier.
+    pub by: Deadlines,
+    /// Every proof that it needs was obtained by the proof deadline.
+    pub proved: bool,
+}
+
 /// The local member of a Race: the call's own prover on this machine. It is
 /// no Job of the Race, which ends without it; the call waits for both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, DeepModel)]
@@ -145,7 +158,7 @@ pub struct Call {
     pub racer: Racer,
     /// The certification that goes on for the call. One certificate is for
     /// the Goal, so it answers every run of the call that awaits one.
-    pub cert: Option<Run>,
+    pub cert: Option<Certification>,
 }
 
 /// What does not change during a Session.
@@ -186,6 +199,9 @@ pub struct Config {
     /// Certification is on (R5.1): a reported proof that is not
     /// proved-standalone gets a certificate and a run of the pinned checker.
     pub certify: bool,
+    /// By when a certification has its proofs and gives its label (R5.1,
+    /// `<TBD-14>` and `<TBD-15>`).
+    pub cert_limits: Limits,
     /// Without a message from the Coordinator for longer than this, the
     /// Front_End falls back to local proving (R1.6). Zero: no such check.
     pub silence_limit: Time,
@@ -343,6 +359,9 @@ pub enum Input {
     ClusterLost { now: Time },
     /// A message arrived from the Coordinator.
     ClusterHeard { now: Time },
+    /// The shell obtained every proof that the certification of a call, for
+    /// this run of it, needs.
+    Proof { now: Time, rid: CallId, run: Run },
     /// The shell tried to certify the Goal of a call, for this run of it.
     Certificate { now: Time, rid: CallId, run: Run, facts: CheckFacts },
     Tick { now: Time },
@@ -377,12 +396,16 @@ pub enum Effect {
     CancelLocal { rid: CallId },
     /// Cancel a Job on the Cluster.
     CancelJob { rid: CallId, seed: u64 },
-    /// Get a certificate for the Goal of the call and have the pinned
-    /// checker check it, then send `Certificate`. `local`: the Goal is not
+    /// Get the proofs of a certificate for the Goal of the call, then send
+    /// `Proof`; or `Certificate`, if there will be none. `local`: the Goal is not
     /// escalated, so the proof producer runs on this machine too (R1.2
     /// criterion 8). `run`: the run that asked for it first.
     Certify { rid: CallId, run: Run, local: bool },
-    /// Stop that certification: nothing waits for what it gives.
+    /// The proofs came in time: have the pinned checker check them and
+    /// store what it accepts, then send `Certificate`.
+    Check { rid: CallId, run: Run },
+    /// Stop that certification, its runs and its proof Jobs: nothing waits
+    /// for what it gives.
     CancelCertificate { rid: CallId, run: Run },
     /// Send a heartbeat to the Coordinator.
     Beat,
@@ -712,14 +735,28 @@ fn outcome_of(call: &Call) -> Outcome {
     most_informative(&all)
 }
 
+/// The certification that goes on for the call is for a Job of its Race.
+fn certifies_job(call: &Call) -> bool {
+    match call.cert {
+        Some(Certification { run: Run::Job(_), .. }) => true,
+        _ => false,
+    }
+}
+
+/// The certification that goes on for the call is the one for `run`.
+fn certifies_run(call: &Call, run: Run) -> bool {
+    match (call.cert, run) {
+        (Some(Certification { run: Run::Own, .. }), Run::Own) => true,
+        (Some(Certification { run: Run::Job(a), .. }), Run::Job(b)) => a == b,
+        _ => false,
+    }
+}
+
 /// The Race of the call has a Job that is open, or a Result that its own
 /// certification goes on for.
 #[ensures(true)]
 fn leaves_something(call: &Call) -> bool {
-    let certified = match call.cert {
-        Some(Run::Job(_)) => true,
-        _ => false,
-    };
+    let certified = certifies_job(call);
     let mut k = 0;
     #[invariant(k@ <= call.race.jobs@.len())]
     while k < call.race.jobs.len() {
@@ -759,9 +796,8 @@ fn forget_open(s: &mut State) {
     let mut k = 0;
     #[invariant(k@ <= s.past@.len())]
     while k < s.past.len() {
-        match s.past[k].cert {
-            Some(Run::Job(_)) => kept.push(s.past[k].clone()),
-            _ => {}
+        if certifies_job(&s.past[k]) {
+            kept.push(s.past[k].clone());
         }
         k += 1;
     }
@@ -770,12 +806,17 @@ fn forget_open(s: &mut State) {
 
 /// Stops the certification for the call's own run: the call is settled, and
 /// no Result of a Race waits for it under R2.2 criterion 23.
-#[ensures(true)]
-fn stop_own_certificate(call: &Call, effects: &mut Vec<Effect>) {
-    match call.cert {
-        Some(Run::Own) => effects.push(Effect::CancelCertificate { rid: call.rid, run: Run::Own }),
-        _ => {}
+/// Nothing is kept of it: what stays of the call for the Results of its Race
+/// has no certification that the shell has stopped.
+#[ensures(result.goal == call.goal && result.rid == call.rid && result.race == call.race
+    && result.racer == call.racer && result.place == call.place && result.pass == call.pass)]
+fn stop_own_certificate(call: Call, effects: &mut Vec<Effect>) -> Call {
+    let mut call = call;
+    if certifies_run(&call, Run::Own) {
+        effects.push(Effect::CancelCertificate { rid: call.rid, run: Run::Own });
+        call.cert = None;
     }
+    call
 }
 
 /// The call without its Race, to be run on the local machine. A local member
@@ -784,7 +825,7 @@ fn stop_own_certificate(call: &Call, effects: &mut Vec<Effect>) {
 fn at_home(call: Call) -> Call {
     let (place, cert) = match (call.racer, call.cert) {
         (Racer::Running, _) => (Place::Local, None),
-        (Racer::Awaiting, Some(Run::Own)) => (Place::Certifying, Some(Run::Own)),
+        (Racer::Awaiting, Some(cert)) if cert.run == Run::Own => (Place::Certifying, Some(cert)),
         _ => (Place::Queued, None),
     };
     Call { place, cert, race: no_race(), answered: false, racer: Racer::Off, ..call }
@@ -809,7 +850,7 @@ pub fn fall_back(s: &mut State, effects: &mut Vec<Effect>) {
             if s.calls[k].place == Place::Remote {
                 let call = s.calls.remove(k);
                 stop_racer(s, call.racer, call.rid, effects);
-                stop_own_certificate(&call, effects);
+                let call = stop_own_certificate(call, effects);
                 effects.push(Effect::Answer { rid: call.rid, reply: reply_of(outcome_of(&call)) });
                 remember(s, call, End::Fallback);
             } else {
@@ -912,7 +953,7 @@ fn end_overdue(s: &mut State, now: Time, effects: &mut Vec<Effect>) {
                 }
                 _ => {}
             }
-            stop_own_certificate(&call, effects);
+            let call = stop_own_certificate(call, effects);
             effects.push(Effect::Answer { rid: call.rid, reply: reply_of(outcome_of(&call)) });
             remember(s, call, End::GoalDeadline);
             ended = add(ended, 1);
@@ -1054,7 +1095,7 @@ fn give_up(s: &mut State, k: usize, effects: &mut Vec<Effect>) {
     let call = s.calls.remove(k);
     cancel_jobs(&call, effects);
     stop_racer(s, call.racer, call.rid, effects);
-    stop_own_certificate(&call, effects);
+    let call = stop_own_certificate(call, effects);
     effects.push(Effect::Answer { rid: call.rid, reply: reply_of(outcome_of(&call)) });
     remember(s, call, End::Settled);
 }
@@ -1104,7 +1145,9 @@ fn win(mut s: State, k: usize, label: Label, effects: &mut Vec<Effect>) -> State
     // Nothing that a certification still gives matters: it is not one that
     // R2.2 criterion 23 keeps.
     match (label, call.cert) {
-        (Label::ProvedStandalone, Some(run)) => effects.push(Effect::CancelCertificate { rid: call.rid, run }),
+        (Label::ProvedStandalone, Some(cert)) => {
+            effects.push(Effect::CancelCertificate { rid: call.rid, run: cert.run })
+        }
         _ => {}
     }
     effects.push(Effect::Answer { rid: call.rid, reply: Reply::Valid });
@@ -1120,7 +1163,7 @@ fn win(mut s: State, k: usize, label: Label, effects: &mut Vec<Effect>) -> State
 #[ensures((^s).goals == s.goals && (^s).verdicts == s.verdicts && (^s).phase == s.phase
     && (^s).local_running == s.local_running)]
 #[ensures((^s).calls@.len() >= s.calls@.len())]
-fn answer_or_certify(s: &mut State, call: Call, outcome: Outcome, effects: &mut Vec<Effect>) {
+fn answer_or_certify(s: &mut State, call: Call, outcome: Outcome, now: Time, effects: &mut Vec<Effect>) {
     let unchecked = match outcome {
         Outcome::Unchecked => true,
         _ => false,
@@ -1129,7 +1172,10 @@ fn answer_or_certify(s: &mut State, call: Call, outcome: Outcome, effects: &mut 
         let rid = call.rid;
         let mut call = call;
         call.place = Place::Certifying;
-        call.cert = Some(Run::Own);
+        // It starts at this step: the acceptance of the Result, or the read
+        // of the Result_Cache entry.
+        let by = deadlines(cert_start(now, None), s.config.cert_limits);
+        call.cert = Some(Certification { run: Run::Own, by, proved: false });
         let local = !holds(&s.routes.escalated, call.goal);
         s.calls.push(call);
         effects.push(Effect::Certify { rid, run: Run::Own, local });
@@ -1199,7 +1245,7 @@ fn needs_certificate(certify: bool, outcome: Outcome) -> bool {
 #[ensures(result.state.goals == s.goals)]
 #[ensures(forall<w> crate::verdict::recorded(s.verdicts.entries@, w)
     ==> crate::verdict::recorded(result.state.verdicts.entries@, w))]
-fn conclude_local(mut s: State, k: usize, evidence: Evidence) -> Step<State, Effect> {
+fn conclude_local(mut s: State, k: usize, evidence: Evidence, now: Time) -> Step<State, Effect> {
     let mut effects = Vec::new();
     let rid = s.calls[k].rid;
     let ctx = context(s.config.clone(), evidence);
@@ -1215,7 +1261,7 @@ fn conclude_local(mut s: State, k: usize, evidence: Evidence) -> Step<State, Eff
                 Outcome::Timeout if call.pass == Pass::Fast && s.config.portfolio > 0 => s.timeouts.push(call.goal),
                 _ => {}
             }
-            answer_or_certify(&mut s, call, outcome, &mut effects);
+            answer_or_certify(&mut s, call, outcome, now, &mut effects);
         }
     }
     Step { state: s, effects, action: TlaAction::LocalExit, log: logged(rid, decision) }
@@ -1240,7 +1286,8 @@ fn conclude_racer(mut s: State, k: usize, evidence: Evidence, now: Time) -> Step
             let outcome = outcome_without_proof(other);
             if needs_certificate(s.config.certify, outcome) {
                 s.calls[k].racer = Racer::Awaiting;
-                start_certificate(&mut s, k, Run::Own, &mut effects);
+                let by = deadlines(cert_start(now, None), s.config.cert_limits);
+                start_certificate(&mut s, k, Run::Own, by, &mut effects);
             } else {
                 s.calls[k].racer = Racer::Ended(outcome);
                 if s.config.stop_on_invalid && is_standalone_invalid(outcome) {
@@ -1266,11 +1313,11 @@ fn is_standalone_invalid(outcome: Outcome) -> bool {
 #[requires(k@ < s.calls@.len())]
 #[ensures((^s).goals == s.goals && (^s).verdicts == s.verdicts && (^s).phase == s.phase)]
 #[ensures((^s).calls@.len() == s.calls@.len())]
-fn start_certificate(s: &mut State, k: usize, run: Run, effects: &mut Vec<Effect>) {
+fn start_certificate(s: &mut State, k: usize, run: Run, by: Deadlines, effects: &mut Vec<Effect>) {
     match s.calls[k].cert {
         Some(_) => {}
         None => {
-            s.calls[k].cert = Some(run);
+            s.calls[k].cert = Some(Certification { run, by, proved: false });
             let local = !holds(&s.routes.escalated, s.calls[k].goal);
             effects.push(Effect::Certify { rid: s.calls[k].rid, run, local });
         }
@@ -1306,11 +1353,18 @@ fn conclude_job(mut s: State, k: usize, j: usize, evidence: Evidence, facts: Rem
     let ctx = context(s.config.clone(), evidence);
     let decision = decide(evidence, &ctx, Some(facts));
     let policy = if s.config.stop_on_invalid { Policy::Stop } else { Policy::Continue };
-    let what = job_end(decision, s.config.certify);
+    // The certification start of a Result of a Race is at the latest the
+    // Race deadline (P5.1.5).
+    let by = deadlines(cert_start(now, Some(s.calls[k].race.deadline)), s.config.cert_limits);
+    let joins = match s.calls[k].cert {
+        Some(_) => true,
+        None => false,
+    };
     let going = match s.calls[k].race.end {
         None => true,
         Some(_) => false,
     };
+    let what = job_end(decision, s.config.certify && may_certify(!going, joins, by, now));
     s.calls[k].race = on_job_end(s.calls[k].race.clone(), j, what, policy, now);
     s.calls[k].answered = true;
     match s.calls[k].race.end {
@@ -1330,7 +1384,7 @@ fn conclude_job(mut s: State, k: usize, j: usize, evidence: Evidence, facts: Rem
         }
         None => {
             match what {
-                JobEnd::NeedsCertificate => start_certificate(&mut s, k, Run::Job(j as u64), &mut effects),
+                JobEnd::NeedsCertificate => start_certificate(&mut s, k, Run::Job(j as u64), by, &mut effects),
                 _ => {}
             }
             go_on(&mut s, k, now, &mut effects);
@@ -1369,31 +1423,6 @@ fn conclude_late(mut s: State, k: usize, j: usize, evidence: Evidence, facts: Re
     Step { state: s, effects: Vec::new(), action: TlaAction::RemoteResult, log: logged_late(rid, decision) }
 }
 
-/// The certification for a call that has no Race gave this label.
-#[requires(k@ < s.calls@.len())]
-#[ensures(result.state.goals == s.goals)]
-#[ensures(forall<w> crate::verdict::recorded(s.verdicts.entries@, w)
-    ==> crate::verdict::recorded(result.state.verdicts.entries@, w))]
-fn certified_run(mut s: State, k: usize, label: Label) -> Step<State, Effect> {
-    let mut effects = Vec::new();
-    let rid = s.calls[k].rid;
-    let mut log = Vec::new();
-    match label {
-        // The second route to a proof label (R7.1 criterion 3).
-        Label::Certified => {
-            log.push(LogEntry::Certified { call: rid });
-            s = win(s, k, Label::Certified, &mut effects);
-        }
-        other => {
-            let outcome = without_proof(other);
-            s.calls.remove(k);
-            effects.push(Effect::Answer { rid, reply: reply_of(outcome) });
-            log.push(LogEntry::Lost { call: rid, outcome });
-        }
-    }
-    Step { state: s, effects, action: TlaAction::Certificate, log }
-}
-
 /// The outcome of a checker run that gave no certificate. A checker run
 /// never gives proved-standalone.
 fn without_proof(label: Label) -> Outcome {
@@ -1403,34 +1432,172 @@ fn without_proof(label: Label) -> Outcome {
     }
 }
 
-/// The certification for a call with a Race gave this label: it is that of
-/// every Result of the Race, and of the local member, that awaited one.
+/// The certification of a call ended with a non-proof outcome. With a Race,
+/// it is the outcome of every Result of the Race, and of the local member,
+/// that awaited one, and the Race goes on; otherwise why3find gets its
+/// answer.
+#[requires(k@ < s.calls@.len())]
+#[ensures((^s).goals == s.goals && (^s).verdicts == s.verdicts && (^s).phase == s.phase)]
+fn not_certified(s: &mut State, k: usize, outcome: Outcome, now: Time, effects: &mut Vec<Effect>) {
+    if s.calls[k].place != Place::Remote {
+        let call = s.calls.remove(k);
+        effects.push(Effect::Answer { rid: call.rid, reply: reply_of(outcome) });
+        return;
+    }
+    s.calls[k].cert = None;
+    s.calls[k].race = label_awaiting(s.calls[k].race.clone(), Label::NonProof(outcome), now);
+    match s.calls[k].racer {
+        Racer::Awaiting => s.calls[k].racer = Racer::Ended(outcome),
+        _ => {}
+    }
+    go_on(s, k, now, effects);
+}
+
+/// The certification for a call gave this label.
 #[requires(k@ < s.calls@.len())]
 #[ensures(result.state.goals == s.goals)]
 #[ensures(forall<w> crate::verdict::recorded(s.verdicts.entries@, w)
     ==> crate::verdict::recorded(result.state.verdicts.entries@, w))]
-fn certified_race(mut s: State, k: usize, label: Label, now: Time) -> Step<State, Effect> {
+fn certified(mut s: State, k: usize, label: Label, now: Time) -> Step<State, Effect> {
     let mut effects = Vec::new();
     let rid = s.calls[k].rid;
     let mut log = Vec::new();
-    s.calls[k].cert = None;
-    s.calls[k].race = label_awaiting(s.calls[k].race.clone(), label, now);
     match label {
+        // The second route to a proof label (R7.1 criterion 3).
         Label::Certified => {
             log.push(LogEntry::Certified { call: rid });
+            s.calls[k].race = label_awaiting(s.calls[k].race.clone(), label, now);
             s = win(s, k, Label::Certified, &mut effects);
         }
         other => {
             let outcome = without_proof(other);
             log.push(LogEntry::Lost { call: rid, outcome });
-            match s.calls[k].racer {
-                Racer::Awaiting => s.calls[k].racer = Racer::Ended(outcome),
-                _ => {}
-            }
-            go_on(&mut s, k, now, &mut effects);
+            not_certified(&mut s, k, outcome, now, &mut effects);
         }
     }
     Step { state: s, effects, action: TlaAction::Certificate, log }
+}
+
+/// The label that the certification `cert` gives, from what the shell
+/// established. It is certified only if the proofs came by the proof
+/// deadline and the checker's outcome and the storage by the certification
+/// deadline (R5.3 criterion 17).
+#[ensures(result == Label::Certified ==> cert.proved && now@ <= cert.by.label@ && crate::verdict::certifies(facts))]
+#[ensures(result != Label::ProvedStandalone)]
+fn certificate_label(cert: Certification, facts: CheckFacts, now: Time) -> Label {
+    if cert.proved {
+        label_from_checker_output(facts, now, cert.by.label)
+    } else {
+        Label::NonProof(Outcome::Unchecked)
+    }
+}
+
+/// The certification that goes on for the call can still take the proofs for
+/// `run`: those that come after its proof deadline are discarded (R5.1
+/// criterion 6).
+fn takes_proofs(call: &Call, run: Run, now: Time) -> bool {
+    match call.cert {
+        Some(cert) => certifies_run(call, run) && !cert.proved && now <= cert.by.proof,
+        None => false,
+    }
+}
+
+/// The call with the proofs of its certification.
+#[ensures(result.goal == call.goal && result.rid == call.rid)]
+fn with_proofs(call: Call) -> Call {
+    let cert = match call.cert {
+        Some(cert) => Some(Certification { proved: true, ..cert }),
+        None => None,
+    };
+    Call { cert, ..call }
+}
+
+/// The shell obtained the proofs that a certification needs. In time they go
+/// to the pinned checker.
+#[ensures(result.state.goals == s.goals && result.state.verdicts == s.verdicts)]
+fn proofs_came(mut s: State, rid: CallId, run: Run, now: Time) -> Step<State, Effect> {
+    let mut effects = Vec::new();
+    match find_call(&s.calls, rid) {
+        Some(k) if takes_proofs(&s.calls[k], run, now) => {
+            let call = with_proofs(s.calls[k].clone());
+            s.calls[k] = call;
+        }
+        _ => match find_call(&s.past, rid) {
+            Some(k) if takes_proofs(&s.past[k], run, now) => {
+                let call = with_proofs(s.past[k].clone());
+                s.past[k] = call;
+            }
+            _ => return discard(s),
+        },
+    }
+    effects.push(Effect::Check { rid, run });
+    done(s, effects, TlaAction::Proof)
+}
+
+/// The run that the certification of the call is for, and the deadline of it
+/// that has passed, if one has.
+fn overdue_of(call: &Call, now: Time) -> Option<(Run, Overdue)> {
+    match call.cert {
+        Some(cert) => match missed(cert.by, cert.proved, now) {
+            Some(why) => Some((cert.run, why)),
+            None => None,
+        },
+        None => None,
+    }
+}
+
+/// The certifications whose proof deadline has passed without the proofs, or
+/// whose certification deadline has passed, end: their runs are stopped,
+/// their proof Jobs are cancelled, and the Results that waited are unchecked
+/// (R5.1 criteria 4, 6 and 7).
+#[ensures((^s).goals == s.goals && (^s).verdicts == s.verdicts && (^s).phase == s.phase)]
+fn end_certifications(s: &mut State, now: Time, effects: &mut Vec<Effect>, log: &mut Vec<LogEntry>) {
+    let _old = snapshot! { *s };
+    let mut k = 0;
+    #[invariant(s.goals == _old.goals && s.verdicts == _old.verdicts && s.phase == _old.phase)]
+    while k < s.calls.len() {
+        match overdue_of(&s.calls[k], now) {
+            Some((run, why)) => {
+                let call = s.calls[k].rid;
+                effects.push(Effect::CancelCertificate { rid: call, run });
+                log.push(LogEntry::Uncertified { call, run, why, late: false });
+                let before = s.calls.len();
+                not_certified(s, k, Outcome::Unchecked, now, effects);
+                // It stays for what its Race still has.
+                if s.calls.len() == before {
+                    k += 1;
+                }
+            }
+            None => k += 1,
+        }
+    }
+    let past = end_past(&s.past, now, effects, log);
+    s.past = past;
+}
+
+/// `past` without the certifications whose deadline has passed.
+#[ensures(true)]
+fn end_past(past: &Vec<Call>, now: Time, effects: &mut Vec<Effect>, log: &mut Vec<LogEntry>) -> Vec<Call> {
+    let mut kept = Vec::new();
+    let mut k = 0;
+    #[invariant(k@ <= past@.len())]
+    while k < past.len() {
+        let mut call = past[k].clone();
+        match overdue_of(&call, now) {
+            Some((run, why)) => {
+                effects.push(Effect::CancelCertificate { rid: call.rid, run });
+                log.push(LogEntry::Uncertified { call: call.rid, run, why, late: true });
+                call.cert = None;
+                call.race = label_awaiting(call.race, Label::NonProof(Outcome::Unchecked), now);
+                if leaves_something(&call) {
+                    kept.push(call);
+                }
+            }
+            None => kept.push(call),
+        }
+        k += 1;
+    }
+    kept
 }
 
 /// The Race deadline of a call has passed (R2.2 criteria 12 and 13): what is
@@ -1686,7 +1853,7 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
             }
             Step { state: s, effects, action: TlaAction::PrintFacts, log }
         }
-        Input::CacheHit { rid, evidence, remote, .. } => {
+        Input::CacheHit { now, rid, evidence, remote } => {
             let k = match find_call(&s.calls, rid) {
                 Some(k) => k,
                 None => return discard(s),
@@ -1722,7 +1889,7 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
                             None => {}
                         }
                     }
-                    answer_or_certify(&mut s, call, outcome, &mut effects);
+                    answer_or_certify(&mut s, call, outcome, now, &mut effects);
                     log.push(LogEntry::Lost { call: rid, outcome });
                     Step { state: s, effects, action: TlaAction::CacheHit, log }
                 }
@@ -1741,7 +1908,7 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
             if member {
                 conclude_racer(s, k, evidence, now)
             } else {
-                conclude_local(s, k, evidence)
+                conclude_local(s, k, evidence, now)
             }
         }
         Input::RemoteResult {
@@ -1815,7 +1982,7 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
             }
             let mut call = call;
             match call.cert {
-                Some(run) => effects.push(Effect::CancelCertificate { rid, run }),
+                Some(cert) => effects.push(Effect::CancelCertificate { rid, run: cert.run }),
                 None => {}
             }
             call.cert = None;
@@ -1838,25 +2005,28 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
             fall_back(&mut s, &mut effects);
             done(s, effects, TlaAction::ClusterLost)
         }
+        Input::Proof { now, rid, run } => proofs_came(s, rid, run, now),
         Input::Certificate { now, rid, run, facts } => {
-            let label = label_from_checker_output(facts);
             match find_call(&s.calls, rid) {
                 Some(k) => {
-                    if s.calls[k].cert == Some(run) {
-                        return match s.calls[k].place {
-                            Place::Remote => certified_race(s, k, label, now),
-                            _ => certified_run(s, k, label),
-                        };
+                    if certifies_run(&s.calls[k], run) {
+                        if let Some(cert) = s.calls[k].cert {
+                            let label = certificate_label(cert, facts, now);
+                            return certified(s, k, label, now);
+                        }
                     }
                 }
                 None => {}
             }
             match find_call(&s.past, rid) {
                 Some(k) => {
-                    if s.past[k].cert != Some(run) {
-                        return discard(s);
+                    if certifies_run(&s.past[k], run) {
+                        if let Some(cert) = s.past[k].cert {
+                            let label = certificate_label(cert, facts, now);
+                            return certified_late(s, k, label, now);
+                        }
                     }
-                    certified_late(s, k, label, now)
+                    discard(s)
                 }
                 None => discard(s),
             }
@@ -1869,14 +2039,16 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
             done(s, effects, TlaAction::Heartbeat)
         }
         Input::Tick { now } => {
+            let mut log = Vec::new();
             end_overdue(&mut s, now, &mut effects);
+            end_certifications(&mut s, now, &mut effects, &mut log);
             if s.cluster {
                 // A silent Coordinator is a lost Cluster (R1.6 criterion 4).
                 let limit = s.config.silence_limit;
                 if limit > 0 && now > s.heard && now - s.heard > limit {
                     effects.push(Effect::LeaveCluster);
                     fall_back(&mut s, &mut effects);
-                    return done(s, effects, TlaAction::ClusterLost);
+                    return Step { state: s, effects, action: TlaAction::ClusterLost, log };
                 }
                 if now >= s.beat && now - s.beat >= s.config.beat_period {
                     s.beat = now;
@@ -1884,7 +2056,7 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
                 }
             }
             close_races(&mut s, now, &mut effects);
-            done(s, effects, TlaAction::Tick)
+            Step { state: s, effects, action: TlaAction::Tick, log }
         }
         Input::Why3findDone { .. } => {
             s.phase = Phase::Finished;

@@ -37,6 +37,7 @@ use std::{
 use dp_core::{
     cache_key::{self, LookupFields, Validation, ValidationFacts},
     calibration,
+    certification::{Limits, Overdue},
     frontend::{self, CallId, Effect, Evidence, Input, Reply, Run, State},
     labels::{Outcome, ProverAnswer},
     machine::{LogEntry, Machine},
@@ -182,6 +183,10 @@ pub struct Config {
     /// Every reported proof needs a certificate, also one of an
     /// Unpatched_Solver (R5.5). Only with certification.
     pub certify_all: bool,
+    /// The time from the start of a certification to its proof deadline
+    /// (`<TBD-14>`), and from there to its certification deadline
+    /// (`<TBD-15>`); zero: no such deadline.
+    pub cert_limits: (Duration, Duration),
     /// The fallback option is `unresolved` (R1.6 criterion 6).
     pub fallback_unresolved: bool,
     /// The invalid-answer policy is `stop` (R2.2 criterion 16).
@@ -497,9 +502,14 @@ enum CertStage {
     /// The proof producer runs: on a Worker (`job`, until `deadline`) or on
     /// this machine (`run`).
     Producing { run: Option<u64>, job: Option<String>, deadline: u64 },
+    /// The proof came, and the machine was asked whether it came in time.
+    Proved { proof: Vec<u8> },
     /// The checker runs on the certificate.
     Checking { run: u64, proof: Vec<u8>, checker_hash: Hash },
 }
+
+/// A certification between two stages.
+const NO_STAGE: CertStage = CertStage::Producing { run: None, job: None, deadline: 0 };
 
 /// One certification of the Goal of a call.
 struct Cert {
@@ -1285,6 +1295,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 Ok(())
             }
             Effect::Certify { rid, run, local } => self.cert_begin(rid, run, local),
+            Effect::Check { rid, run } => self.cert_check(rid, run),
             Effect::CancelCertificate { rid, run } => {
                 self.cert_abort(rid, run);
                 Ok(())
@@ -1444,7 +1455,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
         match stored {
             Some(stored) => {
                 *self.cert_sources.entry("from the store").or_insert(0) += 1;
-                self.cert_check(cert, stored.proof)
+                self.cert_proved(cert, stored.proof)
             }
             None => {
                 self.cert_produce(&mut cert, !local && self.coordinator().is_some())?;
@@ -1505,7 +1516,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
         // A proof at the size limit may be cut short; it is not taken.
         let limit = self.certification.as_ref().map_or(dp_cert::PROOF_LIMIT as usize, |c| c.proof_limit);
         match output.as_deref().filter(|o| o.len() < limit).and_then(dp_cert::extract_proof) {
-            Some(proof) => self.cert_check(cert, proof),
+            Some(proof) => self.cert_proved(cert, proof),
             None => {
                 let said = String::from_utf8_lossy(output.as_deref().unwrap_or_default());
                 let said: String = said.trim().chars().take(200).collect();
@@ -1523,8 +1534,9 @@ impl<E: Env, W: Why3find> Session<E, W> {
         }
     }
 
-    /// Starts the pinned checker on a certificate.
-    fn cert_check(&mut self, mut cert: Cert, proof: Vec<u8>) -> Result<(), SessionError> {
+    /// The proof of a certification is there. The machine decides whether it
+    /// came in time, and then has it checked.
+    fn cert_proved(&mut self, mut cert: Cert, proof: Vec<u8>) -> Result<(), SessionError> {
         let Some(certification) = self.certification.clone() else {
             self.cert_finish(cert);
             return Ok(());
@@ -1543,6 +1555,25 @@ impl<E: Env, W: Why3find> Session<E, W> {
         }
         cert.facts.produced = true;
         cert.facts.complete = !dp_cert::has_trusted_step(&proof);
+        let now = self.now();
+        self.inputs.push_back((Input::Proof { now, rid: cert.call, run: cert.asked_by }, None));
+        cert.stage = CertStage::Proved { proof };
+        self.certs.push(cert);
+        Ok(())
+    }
+
+    /// Starts the pinned checker on the proof of a certification.
+    fn cert_check(&mut self, call: CallId, asked_by: Run) -> Result<(), SessionError> {
+        let (Some(certification), Some(at)) = (
+            self.certification.clone(),
+            self.certs.iter().position(|c| {
+                c.call == call && c.asked_by == asked_by && matches!(c.stage, CertStage::Proved { .. })
+            }),
+        ) else {
+            return Ok(());
+        };
+        let mut cert = self.certs.remove(at);
+        let CertStage::Proved { proof } = std::mem::replace(&mut cert.stage, NO_STAGE) else { unreachable!() };
         // The checker binary is hashed as it is about to run.
         let Ok((exe, checker_hash)) = self.env.solver_binary(&certification.ethos) else {
             self.cert_finish(cert);
@@ -1575,11 +1606,13 @@ impl<E: Env, W: Why3find> Session<E, W> {
         let Some(at) = self.certs.iter().position(|c| match &c.stage {
             CertStage::Producing { run: r, .. } => *r == Some(run),
             CertStage::Checking { run: r, .. } => *r == run,
+            CertStage::Proved { .. } => false,
         }) else {
             return Ok(());
         };
         let mut cert = self.certs.remove(at);
-        match std::mem::replace(&mut cert.stage, CertStage::Producing { run: None, job: None, deadline: 0 }) {
+        match std::mem::replace(&mut cert.stage, NO_STAGE) {
+            CertStage::Proved { .. } => unreachable!("no run of this stage"),
             CertStage::Producing { .. } => {
                 *self.cert_sources.entry("produced here").or_insert(0) += 1;
                 self.cert_produced(cert, (!done.timed_out).then_some(done.output))
@@ -1588,7 +1621,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 // What the checker did is read by the checker-output table
                 // of the TCB_Document. An acceptance with steps taken on
                 // trust is an acceptance of a certificate that is not
-                // complete: checked-incomplete, and nothing is stored.
+                // complete: checked-incomplete. Either is stored (R5.4
+                // criterion 1).
                 let outcome = if done.timed_out {
                     dp_cert::CheckerOutcome::Reject
                 } else {
@@ -1610,7 +1644,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     );
                 }
                 if let (true, Some(certification)) =
-                    (outcome == dp_cert::CheckerOutcome::Accept, self.certification.clone())
+                    (cert.facts.accepted, self.certification.clone())
                 {
                     let certificate = dp_cert::Certificate {
                         goal: cert.goal.clone(),
@@ -1628,8 +1662,10 @@ impl<E: Env, W: Why3find> Session<E, W> {
                             cert.facts.stored = true;
                             self.stored.insert(cert_key(cert.call, cert.asked_by), content);
                             // For later Sessions: the certificate of this print.
-                            let index = self.cert_index(cert.task_hash);
-                            let _ = self.env.write_file(&index, content.to_hex().as_bytes());
+                            if cert.facts.complete {
+                                let index = self.cert_index(cert.task_hash);
+                                let _ = self.env.write_file(&index, content.to_hex().as_bytes());
+                            }
                         }
                         Err(e) => {
                             eprintln!("dp-frontend: goal {}: the certificate could not be stored: {e}", cert.gid)
@@ -1699,6 +1735,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     self.trace.send(&mut self.env, *peer, &Message::Cancel { job_id });
                 }
             }
+            CertStage::Proved { .. } => {}
             CertStage::Checking { run, .. } => self.env.kill(run),
         }
     }
@@ -1950,6 +1987,24 @@ impl<E: Env, W: Why3find> Session<E, W> {
         first
     }
 
+    /// A certification ended at one of its deadlines: the runs that waited
+    /// for it are unchecked (R5.1 criteria 4 and 7).
+    fn uncertified(&mut self, call: CallId, run: Run, why: Overdue, late: bool) {
+        *self.counts.entry(if late { "late unchecked" } else { "unchecked" }.to_string()).or_insert(0) += 1;
+        let _ = self.certified_run(call, run);
+        let Some(gid) = self.call(call).map(|c| c.gid.clone()) else { return };
+        eprintln!(
+            "dp-frontend: goal {gid}: labelled unchecked: {}",
+            match why {
+                Overdue::Proof => "the target proof is missing at the proof deadline",
+                Overdue::Label => "no checked and stored certificate at the certification deadline",
+            }
+        );
+        if let (Some(goal), false) = (self.goals.get_mut(&gid), late) {
+            goal.outcomes.push(Outcome::Unchecked);
+        }
+    }
+
     /// Acts on what the machine decided about a run: counts, the record
     /// file, the legacy-cache set and the Result_Cache.
     fn logged(&mut self, entry: LogEntry, input: &Input, finished: &Option<Finished>) -> Result<(), SessionError> {
@@ -1958,6 +2013,10 @@ impl<E: Env, W: Why3find> Session<E, W> {
             LogEntry::Classified { hard, .. } => {
                 self.classified.0 += 1;
                 self.classified.1 += u64::from(hard);
+                return Ok(());
+            }
+            LogEntry::Uncertified { call, run, why, late } => {
+                self.uncertified(call, run, why, late);
                 return Ok(());
             }
             LogEntry::Proved { call } => (call, Some(Label::ProvedStandalone), "proved-standalone".to_string()),
@@ -1998,9 +2057,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
                         goal.certificate = content;
                     }
                 }
-                // checked-incomplete when the checker accepted and the
-                // certificate has a trusted step or is not stored (R7.2
-                // criterion 5).
+                // checked-incomplete when the checker accepted with a step
+                // taken on trust (R7.2 criterion 5).
                 Some(Label::NonProof(outcome)) if !late => goal.outcomes.push(outcome),
                 _ => {}
             }
@@ -2515,9 +2573,10 @@ impl<E: Env, W: Why3find> Session<E, W> {
         self.measure_start()?;
         // Deadlines of races and of Goals, heartbeats and the Coordinator's
         // silence are checked regularly in a Session with a Cluster, also
-        // after it has lost it: the deadline of a Goal stays.
+        // after it has lost it: the deadline of a Goal stays. A
+        // certification has deadlines in every Session.
         let now = self.now();
-        if self.address.is_some() && now - self.last_tick >= self.tick_period {
+        if (self.address.is_some() || !self.certs.is_empty()) && now - self.last_tick >= self.tick_period {
             self.last_tick = now;
             self.inputs.push_back((Input::Tick { now }, None));
         }
@@ -2719,6 +2778,10 @@ impl<E: Env, W: Why3find> Session<E, W> {
             beat_period: beat,
             certify,
             certify_all: config.certify_all && certify,
+            cert_limits: Limits {
+                proof: config.cert_limits.0.as_micros() as u64,
+                check: config.cert_limits.1.as_micros() as u64,
+            },
             fallback_unresolved: config.fallback_unresolved,
             stop_on_invalid: config.stop_on_invalid,
             unpatched,

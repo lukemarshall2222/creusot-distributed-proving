@@ -47,6 +47,8 @@ certification  = "[certification]" *cert-key
 cert-key       = "enabled" "=" boolean                ; DP_CERTIFY
                / "certify_all" "=" boolean            ; only with enabled; DP_CERTIFY_ALL (on, off)
                / "check_seconds" "=" time             ; positive; DP_CHECK_SECONDS
+               / "proof_deadline_seconds" "=" time    ; 0: none; DP_PROOF_DEADLINE_SECONDS
+               / "label_deadline_seconds" "=" time    ; from the proof deadline on, which it needs; 0: none; DP_LABEL_DEADLINE_SECONDS
                / "proof_megabytes" "=" integer        ; 1 to 4096; DP_PROOF_MEGABYTES
 
 portfolio      = "[portfolio]" *portfolio-key

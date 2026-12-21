@@ -208,6 +208,14 @@ pub struct CertificationOptions {
     /// The time limit of one run of the checker, in seconds. Without it
     /// the limit follows from the time limit of the prover call.
     pub check_seconds: Option<f64>,
+    /// How long after a Result needs a certificate its proofs are there
+    /// (R5.1, the proof deadline), in seconds. Without it, or with zero,
+    /// there is no such deadline, and none for the label.
+    pub proof_deadline_seconds: Option<f64>,
+    /// How long after the proof deadline the Result has its label (the
+    /// certification deadline), in seconds. Without it, or with zero, there
+    /// is no such deadline.
+    pub label_deadline_seconds: Option<f64>,
     /// The largest certificate that the Session takes, in megabytes.
     pub proof_megabytes: Option<u64>,
 }
@@ -341,6 +349,8 @@ impl ProjectConfig {
             ("enabled", flag(c.enabled)),
             ("certify_all", flag(c.certify_all)),
             ("check_seconds", c.check_seconds.map(time)),
+            ("proof_deadline_seconds", c.proof_deadline_seconds.map(time)),
+            ("label_deadline_seconds", c.label_deadline_seconds.map(time)),
             ("proof_megabytes", number(c.proof_megabytes)),
         ]);
         let p = &self.portfolio;
@@ -400,6 +410,8 @@ impl ProjectConfig {
             ("local.fast_pass_seconds", config.local.fast_pass_seconds),
             ("portfolio.race_seconds", config.portfolio.race_seconds),
             ("certification.check_seconds", config.certification.check_seconds),
+            ("certification.proof_deadline_seconds", config.certification.proof_deadline_seconds),
+            ("certification.label_deadline_seconds", config.certification.label_deadline_seconds),
         ] {
             if value.is_some_and(|v| !v.is_finite() || !(0.0..=86_400.0).contains(&v)) {
                 let key = name.rsplit('.').next().unwrap_or(name);

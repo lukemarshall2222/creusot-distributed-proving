@@ -1,0 +1,15 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_both": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_deref_Vec_u64_Global": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_elim_Err": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_elim_Ok": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_extended_problem": { "prover": "alt-ergo", "time": 0.026 },
+      "vc_new_u64": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_texts": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_with_assertions": { "prover": "alt-ergo", "time": 0.01 }
+    }
+  }
+}

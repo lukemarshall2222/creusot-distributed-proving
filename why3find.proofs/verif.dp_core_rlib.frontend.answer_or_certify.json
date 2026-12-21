@@ -3,6 +3,8 @@
   "proofs": {
     "Coma": {
       "vc_answer_or_certify": { "prover": "alt-ergo", "time": 0.041 },
+      "vc_cert_start": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_deadlines'0": { "prover": "alt-ergo", "time": 0.011 },
       "vc_holds": { "prover": "alt-ergo", "time": 0.011 },
       "vc_push_Call": { "prover": "alt-ergo", "time": 0.011 },
       "vc_push_Effect": { "prover": "alt-ergo", "time": 0.013 },

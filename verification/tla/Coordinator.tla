@@ -29,8 +29,15 @@
    the proof strategy. What an outcome says is not modelled, but whether there
    is one: a Race that ends without a winner gives a Verdict without a proof.
 
-   Certification is one step here, which says whether a Result that needs a
-   certificate gets a proof label; its parts come with task 21.4.
+   Certification (R5.1, R5.3 and R5.4). A Goal has one certification at a time,
+   which answers every Result of its Race that awaits one: its proofs are
+   produced, the checker accepts them, the certificate is stored, and the
+   Results get their label. What is proved and checked is not modelled, but
+   whether each part ends well; a part that does not ends the certification
+   without a proof label. Its clock is the Goal's, and its two deadlines are
+   there. A certification starts at the acceptance of a Result, which is at the
+   latest the Race deadline (P5.1.5): after that deadline a Race goes on only
+   while a certification does, and a Result that still comes joins it.
 
    Not modelled: the machine of the Front_End as a member of a Race, Lemma
    traffic (27.1), a registry that does not list a connected Worker any more
@@ -89,6 +96,12 @@ CONSTANTS
   \* deadline goes first where both come.
   \* @type: Int;
   RaceDeadline,
+  \* The proof deadline, in ticks since the certification start (TBD-14), and
+  \* the certification deadline, in ticks since the proof deadline (TBD-15).
+  \* @type: Int;
+  ProofDeadline,
+  \* @type: Int;
+  CertDeadline,
   \* What a solver can answer: "proof", a proof with a label of its own;
   \* "uncertified", a proof that needs a certificate; "invalid", which no Lemma
   \* had a part in; "noproof", everything else.
@@ -110,6 +123,7 @@ ASSUME Fallback \in {"local", "unresolved"}
 ASSUME Deadline > 0 /\ MaxIncarnation > 0 /\ MaxJobs > 0 /\ Retries >= 0
 ASSUME Registered \subseteq Workers
 ASSUME Members \in 1..MaxJobs /\ RaceSizes \subseteq 1..Members /\ MaxOpen > 0 /\ RaceDeadline > 0
+ASSUME ProofDeadline > 0 /\ CertDeadline > 0
 ASSUME Answers \subseteq {"proof", "uncertified", "invalid", "noproof"}
 
 (* Offers that are no Calibration: the prover is not offered, its solver
@@ -144,7 +158,7 @@ NoRun == [j |-> NoJob, a |-> 0]
    @typeAlias: verdict = { label: Str, src: Str, w: WORKER, c: Int };
    @typeAlias: held = { st: Str, w: WORKER, tries: Int, told: Bool };
    @typeAlias: run = { j: $job, a: Int };
-   @typeAlias: race = { st: Str, job: Int -> Str }; *)
+   @typeAlias: race = { st: Str, job: Int -> Str, cert: Str, t: Int, entry: Bool }; *)
 Coordinator_aliases == TRUE
 
 VARIABLES
@@ -170,7 +184,10 @@ VARIABLES
   \* (22). Each of its Jobs is "none", "waiting" (not submitted), "open",
   \* "awaiting" (its Result awaits certification), or over: "outcome" (with a Job
   \* outcome), "notrun" (nobody ran it) or "replaced". When a Race ends, only
-  \* what awaits certification is kept.
+  \* what awaits certification is kept. `cert` is where the certification is:
+  \* "none", "producing" (its proofs), "checking", "accepted" (by the checker) or
+  \* "stored"; `t` the ticks since its start; `entry` whether the
+  \* Certificate_Store has a complete entry for the Goal.
   \* @type: GOAL -> $race;
   race,
   \* The number of the join that the Front_End last heard of; 0 before the
@@ -289,7 +306,7 @@ Open(g) == stage[g] = "escalated" /\ verdict[g] = {}
 
 (* ---- Races *)
 
-NoRace   == [st |-> "none", job |-> [n \in Numbers |-> "none"]]
+NoRace   == [st |-> "none", job |-> [n \in Numbers |-> "none"], cert |-> "none", t |-> 0, entry |-> FALSE]
 Going(g) == race[g].st = "going"
 
 \* @type: ($race, Str) => Set(Int);
@@ -297,7 +314,12 @@ With(r, st) == {n \in Numbers : r.job[n] = st}
 \* @type: ($race, Int, Str) => $race;
 SetJob(r, n, st) == [r EXCEPT !.job = [r.job EXCEPT ![n] = st]]
 \* @type: ($race, Str) => $race;
-Ended(r, st) == [st |-> st, job |-> [n \in Numbers |-> IF r.job[n] = "awaiting" THEN "awaiting" ELSE "none"]]
+Ended(r, st) == [r EXCEPT !.st = st,
+  !.job = [n \in Numbers |-> IF r.job[n] = "awaiting" THEN "awaiting" ELSE "none"]]
+\* What awaited certification got its label, and the certification is over.
+\* @type: $race => $race;
+Labelled(r) == [r EXCEPT !.cert = "none", !.t = 0,
+  !.job = [n \in Numbers |-> IF r.job[n] # "awaiting" THEN r.job[n] ELSE IF r.st = "going" THEN "outcome" ELSE "none"]]
 
 (* The cancellation of a Race: a message for every Job that the Coordinator may
    have (R1.5 criterion 3, R2.2 criterion 12). That can be one that was
@@ -392,8 +414,8 @@ Escalate(g, size) ==
   /\ solving[g] /\ stage[g] = "fast"
   /\ stage' = [stage EXCEPT ![g] = "escalated"]
   /\ IF ~fellBack /\ ClusterOn
-       THEN /\ race' = [race EXCEPT ![g] = [st |-> "going",
-                 job |-> [n \in Numbers |-> IF n <= size THEN "waiting" ELSE "none"]]]
+       THEN /\ race' = [race EXCEPT ![g] = [NoRace EXCEPT !.st = "going",
+                 !.job = [n \in Numbers |-> IF n <= size THEN "waiting" ELSE "none"]]]
             /\ solving' = [solving EXCEPT ![g] = FALSE]
             /\ UNCHANGED verdict
        ELSE /\ race' = [race EXCEPT ![g].st = "fallback"]
@@ -449,7 +471,8 @@ IsOpenJob(j) == j \in JobIds /\ Going(j[1]) /\ race[j[1]].job[j[2]] = "open"
 
 (* A Result from the Cluster for an open Job. A proof label wins the Race
    (R2.2 criterion 8), also after its deadline; a proof that needs a certificate
-   awaits it. A Result with a revoked credential proves nothing (R1.7 criterion
+   awaits it, and starts the certification of the Goal if none goes on (R5.1
+   criterion 1). A Result with a revoked credential proves nothing (R1.7 criterion
    6), and its Job has failed: it is over at the Coordinator, so nobody would run
    it again (R2.2 criterion 24). One for a Job that is not open is late or a copy
    and changes nothing (R1.6 criterion 13, R2.2 criterion 18). *)
@@ -464,7 +487,8 @@ RemoteResult(m, rest) ==
             IN IF m.x = "proof" /\ ~revokedNow
                  THEN EndsWith(g, after, "won", Verdict("proved", "cluster", m.w, m.l), rest)
                ELSE IF m.x = "uncertified" /\ ~revokedNow
-                 THEN GoOn(g, SetJob(race[g], n, "awaiting"), rest)
+                 THEN GoOn(g, [SetJob(race[g], n, "awaiting") EXCEPT !.cert = IF @ = "none" THEN "producing" ELSE @],
+                           rest)
                ELSE IF m.x = "invalid" /\ StopOnInvalid /\ ~revokedNow
                  THEN EndsWith(g, after, "stopped", Verdict("nonproof", "race", NoWorker, 0), rest)
                ELSE GoOn(g, after, rest)
@@ -484,18 +508,50 @@ FrontEndJobNotRun(m, rest) ==
        ELSE net' = rest /\ UNCHANGED <<verdict, race, solving>>
   /\ UNCHANGED <<phase, stage, age, heardJoin, fellBack, knownRevoked, submitted, localProof>>
 
-(* Certification gives a Result its label. One whose Race has ended decides
-   nothing any more (R2.2 criterion 23). *)
-CertificateOf(g, n, x) ==
-  /\ phase = "running" /\ race[g].job[n] = "awaiting"
-  /\ IF ~Going(g)
-       THEN race' = [race EXCEPT ![g] = SetJob(race[g], n, "none")] /\ UNCHANGED <<verdict, solving, net>>
-     ELSE IF x = "proof"
-       THEN EndsWith(g, SetJob(race[g], n, "outcome"), "won", Verdict("proved", "certificate", NoWorker, 0), net)
-     ELSE GoOn(g, SetJob(race[g], n, "outcome"), net)
+(* ---- Certification. Each of these is a step of the shell that it reports to the
+   machine of the Front_End, or that the machine decides. *)
+
+\* @type: (GOAL, Str, Str) => Bool;
+CertGoes(g, from, to) ==
+  /\ phase = "running" /\ race[g].cert = from
+  /\ race' = [race EXCEPT ![g] = [@ EXCEPT !.cert = to, !.entry = @ \/ to = "stored"]]
+  /\ UNCHANGED <<phase, stage, verdict, solving, age, heardJoin, fellBack, knownRevoked, submitted, localProof>>
+  /\ UNCHANGED <<operator, peers, jobs, workers, net, environment>>
+
+(* The target proof and every Lemma proof are there. At the proof deadline the
+   producers were stopped and their Jobs cancelled, so a proof that still comes
+   finds no certification that waits for it (R5.1 criterion 6). *)
+ProofOf(g) == CertGoes(g, "producing", "checking")
+Proof == \E g \in Goals : ProofOf(g)
+(* The pinned checker accepts the certificate, and every binding check passes
+   (R5.3 criterion 4). *)
+CheckerAccepts(g) == CertGoes(g, "checking", "accepted")
+(* The Certificate_Store has written the whole entry (R5.4 criterion 1). *)
+EntryStored(g) == CertGoes(g, "accepted", "stored")
+
+(* Certification gives the Results that await it their label: certified only
+   when the entry is stored (R5.3 criterion 17), and no proof label when a
+   producer gives no proof, the checker rejects or accepts with Trust_Steps, or
+   the storage fails. Where the Race has ended it decides nothing any more (R2.2
+   criterion 23). *)
+CertificateOf(g, x) ==
+  /\ phase = "running" /\ race[g].cert # "none"
+  /\ (x = "proof") = (race[g].cert = "stored")
+  /\ LET r == Labelled(race[g]) IN
+       IF ~Going(g)
+         THEN race' = [race EXCEPT ![g] = r] /\ UNCHANGED <<verdict, solving, net>>
+       ELSE IF x = "proof"
+         THEN EndsWith(g, r, "won", Verdict("proved", "certificate", NoWorker, 0), net)
+       ELSE GoOn(g, r, net)
   /\ UNCHANGED <<phase, stage, age, heardJoin, fellBack, knownRevoked, submitted, localProof>>
   /\ UNCHANGED <<operator, peers, jobs, workers, environment>>
-Certificate == \E g \in Goals, n \in Numbers, x \in {"proof", "noproof"} : CertificateOf(g, n, x)
+Certificate == \E g \in Goals, x \in {"proof", "noproof"} : CertificateOf(g, x)
+
+(* A certification at the time t has missed a deadline: its proofs are missing at
+   the proof deadline, or there is no label at the certification deadline (R5.1
+   criteria 4 and 7). *)
+\* @type: (Str, Int) => Bool;
+Overdue(st, t) == (st = "producing" /\ t >= ProofDeadline) \/ t >= ProofDeadline + CertDeadline
 
 (* why3find withdraws the prover call that the Goal stands for, because
    another call has proved it: no more is asked of the Cluster. For the Goal this
@@ -581,20 +637,30 @@ ClusterLost ==
    this step (R1.5 criterion 9), whatever the Cluster does, and its Race ends
    (R2.2 criterion 22). A Race that reaches its own deadline has its open Jobs
    cancelled (criterion 12), and ends unless a Result awaits certification
-   (criterion 13). Every Goal has its own deadlines, so each has its own ticks. *)
+   (criterion 13). A certification that misses a deadline ends first, and its
+   Results are unchecked: that can end the Race (R5.1 criteria 4 and 7), and the
+   certification of a Race that has ended keeps its deadlines. Every Goal has its
+   own deadlines, so each has its own ticks. *)
 TickGoal(g) ==
-  /\ phase = "running" /\ Open(g)
-  /\ age' = [age EXCEPT ![g] = @ + 1]
-  /\ IF age[g] + 1 >= Deadline
-       THEN /\ verdict' = [verdict EXCEPT ![g] = @ \cup {Verdict("nonproof", "deadline", NoWorker, 0)}]
-            /\ race' = [race EXCEPT ![g] = IF Going(g) THEN Ended(race[g], "deadline") ELSE race[g]]
-            /\ net' = net \cup Sent(EndCancels(g, race[g]))
-     ELSE IF Going(g) /\ age[g] + 1 = RaceDeadline
-       THEN /\ net' = net \cup Sent(Cancellations(g, race[g]))
-            /\ IF With(race[g], "awaiting") # {} THEN UNCHANGED <<verdict, race>>
-               ELSE /\ race' = [race EXCEPT ![g] = Ended(race[g], "lost")]
-                    /\ verdict' = [verdict EXCEPT ![g] = @ \cup {Verdict("nonproof", "race", NoWorker, 0)}]
-     ELSE UNCHANGED <<verdict, race, net>>
+  /\ phase = "running" /\ (Open(g) \/ race[g].cert # "none")
+  /\ age' = [age EXCEPT ![g] = IF Open(g) THEN @ + 1 ELSE @]
+  /\ LET old   == race[g]
+         now   == age[g] + 1
+         r     == IF old.cert = "none" THEN old
+                  ELSE IF Overdue(old.cert, old.t + 1) THEN Labelled(old)
+                  ELSE [old EXCEPT !.t = @ + 1]
+         over  == /\ With(r, "awaiting") = {}
+                  /\ now >= RaceDeadline \/ (With(r, "waiting") = {} /\ With(r, "open") = {})
+     IN IF Open(g) /\ now >= Deadline
+          THEN /\ verdict' = [verdict EXCEPT ![g] = @ \cup {Verdict("nonproof", "deadline", NoWorker, 0)}]
+               /\ race' = [race EXCEPT ![g] = IF Going(g) THEN Ended(r, "deadline") ELSE r]
+               /\ net' = net \cup Sent(EndCancels(g, old))
+        ELSE IF Going(g)
+          THEN /\ race' = [race EXCEPT ![g] = IF over THEN Ended(r, "lost") ELSE r]
+               /\ verdict' = [verdict EXCEPT ![g] = @ \cup
+                    (IF over THEN {Verdict("nonproof", "race", NoWorker, 0)} ELSE {})]
+               /\ net' = net \cup Sent(IF now = RaceDeadline \/ over THEN EndCancels(g, old) ELSE {})
+        ELSE race' = [race EXCEPT ![g] = r] /\ UNCHANGED <<verdict, net>>
   /\ UNCHANGED <<phase, stage, solving, heardJoin, fellBack, knownRevoked, submitted, localProof>>
   /\ UNCHANGED <<operator, peers, jobs, workers, environment>>
 Tick == \E g \in Goals : TickGoal(g)
@@ -1005,7 +1071,8 @@ Init ==
 Next ==
   \/ SessionStart
   \/ \E g \in Goals : GoalAnnounced(g) \/ CacheHit(g) \/ ProverCall(g) \/ PrintFacts(g)
-  \/ LocalExit \/ FrontEndReceipt \/ Inject \/ ClusterLost \/ Tick \/ FinalWrite \/ Certificate
+  \/ LocalExit \/ FrontEndReceipt \/ Inject \/ ClusterLost \/ Tick \/ FinalWrite
+  \/ Proof \/ (\E g \in Goals : CheckerAccepts(g) \/ EntryStored(g)) \/ Certificate
   \/ FrontEndJoined
   \/ \E w \in Workers, o \in Offers : WorkerJoined(w, o)
   \/ \E m \in net : Submit(m) \/ Forward(m)
@@ -1026,6 +1093,9 @@ TypeOK ==
        /\ \A n \in Numbers : race[g].job[n] \in
             (IF Going(g) THEN {"none", "waiting", "open", "awaiting", "outcome", "notrun", "replaced"}
                          ELSE {"none", "awaiting"})
+       /\ race[g].cert \in {"none", "producing", "checking", "accepted", "stored"}
+       /\ race[g].t \in 0..(ProofDeadline + CertDeadline - 1)
+       /\ race[g].entry \in BOOLEAN
        /\ Going(g) => Open(g) /\ ~solving[g]
   /\ heardJoin \in 0..joins \/ Hostile
   /\ connected \subseteq Workers /\ eligible \subseteq connected /\ timedOut \subseteq connected
@@ -1086,6 +1156,21 @@ LostAwaitsNothing == \A g \in Goals : race[g].st = "lost" => With(race[g], "awai
 (* Criterion 13, the safety half of P2.2.6: after its deadline a Race goes on
    for a certification alone. *)
 RaceDeadlineEnds == \A g \in Goals : Going(g) /\ Passed(g) => With(race[g], "awaiting") # {}
+
+(* P5.4.4: what is certified has a complete entry in the Certificate_Store. *)
+CertifiedHasStoredEntry == \A g \in Goals :
+  (\E v \in verdict[g] : v.src = "certificate") => race[g].entry
+
+(* P5.1.3: no Result awaits certification after its certification deadline, and
+   some Result awaits it as long as one goes on. P5.1.10: after the proof
+   deadline nothing produces proofs for it. *)
+CertificationInTime == \A g \in Goals :
+  /\ (race[g].cert # "none") = (With(race[g], "awaiting") # {})
+  /\ race[g].cert = "producing" => race[g].t < ProofDeadline
+  /\ race[g].t < ProofDeadline + CertDeadline
+
+(* P2.2.6 from P5.1.3: the bound of a Race. *)
+RaceBound == \A g \in Goals : Going(g) => age[g] < RaceDeadline + ProofDeadline + CertDeadline
 
 (* P2.2.16: no Race goes on after the switch. *)
 FallbackEndsRaces == fellBack => \A g \in Goals : ~Going(g)
@@ -1188,12 +1273,21 @@ ReplacedAfterRestartStep == (heardJoin' # heardJoin /\ JoinedAnew(heardJoin')) =
      /\ race'[g].job[n] = "replaced" /\ race'[g].job[n + Members] = "waiting"
 ReplacedAfterRestart == [][ReplacedAfterRestartStep]_vars
 
+(* The parts of a certification in their order (R5.3 criterion 17): a
+   certificate is stored after the checker accepted it, and checked after its
+   proofs were produced. *)
+CertOrder == {<<"none", "producing">>, <<"producing", "checking">>,
+              <<"checking", "accepted">>, <<"accepted", "stored">>}
+
 (* P2.2.5, the first half: a proof that needs a certificate does not win until
-   it was certified. What a hostile Coordinator sends is never in the net. *)
-UncheckedNeverWinsStep == \A g \in Goals : \A v \in verdict'[g] \ verdict[g] : v.label = "proved" =>
-  /\ v.src = "cluster" => Hostile \/ \E m \in net : /\ m \notin net'
-                                                   /\ m.k = "fresult" /\ m.x = "proof" /\ m.j[1] = g
-  /\ v.src = "certificate" => With(race[g], "awaiting") # {}
+   it was certified, and no part of a certification is left out. What a hostile
+   Coordinator sends is never in the net. *)
+UncheckedNeverWinsStep == \A g \in Goals :
+  /\ \A v \in verdict'[g] \ verdict[g] : v.label = "proved" =>
+       /\ v.src = "cluster" => Hostile \/ \E m \in net : /\ m \notin net'
+                                                        /\ m.k = "fresult" /\ m.x = "proof" /\ m.j[1] = g
+       /\ v.src = "certificate" => With(race[g], "awaiting") # {} /\ race[g].cert = "stored"
+  /\ race'[g].cert \notin {race[g].cert, "none"} => <<race[g].cert, race'[g].cert>> \in CertOrder
 UncheckedNeverWins == [][UncheckedNeverWinsStep]_vars
 
 (* P2.2.7: at its deadline a Race has its open Jobs cancelled, and none is
@@ -1263,7 +1357,8 @@ F4 ==
   /\ \A w \in Workers : WF_vars(~online[w] /\ HeartbeatTimeout(w))
   /\ WF_vars((phase = "finished" \/ fellBack) /\ SessionSilent)
 
-Certifying == \A g \in Goals, n \in Numbers : WF_vars(\E x \in {"proof", "noproof"} : CertificateOf(g, n, x))
+Certifying == \A g \in Goals :
+  WF_vars(ProofOf(g) \/ CheckerAccepts(g) \/ EntryStored(g) \/ \E x \in {"proof", "noproof"} : CertificateOf(g, x))
 
 Live     == Spec /\ FrontEndSteps /\ F1 /\ F2 /\ F3 /\ F4 /\ Certifying
 (* The Front_End and its clock alone: nothing is assumed of the others. *)
@@ -1272,10 +1367,11 @@ LiveF3   == Spec /\ FrontEndSteps /\ F3
 LiveNoF3 == Spec /\ FrontEndSteps /\ F1 /\ F2 /\ F4 /\ Certifying
 (* Solvers that never end: only a cancellation stops a Job. *)
 LiveNoF2 == Spec /\ FrontEndSteps /\ F1 /\ F3 /\ F4 /\ Certifying
-(* The clock until the Race deadline alone, so that no per-goal deadline helps
-   a Race, and certification. *)
-LiveRace == /\ Spec /\ FrontEndSteps /\ Certifying
-            /\ \A g \in Goals : WF_vars(age[g] < RaceDeadline /\ TickGoal(g))
+(* The clock until the Race deadline, and then as long as a certification goes
+   on, so that no per-goal deadline helps a Race. Nothing is assumed of
+   certification: its deadlines end it. *)
+LiveRace == /\ Spec /\ FrontEndSteps
+            /\ \A g \in Goals : WF_vars((age[g] < RaceDeadline \/ race[g].cert # "none") /\ TickGoal(g))
 
 (* P1.5.3 and P1.6.1. *)
 EventualVerdict == \A g \in Goals : (stage[g] # "unknown") ~> (verdict[g] # {})

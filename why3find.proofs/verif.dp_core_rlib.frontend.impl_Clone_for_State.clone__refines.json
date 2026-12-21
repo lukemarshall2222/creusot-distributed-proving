@@ -4,7 +4,9 @@
     "Coma": {
       "refines": { "prover": "alt-ergo", "time": 0.014 },
       "vc_clone_Call": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_clone_Certification": { "prover": "alt-ergo", "time": 0.015 },
       "vc_clone_Config": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_clone_Deadlines": { "prover": "alt-ergo", "time": 0.015 },
       "vc_clone_End": { "prover": "alt-ergo", "time": 0.014 },
       "vc_clone_GoalDeadline": { "prover": "alt-ergo", "time": 0.012 },
       "vc_clone_HardnessRule": { "prover": "alt-ergo", "time": 0.013 },
@@ -12,9 +14,13 @@
       "vc_clone_JobStatus": { "prover": "alt-ergo", "time": 0.014 },
       "vc_clone_Joined": { "prover": "alt-ergo", "time": 0.012 },
       "vc_clone_Label": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_clone_Limits": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_clone_Option_Certification": {
+        "prover": "alt-ergo",
+        "time": 0.015
+      },
       "vc_clone_Option_End": { "prover": "alt-ergo", "time": 0.015 },
       "vc_clone_Option_Joined": { "prover": "alt-ergo", "time": 0.013 },
-      "vc_clone_Option_Run": { "prover": "alt-ergo", "time": 0.015 },
       "vc_clone_Outcome": { "prover": "alt-ergo", "time": 0.012 },
       "vc_clone_Pass": { "prover": "alt-ergo", "time": 0.012 },
       "vc_clone_Phase": { "prover": "alt-ergo", "time": 0.013 },

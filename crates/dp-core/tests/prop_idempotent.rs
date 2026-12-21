@@ -29,7 +29,7 @@ fn coordinator() -> State {
 
 fn front_end(racer: bool, certify: bool) -> frontend::State {
     FrontEnd::init(&frontend::Config {
-        local_jobs: 1, seeds: 3, portfolio: 0, hardness: dp_core::race::HardnessRule::EveryEscalated, max_open: usize::MAX, race_limit: 0, fast_remote: false, job_margin: 10, goal_limit: 0, local_racer: racer, certify, silence_limit: 0,
+        local_jobs: 1, seeds: 3, portfolio: 0, hardness: dp_core::race::HardnessRule::EveryEscalated, max_open: usize::MAX, race_limit: 0, fast_remote: false, job_margin: 10, goal_limit: 0, cert_limits: dp_core::certification::Limits { proof: 0, check: 0 }, local_racer: racer, certify, silence_limit: 0,
         beat_period: u64::MAX, certify_all: false, fallback_unresolved: false, stop_on_invalid: false,
         unpatched: vec![UnpatchedSolver { prover: 1, version: 1, binary_hash: h(1) }],
         empty_imports_hash: h(0),
@@ -171,7 +171,7 @@ fn peer_of(input: &Input) -> u64 {
 fn the_generated_sessions_refuse_both_kinds_of_results() {
     let mut runner = proptest::test_runner::TestRunner::deterministic();
     let (mut ended, mut ignored) = (0, 0);
-    for _ in 0..400 {
+    for _ in 0..600 {
         let mut state = front_end(false, true);
         for input in full_session().new_tree(&mut runner).unwrap().current() {
             let open = |s: &frontend::State| s.calls.iter().flat_map(|c| &c.race.jobs).filter(|j| j.status == JobStatus::Open).count();

@@ -57,7 +57,7 @@ pub struct Tcb {
 }
 
 /// What `label_from_checker_output` of dp-core gives a checker outcome
-/// when every binding check passes and the certificate is stored: the
+/// when every binding check passes and the certificate is stored in time: the
 /// label that the outcome-to-label table must give it (P7.8.5).
 pub fn implemented_label(outcome: &str) -> &'static str {
     use dp_core::verdict::{label_from_checker_output, CheckFacts, Label};
@@ -70,7 +70,7 @@ pub fn implemented_label(outcome: &str) -> &'static str {
         complete: outcome == dp_formats::tcb::ACCEPT,
         stored: true,
     };
-    match label_from_checker_output(facts) {
+    match label_from_checker_output(facts, 0, 0) {
         Label::ProvedStandalone => "proved-standalone",
         Label::Certified => "certified",
         Label::NonProof(o) => outcome_name(o),

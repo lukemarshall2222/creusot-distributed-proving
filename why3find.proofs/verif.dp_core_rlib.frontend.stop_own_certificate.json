@@ -2,7 +2,7 @@
   "profile": [],
   "proofs": {
     "Coma": {
-      "vc_elim_Some": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_certifies_run": { "prover": "alt-ergo", "time": 0.01 },
       "vc_push_Effect": { "prover": "alt-ergo", "time": 0.012 },
       "vc_stop_own_certificate": { "prover": "alt-ergo", "time": 0.016 }
     }

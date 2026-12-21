@@ -2,6 +2,8 @@
 //! (design: "Machine interface").
 
 use crate::{
+    certification::Overdue,
+    frontend::Run,
     labels::Outcome,
     trace::TlaAction,
     verdict::{Acceptance, Label},
@@ -51,6 +53,10 @@ pub enum LogEntry {
     /// and 26), or a certification that outlived its Race gave it (criterion
     /// 23). It changes no Verdict.
     Late { call: u64, label: Label },
+    /// The certification for this run of the call ended at a deadline: the
+    /// Results that waited for it are unchecked (R5.1 criteria 4 and 7).
+    /// `late`: it had outlived its Race, or the answer of its call.
+    Uncertified { call: u64, run: Run, why: Overdue, late: bool },
     /// The Goal was escalated and classified (R2.2 criterion 1).
     Classified { goal: u64, hard: bool },
 }

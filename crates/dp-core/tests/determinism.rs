@@ -17,6 +17,7 @@
 use std::{collections::BTreeMap, process::Command};
 
 use dp_core::{
+    certification,
     cache_key::{self, Atom, LookupFields, ValidationFacts},
     calibration, config, coord, dedup,
     escalation::{self, FastRun},
@@ -92,7 +93,7 @@ const OUTCOMES: [Outcome; 8] = [
     Outcome::Unresolved,
 ];
 
-const ACTIONS: [TlaAction; 25] = [
+const ACTIONS: [TlaAction; 26] = [
     TlaAction::SessionStart,
     TlaAction::GoalAnnounced,
     TlaAction::ProverCall,
@@ -106,6 +107,7 @@ const ACTIONS: [TlaAction; 25] = [
     TlaAction::ClusterLost,
     TlaAction::Tick,
     TlaAction::FinalWrite,
+    TlaAction::Proof,
     TlaAction::Certificate,
     TlaAction::FrontEndJoined,
     TlaAction::WorkerJoined,
@@ -188,6 +190,46 @@ fn check_facts(r: &mut Rng) -> CheckFacts {
         complete: mostly(r),
         stored: mostly(r),
     }
+}
+
+fn cert_limits(r: &mut Rng) -> certification::Limits {
+    certification::Limits { proof: r.below(4), check: r.below(4) }
+}
+
+/// Numbers below `n`, `len` at most.
+fn numbers(r: &mut Rng, len: u64, n: u64) -> Vec<u64> {
+    (0..r.below(len + 1)).map(|_| r.below(n)).collect()
+}
+
+/// Lemmas and hints with identifiers 0 to 7, some of them missing.
+fn pool(r: &mut Rng) -> Vec<certification::Element> {
+    (0..r.below(8))
+        .map(|_| certification::Element {
+            id: r.below(8),
+            kind: if r.below(3) == 0 { certification::Kind::Hint } else { certification::Kind::Lemma },
+            text: r.below(12),
+            deps: numbers(r, 3, 5),
+            used: numbers(r, 2, 8),
+        })
+        .collect()
+}
+
+fn assertions(r: &mut Rng) -> Vec<certification::Assertion> {
+    (0..r.below(5)).map(|name| certification::Assertion { name, text: r.below(12) }).collect()
+}
+
+fn leaf_result(r: &mut Rng) -> certification::LeafResult {
+    certification::LeafResult {
+        result: r.below(9),
+        accepted: r.number(),
+        proof: r.below(4) != 0,
+        driver: hash(r),
+        pipeline: hash(r),
+    }
+}
+
+fn leaves(r: &mut Rng) -> Vec<Option<certification::LeafResult>> {
+    (0..1 + r.below(4)).map(|_| if r.below(4) == 0 { None } else { Some(leaf_result(r)) }).collect()
 }
 
 fn verdicts(r: &mut Rng) -> Verdicts {
@@ -364,6 +406,7 @@ fn frontend_config() -> frontend::Config {
         local_racer: false,
         job_margin: 10,
         goal_limit: 0,
+        cert_limits: dp_core::certification::Limits { proof: 0, check: 0 },
         silence_limit: 0,
         beat_period: u64::MAX,
         certify_all: false,
@@ -403,8 +446,14 @@ fn session(r: &mut Rng) -> frontend::State {
                     _ => frontend::Racer::Off,
                 },
                 cert: match r.below(4) {
-                    0 if remote => Some(frontend::Run::Job(0)),
-                    1 if remote => Some(frontend::Run::Own),
+                    n @ (0 | 1) if remote => {
+                        let start = r.below(30);
+                        Some(frontend::Certification {
+                            run: if n == 0 { frontend::Run::Job(0) } else { frontend::Run::Own },
+                            by: certification::deadlines(start, cert_limits(r)),
+                            proved: r.flag(),
+                        })
+                    }
                     _ => None,
                 },
             }
@@ -427,7 +476,7 @@ type Call = fn(&mut Rng) -> String;
 const CALLS: u64 = 300;
 
 /// Every function of the registry, by its path there.
-const FUNCTIONS: [(&str, Call); 67] = [
+const FUNCTIONS: [(&str, Call); 78] = [
     ("verdict::ends_job", |r| format!("{:?}", verdict::ends_job(remote(r)))),
     ("verdict::registry_in_use", |r| {
         let held: Vec<verdict::HeldRegistry> =
@@ -450,8 +499,44 @@ const FUNCTIONS: [(&str, Call); 67] = [
         format!("{:?}", verdict::decode_label(name, b"proved-standalone", b"certified"))
     }),
     ("verdict::conflict", |r| format!("{:?}", verdict::conflict(label(r), r.below(3)))),
-    ("verdict::label_from_checker_output", |r| format!("{:?}", verdict::label_from_checker_output(check_facts(r)))),
+    ("verdict::label_from_checker_output", |r| format!("{:?}", verdict::label_from_checker_output(check_facts(r), r.below(5), r.below(9)))),
     ("verdict::same_hash", |r| format!("{:?}", verdict::same_hash(hash(r), hash(r)))),
+    ("certification::needs_cert", |r| format!("{:?}", certification::needs_cert(result(r), &context(r)))),
+    ("certification::import_closure", |r| {
+        format!("{:?}", certification::import_closure(&numbers(r, 3, 8), &pool(r)))
+    }),
+    ("certification::oblig", |r| {
+        format!("{:?}", certification::oblig(&numbers(r, 3, 8), &pool(r), &numbers(r, 6, 12)))
+    }),
+    ("certification::extended_problem", |r| {
+        let (local, assumed) = (assertions(r), assertions(r));
+        format!("{:?}", certification::extended_problem(&local, &assumed, &numbers(r, 3, 8), &pool(r)))
+    }),
+    ("certification::lemma_problem", |r| {
+        let (local, assumed) = (assertions(r), assertions(r));
+        format!("{:?}", certification::lemma_problem(&local, &assumed, &pool(r), r.below(8)))
+    }),
+    ("certification::leaf_select", |r| {
+        let tree = certification::Tree { driver: hash(r), pipeline: hash(r) };
+        format!("{:?}", certification::leaf_select(tree, leaves(r), r.below(5) as usize, leaf_result(r)))
+    }),
+    ("certification::cert_start", |r| {
+        let race = if r.flag() { Some(r.number()) } else { None };
+        format!("{:?}", certification::cert_start(r.number(), race))
+    }),
+    ("certification::leaves_start", |r| format!("{:?}", certification::leaves_start(&leaves(r), r.number()))),
+    ("certification::deadlines", |r| {
+        let limits = certification::Limits { proof: r.number(), check: r.number() };
+        format!("{:?}", certification::deadlines(r.number(), limits))
+    }),
+    ("certification::may_certify", |r| {
+        let by = certification::deadlines(r.below(5), cert_limits(r));
+        format!("{:?}", certification::may_certify(r.flag(), r.flag(), by, r.below(12)))
+    }),
+    ("certification::missed", |r| {
+        let by = certification::deadlines(r.below(5), cert_limits(r));
+        format!("{:?}", certification::missed(by, r.flag(), r.below(12)))
+    }),
     ("labels::classify", |r| format!("{:?}", labels::classify(answer(r), r.flag()))),
     ("labels::most_informative", |r| {
         let outcomes: Vec<Outcome> = (0..r.below(6)).map(|_| outcome(r)).collect();

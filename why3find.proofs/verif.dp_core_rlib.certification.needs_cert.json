@@ -1,0 +1,9 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_is_lemma_dependent": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_needs_cert": { "prover": "alt-ergo", "time": 0.013 }
+    }
+  }
+}

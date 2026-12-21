@@ -1,0 +1,18 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_index_Vec_Option_LeafResult_Global": {
+        "prover": "alt-ergo",
+        "time": 0.011
+      },
+      "vc_index_mut_Vec_Option_LeafResult_Global": {
+        "prover": "alt-ergo",
+        "time": 0.01
+      },
+      "vc_leaf_select": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_len_Option_LeafResult": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_same_hash": { "prover": "alt-ergo", "time": 0.01 }
+    }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_closure": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_import_closure": { "prover": "alt-ergo", "time": 0.012 }
+    }
+  }
+}

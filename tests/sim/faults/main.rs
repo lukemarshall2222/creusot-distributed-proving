@@ -840,6 +840,78 @@ fn without_a_cluster_the_certificate_is_produced_at_home() {
     assert!(local.len() >= 2, "{local:?}");
 }
 
+/// The start of the certification of the only Goal of `late_certificate`:
+/// its prover has answered by then.
+const PROVED_BY: u64 = 60_000;
+
+/// A Session on one Goal with the two deadlines of a certification, in
+/// which the producer takes `producer` microseconds and the checker
+/// `checker`. Returns the Cluster at the end of the Session.
+fn late_certificate(seed: u64, cert_limits: (u64, u64), producer: u64, checker: u64) -> Cluster {
+    let script = numbered(vec![call(0, "unsat 30000", 3_000_000)]);
+    let mut setup = Setup { cert_limits, ..certifying(&script) };
+    setup.other_prints.insert(0, format!("unsat {producer}").into_bytes());
+    let mut cluster = Cluster::with(seed, Faults::none(), 2, 0, script.clone(), setup);
+    cluster.world.borrow_mut().checker_micros = checker;
+    cluster.run_until(horizon(&script));
+    cluster
+}
+
+// P-ID: P5.1.3, P5.1.10
+//
+// No proof at the proof deadline, with the producer still running on a
+// Worker: the Goal is unchecked and answered then, and the producer is
+// stopped (R5.1 criterion 3).
+#[test]
+fn a_proof_that_misses_the_proof_deadline_leaves_the_goal_unchecked() {
+    let limits = (300_000, 200_000);
+    let cluster = late_certificate(33, limits, 2_000_000, 2_000);
+    let (reply, at) = cluster.answer(0).expect("the Session does not wait for the proof");
+    assert_ne!(reply, Reply::Valid);
+    assert!((limits.0..limits.0 + PROVED_BY).contains(&at), "answered at {at}");
+    assert_eq!(label_of(&cluster, "G0"), "unchecked");
+    let world = cluster.world.borrow();
+    // The producer ran, on a Worker, and did not run on to its end: the
+    // proof of the Goal's own prover is the only run that ended.
+    assert!(world.started.iter().any(|(_, _, input)| input == b"unsat 2000000"), "{:?}", world.started);
+    let ended = world.log.iter().filter(|(_, what)| matches!(what, Happened::Ended { .. })).count();
+    assert_eq!(ended, 1, "the producer was stopped");
+    drop(world);
+    // With the time that the producer takes, the same Session certifies.
+    let control = late_certificate(33, (2_500_000, 200_000), 2_000_000, 2_000);
+    assert_eq!(control.answer(0).unwrap().0, Reply::Valid);
+    assert_eq!(label_of(&control, "G0"), "certified");
+}
+
+// P-ID: P5.1.3, P5.1.10
+//
+// The proof is in time and the checker is not done at the certification
+// deadline: unchecked, whatever the checker would have said (R5.3
+// criterion 14). The time between the two deadlines is the checker's: a
+// check that ends between them certifies.
+#[test]
+fn a_check_that_misses_the_certification_deadline_leaves_the_goal_unchecked() {
+    let limits = (300_000, 200_000);
+    let cluster = late_certificate(34, limits, 100_000, 3_000_000);
+    let (reply, at) = cluster.answer(0).expect("the Session does not wait for the checker");
+    assert_ne!(reply, Reply::Valid);
+    let last = limits.0 + limits.1;
+    assert!((last..last + PROVED_BY).contains(&at), "answered at {at}");
+    assert_eq!(label_of(&cluster, "G0"), "unchecked");
+    let checking = |cluster: &Cluster| {
+        let world = cluster.world.borrow();
+        world.started.iter().filter(|(_, _, input)| input.starts_with(b"(step proof-of ")).count()
+    };
+    assert_eq!(checking(&cluster), 1, "the checker had the proof");
+    assert!(!cluster.world.borrow().files.keys().any(|(_, path)| path.ends_with("proof")), "nothing is stored");
+    // Done after the proof deadline and before the certification deadline.
+    let control = late_certificate(34, limits, 100_000, 280_000);
+    let (reply, at) = control.answer(0).unwrap();
+    assert_eq!(reply, Reply::Valid);
+    assert!((limits.0..last + PROVED_BY).contains(&at), "answered at {at}");
+    assert_eq!(label_of(&control, "G0"), "certified");
+}
+
 // P-ID: P2.2.1
 #[test]
 fn the_local_member_of_a_race_wins_against_slow_workers() {
@@ -1176,7 +1248,8 @@ fn a_certificate_that_the_checker_rejects_certifies_nothing() {
 // The checker accepts with steps that it took on trust (it ends normally
 // and says `incomplete`): by the outcome-to-label table of the
 // TCB_Document that is checked-incomplete, which is no proof. Nothing is
-// certified, no call is answered as proved, and no certificate is stored.
+// certified and no call is answered as proved. The certificate is stored,
+// as every accepted one (R5.4 criterion 1), but no entry names it.
 #[test]
 fn a_certificate_that_the_checker_accepts_on_trust_is_checked_incomplete() {
     let script = mixed();
@@ -1192,6 +1265,13 @@ fn a_certificate_that_the_checker_accepts_on_trust_is_checked_incomplete() {
         assert!(!g.proof && g.entry.label != "certified", "{}: {}", g.name, g.entry.label);
     }
     assert_eq!(label_of(&cluster, "G0"), "checked-incomplete");
+    assert!(labels["sim.mlw"].iter().all(|g| g.entry.certificate.is_none()));
+    let store = cluster.dir.join(".dp-certs");
+    let world = cluster.world.borrow();
+    let proofs = world.files.keys().filter(|(_, path)| path.starts_with(&store) && path.ends_with("proof")).count();
+    assert!(proofs > 0, "the accepted certificates are stored");
+    // It is not offered to later Sessions as the certificate of the Goal.
+    assert!(!world.files.keys().any(|(_, path)| path.starts_with(store.join("by-task"))));
     // With a checker that accepts outright, the same Session certifies
     // (the control is in the test above).
 }

@@ -20,8 +20,9 @@ Every run is checked in two ways.
    put a step before another one that is more than the slack later
    (CoordinatorTrace.tla).
 
-The specification has one Session, and the parts of certification are not in it
-yet. A run with more, or with a component that does not follow the protocol on
+The specification has one Session, and this check does not tell which steps of a
+trace are the parts of a certification. A run with more than one Session or with
+certification, or with a component that does not follow the protocol on
 purpose, is listed with the reason, and only its records are checked.
 
 Exit status 0: every run passed, and at least one is a behaviour. 1: a run did
@@ -190,7 +191,7 @@ class Run:
             rid = r.number("rid")
             names = [name for name, _ in effects]
             if "Certify" in names or r.name == "Certificate":
-                raise Unmodelled("certification (task 21.4)")
+                raise Unmodelled("certification")
             if r.name == "SessionStart":
                 cluster = self.cluster_on = "cluster: true" in r.input
             submits = {e["rid"] for name, e in effects if name == "Submit"}
@@ -498,18 +499,26 @@ class Run:
                     jobs[r.number("job")] = self.job(r.received.about)
                     starts = "starts" if "Start " in r.effects else ""
                     # AssignAgain takes it that what is sent again to a Worker
-                    # that runs the Job arrives while it does.
+                    # that runs the Job arrives while it does, and that it is
+                    # sent again only when nothing that the Worker said about
+                    # the Job is under way.
                     if starts and r.number("job") in ended and (name, k) in self.receipts:
                         sender, at = self.receipts[(name, k)]
-                        if self.files[sender][at].now <= ended[r.number("job")]:
+                        when, report = ended[r.number("job")]
+                        if self.files[sender][at].now <= when:
                             raise Unmodelled("an assignment sent again during a run and received after it")
+                        if any(other == sender and i > at and source == (name, report)
+                               for (other, i), source in self.receipts.items()):
+                            raise Unmodelled("an assignment sent again while the end of the run is under way")
                     steps.append(event("WorkerAssign", *jobs[r.number("job")], w=w, x=starts))
                 elif r.action == "CancelCall":
                     stops = "stops" if "Kill" in r.effects else ""
+                    if stops:
+                        ended[r.number("job")] = r.now, k
                     steps.append(event("WorkerCancel", *self.job(r.received.about), w=w, x=stops))
                 elif r.action == "LocalExit":
                     g, n = jobs[r.number("job")]
-                    ended[r.number("job")] = r.now
+                    ended[r.number("job")] = r.now, k
                     steps.append(event("WorkerExit", g, n, w, self.answer_of((int(g[1:]), n))))
                 elif r.action == "JobNotRun":
                     steps.append(event("WorkerNotRun", *jobs[r.number("job")], w=w))
@@ -616,6 +625,8 @@ CONSTANTS
   MaxJobs = %d
   MaxOpen = %d
   RaceDeadline = 1
+  ProofDeadline = 1
+  CertDeadline = 1
   Answers = {"proof", "invalid", "noproof"}
   StopOnInvalid = %s
   MaxFaults = 1000000

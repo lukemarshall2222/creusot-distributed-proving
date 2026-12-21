@@ -86,8 +86,9 @@ fn a_certificate_that_cannot_be_stored_certifies_nothing() {
     assert!(stderr.contains("the certificate could not be stored"), "{stderr}");
     let entry = easy(&dir);
     // The checker accepted, but without a stored entry the Verdict cannot
-    // be replayed: checked-incomplete, and no certificate is named.
-    assert_eq!(entry.label, "checked-incomplete");
+    // be replayed: unchecked (R5.3 criterion 18, R5.4 criterion 6), and no
+    // certificate is named.
+    assert_eq!(entry.label, "unchecked");
     assert!(entry.certificate.is_none());
     fs::remove_dir_all(dir).unwrap();
 }

@@ -37,3 +37,31 @@ line = 353
 mutant = "replace > with >= in position"
 reason = "The case of equality returned in the line before, so the comparison is never reached with equal Goals."
 artifact = "tools/mutants/equivalent/verdict_position_line353.diff: Creusot proves the contract of position for the mutant, which fixes Ok(k) and Err(k)"
+
+[[exclusion]]
+file = "crates/dp-core/src/certification.rs"
+line = 518
+mutant = "replace < with <= in cert_start"
+reason = "Chooses the earlier of the acceptance and the Race deadline. At equality the two are the same time, so either branch returns it."
+artifact = "tools/mutants/equivalent/certification_cert_start_line518.diff: Creusot proves the contract of cert_start for the mutant, which fixes the result as the smaller of the two"
+
+[[exclusion]]
+file = "crates/dp-core/src/certification.rs"
+line = 545
+mutant = "replace > with >= in leaves_start"
+reason = "Replaces the latest acceptance so far by an equal one."
+artifact = "tools/mutants/equivalent/certification_leaves_start_line545.diff: Creusot proves the contract of leaves_start for the mutant, which fixes the result: the Race deadline, or the latest acceptance where every leaf has a Result and that is earlier"
+
+[[exclusion]]
+file = "crates/dp-core/src/certification.rs"
+line = 553
+mutant = "replace < with <= in leaves_start"
+reason = "Chooses the earlier of the latest acceptance and the Race deadline. At equality the two are the same time."
+artifact = "tools/mutants/equivalent/certification_leaves_start_line553.diff: Creusot proves the contract of leaves_start for the mutant, which fixes the result"
+
+[[exclusion]]
+file = "crates/dp-core/src/certification.rs"
+line = 590
+mutant = "replace > with >= in later"
+reason = "At equality at + limit is the largest time itself, which is what the other branch returns."
+artifact = "tools/mutants/equivalent/certification_later_line590.diff: Creusot proves result@ == after(at, limit) for the mutant"

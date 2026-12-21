@@ -6,6 +6,7 @@
       "vc_clone_Config": { "prover": "alt-ergo", "time": 0.017 },
       "vc_clone_HardnessRule": { "prover": "alt-ergo", "time": 0.015 },
       "vc_clone_Hash": { "prover": "alt-ergo", "time": 0.023 },
+      "vc_clone_Limits": { "prover": "alt-ergo", "time": 0.014 },
       "vc_clone_UnpatchedSolver": { "prover": "alt-ergo", "time": 0.016 },
       "vc_clone_Vec_UnpatchedSolver_Global": {
         "prover": "alt-ergo",

@@ -1,0 +1,21 @@
+--- crates/dp-core/src/certification.rs
++++ replace < with <= in cert_start
+@@ -510,17 +510,17 @@
+ /// Result_Cache entry.
+ #[ensures(result@ <= accepted@)]
+ #[ensures(match race {
+     Some(deadline) => result@ <= deadline@ && (result == accepted || result == deadline),
+     None => result == accepted,
+ })]
+ pub fn cert_start(accepted: Time, race: Option<Time>) -> Time {
+     match race {
+-        Some(deadline) if deadline < accepted => deadline,
++        Some(deadline) if deadline <= /* ~ changed by cargo-mutants ~ */ accepted => deadline,
+         _ => accepted,
+     }
+ }
+ 
+ /// The certification start of the leaf-Result set of a partitioned Goal: the
+ /// acceptance that completed it, or the Race deadline if that is earlier or
+ /// a leaf has no Result.
+ #[ensures(result@ <= race@)]

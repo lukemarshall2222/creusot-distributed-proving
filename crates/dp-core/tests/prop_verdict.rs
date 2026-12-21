@@ -129,7 +129,7 @@ fn an_answer_that_is_no_proof_gets_its_classification() {
 
 #[test]
 fn certified_needs_every_fact_of_the_check() {
-    for bits in 0u32..(1 << 7) {
+    for bits in 0u32..(1 << 8) {
         let bit = |i: u32| bits & (1 << i) != 0;
         let facts = CheckFacts {
             produced: bit(0),
@@ -140,13 +140,15 @@ fn certified_needs_every_fact_of_the_check() {
             complete: bit(5),
             stored: bit(6),
         };
-        let got = label_from_checker_output(facts);
-        assert_eq!(got == Label::Certified, bits == (1 << 7) - 1, "{bits:07b}");
+        // The last fact: the outcome and the storage came by the deadline.
+        let in_time = bit(7);
+        let got = label_from_checker_output(facts, if in_time { 5 } else { 6 }, 5);
+        assert_eq!(got == Label::Certified, bits == (1 << 8) - 1, "{bits:08b}");
         assert_ne!(got, Label::ProvedStandalone);
-        let checked = bit(0) && bit(1) && bit(2) && bit(3) && bit(4);
+        let checked = bit(0) && bit(1) && bit(2) && bit(3) && bit(4) && bit(6) && in_time;
         if got != Label::Certified {
             let expected = if checked { Outcome::CheckedIncomplete } else { Outcome::Unchecked };
-            assert_eq!(got, Label::NonProof(expected), "{bits:07b}");
+            assert_eq!(got, Label::NonProof(expected), "{bits:08b}");
         }
     }
 }
@@ -404,6 +406,7 @@ fn session_config(certify: bool, certify_all: bool, local_jobs: u64, seeds: u64,
         seeds, portfolio: 0, hardness: dp_core::race::HardnessRule::EveryEscalated, max_open: usize::MAX, race_limit: 0,
         fast_remote: false,
         certify,
+        cert_limits: dp_core::certification::Limits { proof: 0, check: 0 },
         local_racer: false,
         job_margin: 10,
         goal_limit: 0,
@@ -523,7 +526,7 @@ fn check_session(
                     };
                     prop_assert!(certifying(facts), "certified without every fact of the check: {:?}", facts);
                     prop_assert!(matches!(place(*rid), Some(Place::Certifying | Place::Remote)));
-                    prop_assert_eq!(cert(*rid), Some(*run));
+                    prop_assert!(cert(*rid).is_some_and(|c| c.run == *run && c.proved));
                     prop_assert_eq!(goal(*rid), Some(verdict.goal));
                     prop_assert_eq!(&valid, &vec![*rid]);
                     routes.certified += 1;
@@ -550,11 +553,14 @@ fn check_session(
             if late {
                 // Of a Race that has ended: for the log only.
                 prop_assert!(new.is_empty() && valid.is_empty() && out.effects.is_empty());
-                prop_assert!(before.past.iter().any(|c| c.rid == *rid && c.cert == Some(*run)));
+                prop_assert!(before.past.iter().any(|c| c.rid == *rid && c.cert.is_some_and(|c| c.run == *run)));
             } else if out.action == dp_core::trace::TlaAction::Certificate {
-                prop_assert_eq!(cert(*rid), Some(*run));
-                prop_assert_eq!(valid.contains(rid), certifying(facts));
-                if !certifying(facts) {
+                let cert = cert(*rid).expect("a certification that went on");
+                prop_assert_eq!(cert.run, *run);
+                // Only with proofs that came in time.
+                let certifies = certifying(facts) && cert.proved;
+                prop_assert_eq!(valid.contains(rid), certifies);
+                if !certifies {
                     prop_assert!(new.is_empty());
                     routes.not_certified += 1;
                 }
@@ -610,8 +616,8 @@ proptest! {
                 prop_assert_eq!(got, Label::NonProof(Outcome::Unchecked));
             }
         }
-        let checked = label_from_checker_output(facts);
-        prop_assert_eq!(checked == Label::Certified, certifying(&facts));
+        let checked = label_from_checker_output(facts, e.task_count, 1);
+        prop_assert_eq!(checked == Label::Certified, certifying(&facts) && e.task_count <= 1);
         prop_assert!(matches!(
             checked,
             Label::Certified | Label::NonProof(Outcome::CheckedIncomplete) | Label::NonProof(Outcome::Unchecked)

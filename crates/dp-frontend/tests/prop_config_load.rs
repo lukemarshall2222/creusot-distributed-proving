@@ -58,6 +58,9 @@ struct Valid {
     /// The parameters of racing: fast timeouts of a Hard_Goal, open Jobs of
     /// a race, and its deadline in thousandths of a second.
     racing: (Option<u64>, Option<u64>, Option<u64>),
+    /// The proof deadline and the certification deadline after it, in
+    /// thousandths of a second; the second only with the first.
+    deadlines: (Option<u64>, Option<u64>),
     /// Per option, whether it is set in the environment (else in the file).
     in_env: [bool; 17],
 }
@@ -70,8 +73,13 @@ fn valid() -> impl Strategy<Value = Valid> {
         any::<[bool; 17]>(),
         (prop::option::of(1u64..60_000), any::<bool>(), any::<bool>()),
         (prop::option::of(0u64..5), prop::option::of(1u64..9), prop::option::of(0u64..60_000)),
+        prop_oneof![
+            Just((None, None)),
+            prop::option::of(0u64..60_000).prop_map(|proof| (proof, None)),
+            (1u64..60_000, 0u64..60_000).prop_map(|(proof, label)| (Some(proof), Some(label))),
+        ],
     )
-        .prop_map(|((cluster, jobs, seeds, beat_ms, slack, margin_ms), (certify, all, megabytes, check_ms), (bounded, keep, race, fast, local_member), in_env, (fast_ms, unresolved, stop), racing)| {
+        .prop_map(|((cluster, jobs, seeds, beat_ms, slack, margin_ms), (certify, all, megabytes, check_ms), (bounded, keep, race, fast, local_member), in_env, (fast_ms, unresolved, stop), racing, deadlines)| {
             let seeds = if cluster { seeds } else { 1 };
             Valid {
                 cluster,
@@ -94,6 +102,7 @@ fn valid() -> impl Strategy<Value = Valid> {
                 unresolved,
                 stop,
                 racing,
+                deadlines,
                 in_env,
             }
         })
@@ -194,6 +203,12 @@ fn write(v: &Valid, project: &Project) -> Written {
     if let Some(ms) = v.check_ms {
         w.set(e[9], "certification", "check_seconds", "DP_CHECK_SECONDS", seconds(ms), false);
     }
+    if let Some(ms) = v.deadlines.0 {
+        w.set(e[7], "certification", "proof_deadline_seconds", "DP_PROOF_DEADLINE_SECONDS", seconds(ms), false);
+    }
+    if let Some(ms) = v.deadlines.1 {
+        w.set(e[8], "certification", "label_deadline_seconds", "DP_LABEL_DEADLINE_SECONDS", seconds(ms), false);
+    }
     w.set(e[10], "tracing", "retention", "DP_TRACE_RETENTION", if v.bounded { "bounded" } else { "complete" }.into(), true);
     w.set(e[10], "tracing", "keep", "DP_TRACE_KEEP", v.keep.to_string(), false);
     w.set(e[11], "portfolio", "first_pass", "DP_FIRST_PASS", if v.first_pass_cluster { "cluster" } else { "local" }.into(), true);
@@ -258,6 +273,11 @@ fn breaks(v: &Valid) -> Vec<(&'static str, Box<dyn Fn(&mut Written)>, Vec<String
         ("no open Job", Box::new(|w| put(w, "portfolio", "max_open_jobs", "DP_MAX_OPEN_JOBS", "0")), vec!["portfolio.max_open_jobs".into(), "= 0".into()]),
         ("a number of timeouts that is none", Box::new(|w| { w.env.insert("DP_HARD_AFTER_TIMEOUTS", "often".into()); }), vec!["portfolio.hard_after_timeouts (DP_HARD_AFTER_TIMEOUTS)".into(), "often".into()]),
         ("a race that ends before it starts", Box::new(|w| { w.env.insert("DP_RACE_SECONDS", "-2".into()); }), vec!["portfolio.race_seconds (DP_RACE_SECONDS)".into(), "-2".into()]),
+        ("a proof deadline that is no time", Box::new(|w| { w.env.insert("DP_PROOF_DEADLINE_SECONDS", "soon".into()); }), vec!["certification.proof_deadline_seconds (DP_PROOF_DEADLINE_SECONDS)".into(), "soon".into()]),
+        ("a certification deadline after no proof deadline", Box::new(|w| {
+            put(w, "certification", "proof_deadline_seconds", "DP_PROOF_DEADLINE_SECONDS", "0.0");
+            put(w, "certification", "label_deadline_seconds", "DP_LABEL_DEADLINE_SECONDS", "2.0");
+        }), vec!["certification.label_deadline_seconds".into(), "certification.proof_deadline_seconds".into()]),
         ("a policy that is none", Box::new(|w| { w.env.insert("DP_INVALID_ANSWER", "halt".into()); }), vec!["portfolio.invalid_answer (DP_INVALID_ANSWER)".into(), "halt".into()]),
         ("cross-goal sharing alone", Box::new(|w| { w.file.insert(("sharing", "cross_goal"), "true".into()); }), vec!["sharing.cross_goal".into(), "sharing.within_goal".into()]),
         ("sharing, which is not built", Box::new(|w| { w.env.insert("DP_SHARING_WITHIN_GOAL", "true".into()); }), vec!["sharing.within_goal (DP_SHARING_WITHIN_GOAL)".into(), "true".into()]),
@@ -367,6 +387,8 @@ proptest! {
         prop_assert_eq!(options.certify_all, v.certify_all);
         prop_assert_eq!(options.proof_limit as u64, v.megabytes << 20);
         prop_assert_eq!(options.check_limit.map(|d| d.as_millis() as u64), v.check_ms);
+        let limits = (options.cert_limits.0.as_millis() as u64, options.cert_limits.1.as_millis() as u64);
+        prop_assert_eq!(limits, (v.deadlines.0.unwrap_or(0), v.deadlines.1.unwrap_or(0)));
         prop_assert_eq!(options.trace_keep as u64, v.keep);
         // The Portfolio, in its order; without a Cluster nothing races, and
         // the Session says so (R2.2 criterion 27, P2.2.18).
@@ -402,7 +424,7 @@ proptest! {
         // One option made wrong: refused, with the option and the value.
         // Each of the ways that apply to this configuration, in turn.
         let all = breaks(&v);
-        prop_assert!(all.len() >= 23);
+        prop_assert!(all.len() >= 25);
         for (what, change, expected) in &all {
             let mut broken = write(&v, &project);
             change(&mut broken);
@@ -435,6 +457,7 @@ proptest! {
                 "DP_PROOF_MEGABYTES", "DP_TRACE", "DP_TRACE_RETENTION", "DP_TRACE_KEEP", "DP_FIRST_PASS", "DP_LOCAL_MEMBER",
                 "DP_FAST_PASS_SECONDS", "DP_FALLBACK", "DP_INVALID_ANSWER", "DP_SHARING_WITHIN_GOAL", "DP_SHARING_CROSS_GOAL",
                 "DP_PORTFOLIO", "DP_HARD_AFTER_TIMEOUTS", "DP_MAX_OPEN_JOBS", "DP_RACE_SECONDS",
+                "DP_PROOF_DEADLINE_SECONDS", "DP_LABEL_DEADLINE_SECONDS",
             ]),
             prop_oneof!["[0-9]{1,3}", "[0-9]{1,2}\\.[0-9]{1,3}", Just("true".to_string()), Just("false".to_string()),
                         Just("cluster".to_string()), Just("bounded".to_string()), Just("tcp://h:1".to_string()),

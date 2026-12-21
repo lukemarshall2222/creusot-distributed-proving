@@ -58,6 +58,10 @@ name = "FinalWrite"
 spec = ""
 
 [[action]]
+name = "Proof"
+spec = ""
+
+[[action]]
 name = "Certificate"
 spec = ""
 

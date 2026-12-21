@@ -1,0 +1,21 @@
+--- crates/dp-core/src/certification.rs
++++ replace > with >= in leaves_start
+@@ -537,17 +537,17 @@
+     let mut k = 0;
+     #[invariant(k@ <= set@.len())]
+     #[invariant(forall<i> 0 <= i && i < k@ ==> match set[i] { Some(r) => r.accepted@ <= last@, None => false })]
+     #[invariant(last@ == 0
+         || exists<i, r: LeafResult> 0 <= i && i < k@ && set[i] == Some(r) && r.accepted == last)]
+     while k < set.len() {
+         match set[k] {
+             Some(r) => {
+-                if r.accepted > last {
++                if r.accepted >= /* ~ changed by cargo-mutants ~ */ last {
+                     last = r.accepted;
+                 }
+             }
+             None => return race,
+         }
+         k += 1;
+     }
+     if last < race {
