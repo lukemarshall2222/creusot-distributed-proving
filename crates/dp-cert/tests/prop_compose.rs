@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dp_cert::{
     compose::{compose, ComposeError, Composed, Instance, Parts},
     fragment::commands,
-    proof::{key, matches, parse_term, AletheCommand, AletheProof, CpcCommand, CpcProof, Proof, Term},
+    proof::{key, matches, parse_term, CpcCommand, CpcProof, Proof, Term},
 };
 use dp_core::{
     certification::{Element, Kind},
@@ -60,7 +60,6 @@ fn formula(n: u64) -> Term {
 }
 
 const RULES: [&str; 6] = ["refl", "contra", "scope", "process_scope", "not_not_elim", "instantiate"];
-const ALETHE_RULES: [&str; 8] = ["refl", "th_resolution", "subproof", "weakening", "not_not", "false", "resolution", "forall_inst"];
 
 /// A CPC proof with the given assumptions. Its step names are those of
 /// every other proof made here, one of them is given twice, and it has a
@@ -77,17 +76,6 @@ fn cpc_proof(open: &[u64]) -> CpcProof {
     CpcProof::parse(text.as_bytes(), 1 << 16).unwrap()
 }
 
-fn alethe_proof(open: &[u64]) -> AletheProof {
-    let mut text = String::new();
-    for (j, f) in open.iter().enumerate() {
-        text.push_str(&format!("(assume a{j} {})\n", formula(*f)));
-    }
-    let premises: Vec<String> = (0..open.len()).map(|j| format!("a{j}")).collect();
-    text.push_str("(anchor :step t2)\n(assume t1 (q 0))\n(step t2 (cl (not (q 0)) (q 0)) :rule subproof :discharge (t1))\n");
-    text.push_str(&format!("(step t3 (cl) :rule th_resolution :premises ({}))\n", [premises, vec!["t2".into()]].concat().join(" ")));
-    AletheProof::parse(text.as_bytes(), 1 << 16).unwrap()
-}
-
 /// The proofs, texts and hints of a composition problem.
 struct Material {
     target: Proof,
@@ -99,7 +87,6 @@ struct Material {
 fn material(c: &Composition, format: Format) -> Material {
     let proof = |open: &[u64]| match format {
         Format::Cpc => Proof::Cpc(cpc_proof(open)),
-        Format::Alethe => Proof::Alethe(alethe_proof(open)),
     };
     let of = |kind: Kind| c.pool.iter().filter(move |e| e.kind == kind);
     Material {
@@ -188,7 +175,7 @@ fn check_cpc(c: &Composition, plan: &Plan, certificate: &CpcProof) -> Result<(),
                 prop_assert_eq!(rule(end - 1), ("step", "process_scope".to_string(), vec![format!("{name}.s")]));
                 prop_assert_eq!(rule(end), ("step", "not_not_elim".to_string(), vec![format!("{name}.d")]));
                 // The body is the Lemma proof without its assumptions.
-                let Proof::Cpc(received) = Proof::Cpc(cpc_proof(&c.proofs[step.proof].proof.open)) else { unreachable!() };
+                let received = cpc_proof(&c.proofs[step.proof].proof.open);
                 prop_assert_eq!(end - 3 - start, received.0.len() - received.assumed().len());
                 before = end + 1;
             }
@@ -198,40 +185,6 @@ fn check_cpc(c: &Composition, plan: &Plan, certificate: &CpcProof) -> Result<(),
     let Some(CpcCommand::Step(last)) = certificate.0.last() else { panic!("a certificate ends in a step") };
     prop_assert_eq!(last.name.as_str(), "@t.s4");
     prop_assert_eq!(certificate.0.len() - before, cpc_proof(&c.target.open).0.len() - c.target.open.len());
-    Ok(())
-}
-
-fn check_alethe(c: &Composition, plan: &Plan, certificate: &AletheProof) -> Result<(), TestCaseError> {
-    let text = certificate.print();
-    prop_assert!(certificate.well_formed());
-    prop_assert_eq!(&AletheProof::parse(&text, 1 << 20).unwrap(), certificate);
-    let rules: BTreeSet<String> = ALETHE_RULES.iter().map(|r| r.to_string()).collect();
-    prop_assert!(fragment_ok(Format::Alethe, &commands(&text, &rules).unwrap()));
-    let assertions: BTreeSet<String> = c.local.iter().map(|a| key(&formula(a.text))).chain([key(&formula(10))]).collect();
-    prop_assert!(certificate.assumed().iter().all(|f| assertions.contains(&key(f))));
-    let mut given: BTreeSet<String> = BTreeSet::new();
-    for command in &certificate.0 {
-        match command {
-            AletheCommand::Assume { name, .. } => {
-                given.insert(name.clone());
-            }
-            AletheCommand::Step { name, premises, discharge, .. } => {
-                for premise in premises.iter().flatten().chain(discharge.iter().flatten()) {
-                    prop_assert!(given.contains(premise), "{premise}");
-                }
-                given.insert(name.clone());
-            }
-            AletheCommand::Anchor { .. } => {}
-        }
-    }
-    for step in plan.steps.iter().filter(|s| s.kind == Kind::Lemma) {
-        let lemma = formula(resolve(c, step.id).unwrap().text);
-        let concluded = certificate.0.iter().any(|k| {
-            matches!(k, AletheCommand::Step { name, clause, rule, .. }
-                if *name == format!("l{}", step.id) && clause == &[lemma.clone()] && rule == "resolution")
-        });
-        prop_assert!(concluded, "Lemma {}", step.id);
-    }
     Ok(())
 }
 
@@ -263,7 +216,6 @@ proptest! {
                 options_listed: true,
                 assumptions_asserted: true,
                 in_fragment: true,
-                no_hole: true,
             };
             prop_assert_eq!(label_from_checker_output(facts, 0, 1), Label::NonProof(Outcome::Unchecked));
         }
@@ -279,7 +231,6 @@ proptest! {
             Ok(certificate) => {
                 match &certificate {
                     Proof::Cpc(certificate) => check_cpc(&c, &plan, certificate)?,
-                    Proof::Alethe(certificate) => check_alethe(&c, &plan, certificate)?,
                 }
                 // P5.2.5: the container has the local print byte for byte
                 // and its Task_Hash, whatever the proofs say.
@@ -312,11 +263,11 @@ fn the_generated_obligations_have_every_fault() {
             }
         }
     }
+    // A format mismatch has no case: the System has one proof format.
     for wanted in [
         "plan",
         "malformed proof",
         "banned command",
-        "format mismatch",
         "missing import",
         "target mismatch",
         "unmapped symbol",
@@ -367,7 +318,7 @@ fn a_cycle_has_no_plan_and_an_unused_negation_is_discharged() {
     // assumes its own negation.
     assert_eq!(plan.steps.iter().map(|s| s.id).collect::<Vec<_>>(), [2, 1]);
     assert_eq!(plan.steps[1].sources, [Source::Earlier(2)]);
-    let Proof::Cpc(certificate) = printed(&plan, &material(&c, Format::Cpc)).unwrap() else { panic!("a CPC certificate") };
+    let Proof::Cpc(certificate) = printed(&plan, &material(&c, Format::Cpc)).unwrap();
     let text = String::from_utf8(certificate.print()).unwrap();
     for id in [1, 2] {
         assert!(text.contains(&format!("(assume-push @l{id}.n (not (p 10{id})))\n")), "{text}");

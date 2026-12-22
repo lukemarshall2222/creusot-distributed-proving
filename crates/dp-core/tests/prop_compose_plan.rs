@@ -60,11 +60,11 @@ fn every_reason_and_every_kind_of_plan_on_a_fixed_list() {
             (got, wanted) => panic!("{got:?}, and R5.2 asks for {wanted:?}: {c:?}"),
         }
     }
+    // A format mismatch has no case: the System has one proof format.
     for wanted in [
         "plan",
         "malformed proof",
         "banned command",
-        "format mismatch",
         "missing import",
         "target mismatch",
         "unmapped symbol",
@@ -163,13 +163,9 @@ fn each_reason_by_hand() {
     assert_eq!(with(&|c| c.proofs[0].proof.parsed = false), Err(Abort::MalformedProof));
     assert_eq!(with(&|c| c.target.commands.push(banned)), Err(Abort::BannedCommand));
     assert_eq!(with(&|c| c.proofs[0].proof.commands.push(banned)), Err(Abort::BannedCommand));
-    assert_eq!(with(&|c| c.proofs[0].proof.format = Format::Alethe), Err(Abort::FormatMismatch));
-    // An Alethe target with Alethe proofs is a plan in that format.
-    let alethe = with(&|c| {
-        c.target.format = Format::Alethe;
-        c.proofs[0].proof.format = Format::Alethe;
-    });
-    assert_eq!(alethe.map(|p| p.format), Ok(Format::Alethe));
+    // The System has one Checkable_Proof_Format: no two proofs that were
+    // read differ in it, and the plan is in it.
+    assert_eq!(with(&|_| {}).map(|p| p.format), Ok(Format::Cpc));
     // The unread proof is named before the banned command of another.
     assert_eq!(
         with(&|c| {

@@ -1,5 +1,5 @@
 // Feature: creusot-distributed-proving, Property 32: Canaries never reach a proof label
-// P-ID: P7.4.1 (certificate canaries: no Result gets the label certified from one), P5.3.12, P5.2.11
+// P-ID: P7.4.1 (certificate canaries: no Result gets the label certified from one), P5.2.11
 
 //! The certificate canaries (R7.4 criteria 4 and 9): certificates that
 //! must certify nothing, given to Sessions as the certificate of a Goal
@@ -34,11 +34,6 @@
 //!   honest certificate with another recorded Task_Hash;
 //! - changed steps: the honest proof without its last step, and with one
 //!   byte of a rule name changed.
-//!
-//! The Alethe canaries (a `hole` step, and a rule outside the rule list)
-//! are judged on the functions that a Session would judge them with: no
-//! Session takes an Alethe certificate yet (task 23.16), so there is no
-//! Session to give them to.
 
 use dp_cert::Certificate;
 use dp_formats::hash::Hash;
@@ -219,57 +214,4 @@ fn no_certificate_canary_is_certified() {
     assert!(lost.is_empty(), "Goals that their honest certificates no longer certify: {lost:?}");
     assert!(failures.is_empty(), "certificate canary failures:\n{}", failures.join("\n"));
     fs::remove_dir_all(&t.scratch).unwrap();
-}
-
-/// The Alethe canaries (R5.3 criterion 15, P5.3.12): a certificate with
-/// a `hole` step, and one with a step whose rule is outside the rule
-/// list, fail the hole check, are outside the supported fragment, and
-/// get no label certified whatever the checker says about them.
-// P-ID: P5.3.12, P5.2.11
-#[test]
-fn an_alethe_certificate_with_a_hole_or_an_unlisted_rule_is_not_certified() {
-    use dp_core::{
-        fragment::Format,
-        labels::Outcome,
-        verdict::{label_from_checker_output, CheckFacts, Label},
-    };
-    let rules: BTreeSet<String> = ["resolution", "la_generic", "refl"].iter().map(|r| r.to_string()).collect();
-    let honest = "(assume a0 (> x y))\n(assume a1 (> y x))\n(step t1 (cl (not (> x y)) (not (> y x))) :rule la_generic :args (1 1))\n(step t2 (cl) :rule resolution :premises (t1 a0 a1))\n";
-    let limit = 1 << 20;
-    assert!(dp_cert::no_hole(Format::Alethe, honest.as_bytes(), &rules, limit));
-    assert!(dp_cert::fragment::in_fragment_of(Format::Alethe, honest.as_bytes(), &rules));
-    let canaries = [
-        ("hole", honest.replace(":rule la_generic :args (1 1)", ":rule hole")),
-        ("hole alone", "(assume a0 (> x y))\n(step t1 (cl) :rule hole :premises (a0))\n".to_string()),
-        ("a rule outside the list", honest.replace(":rule la_generic", ":rule dp_canary")),
-        ("a rule outside the list, last", honest.replace(":rule resolution", ":rule th_resolution")),
-    ];
-    for (kind, canary) in canaries {
-        assert_ne!(canary, honest, "{kind}");
-        let no_hole = dp_cert::no_hole(Format::Alethe, canary.as_bytes(), &rules, limit);
-        let in_fragment = dp_cert::fragment::in_fragment_of(Format::Alethe, canary.as_bytes(), &rules);
-        assert!(!no_hole, "{kind}: the hole check passes");
-        assert!(!in_fragment, "{kind}: in the supported fragment");
-        // Carcara prints `holey` for a proof with holes and ends with 0:
-        // the label follows from the checks, with every other fact as
-        // good as it can be.
-        let facts = CheckFacts {
-            produced: true,
-            checker_pinned: true,
-            signature_pinned: true,
-            bound_to_local_print: true,
-            accepted: true,
-            complete: true,
-            stored: true,
-            options_listed: true,
-            assumptions_asserted: true,
-            in_fragment,
-            no_hole,
-        };
-        assert_eq!(label_from_checker_output(facts, 0, 10), Label::NonProof(Outcome::Unchecked), "{kind}");
-        for (in_fragment, no_hole) in [(true, false), (false, true)] {
-            let label = label_from_checker_output(CheckFacts { in_fragment, no_hole, ..facts }, 0, 10);
-            assert_ne!(label, Label::Certified, "{kind}");
-        }
-    }
 }

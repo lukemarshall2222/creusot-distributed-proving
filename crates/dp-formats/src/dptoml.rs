@@ -220,7 +220,7 @@ pub struct CertificationOptions {
     pub proof_megabytes: Option<u64>,
     /// The proof-producer list (R5.1 criterion 11): what may be asked for
     /// the target proof of a Result, each as `prover:format` with the
-    /// format `cpc` or `alethe`. Absent: the project's cvc5 in CPC. Empty:
+    /// format `cpc`. Absent: the project's cvc5 in CPC. Empty:
     /// no proof is asked for, and such a Result is unchecked.
     pub proof_producers: Option<Vec<String>>,
 }

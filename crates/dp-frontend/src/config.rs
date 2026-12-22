@@ -115,16 +115,14 @@ fn seconds(text: &str) -> Option<f64> {
 }
 
 /// The proof-producer list of its entries `prover:format`: each a cvc5
-/// (R5.1 criterion 11) with the format `cpc` or `alethe`, none twice. The
-/// answer has the entries for CPC first, which is the preferred format, and
-/// otherwise the order of the list.
+/// (R5.1 criterion 11) with the format `cpc`, none twice. The answer has
+/// the order of the list.
 pub fn producers(entries: &[String]) -> Result<Vec<Producer>, String> {
     let mut list: Vec<Producer> = Vec::new();
     for entry in entries {
         let parsed = entry.rsplit_once(':').and_then(|(prover, format)| {
             let format = match format {
                 "cpc" => Format::Cpc,
-                "alethe" => Format::Alethe,
                 _ => return None,
             };
             let name = prover.split_once('@').map_or(prover, |(name, _)| name);
@@ -133,10 +131,9 @@ pub fn producers(entries: &[String]) -> Result<Vec<Producer>, String> {
         match parsed {
             Some(producer) if !list.contains(&producer) => list.push(producer),
             Some(_) => return Err(format!("{entry:?} is there twice")),
-            None => return Err(format!("{entry:?} is not a cvc5 with a proof format, as cvc5:cpc or cvc5:alethe")),
+            None => return Err(format!("{entry:?} is not a cvc5 with a proof format, as cvc5:cpc")),
         }
     }
-    list.sort_by_key(|p| p.format != Format::Cpc);
     Ok(list)
 }
 

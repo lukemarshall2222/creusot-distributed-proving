@@ -26,10 +26,9 @@ fn entry(format: &'static str) -> impl Strategy<Value = CheckerEntry> {
         prop::collection::btree_set("[A-Z][a-z]{0,5}(/[a-z]{1,4})?\\.eo", 0..3),
         prop::collection::btree_set("--x-[a-z]{1,6}(=[a-z0-9\"\\\\ä]{0,4})?", 0..3),
         prop::collection::btree_set("--banned-[a-z]{1,6}", 0..3),
-        any::<bool>(),
         0usize..4,
     )
-        .prop_map(move |(name, files, extra, banned, confirmed, place)| {
+        .prop_map(move |(name, files, extra, banned, place)| {
             let mut options: Vec<String> = files.iter().map(|f| format!("--include={}/{f}", tcb::SIGNATURE)).collect();
             // One option of a name: the set may hold two values of one.
             let mut names: Vec<String> = Vec::new();
@@ -51,19 +50,12 @@ fn entry(format: &'static str) -> impl Strategy<Value = CheckerEntry> {
                 options,
                 signature_files: files.into_iter().collect(),
                 banned_options: banned.into_iter().collect(),
-                carcara_part_confirmed: (format == "alethe").then_some(confirmed),
             }
         })
 }
 
 fn entries() -> impl Strategy<Value = Vec<CheckerEntry>> {
-    (prop::option::of(entry("cpc")), prop::option::of(entry("alethe")), any::<bool>()).prop_map(|(cpc, alethe, swap)| {
-        let mut out: Vec<CheckerEntry> = cpc.into_iter().chain(alethe).collect();
-        if swap {
-            out.reverse();
-        }
-        out
-    })
+    prop::option::of(entry("cpc")).prop_map(|cpc| cpc.into_iter().collect())
 }
 
 /// Tables without a problem: for each checker, rows that accept by an

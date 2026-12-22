@@ -91,7 +91,6 @@ pub fn commands(proof: &[u8], rules: &BTreeSet<String>) -> Option<Vec<Command>> 
             b"step" => CommandKind::Step,
             b"assume-push" => CommandKind::AssumePush,
             b"step-pop" => CommandKind::StepPop,
-            b"anchor" => CommandKind::Anchor,
             _ => CommandKind::Other,
         };
         // The rule: the atom after the keyword `:rule` among the items of
@@ -265,8 +264,6 @@ mod tests {
             assert!(said.as_deref().is_some_and(|s| s.starts_with(expected)), "{proof:?}: {said:?}");
             assert!(!in_fragment(proof.as_bytes(), &rules));
         }
-        // An Alethe proof has no scopes.
-        assert_eq!(banned(Format::Alethe, PROOF.as_bytes(), &rules).as_deref(), Some("command 3 is `assume-push`"));
     }
 
     #[test]
@@ -361,19 +358,6 @@ mod tests {
         // The name of a step is no command name.
         assert!(!ok("(stepx @p1 :rule refl)"));
         assert!(!ok("(|step| @p1 :rule refl)"));
-    }
-
-    #[test]
-    fn each_format_has_its_own_commands() {
-        let alethe = "(assume a0 (> x 0))\n(anchor :step t2)\n(assume t1 (= x 1))\n(step t2 (cl false) :rule refl :discharge (t1))\n";
-        assert!(in_fragment_of(Format::Alethe, alethe.as_bytes(), &pinned()));
-        assert!(!in_fragment_of(Format::Cpc, alethe.as_bytes(), &pinned()));
-        // The scoped commands of CPC are no commands of Alethe, and a step
-        // of Alethe needs a rule of its list as well.
-        assert!(in_fragment_of(Format::Cpc, PROOF.as_bytes(), &pinned()));
-        assert!(!in_fragment_of(Format::Alethe, PROOF.as_bytes(), &pinned()));
-        assert!(!in_fragment_of(Format::Alethe, b"(step t1 (cl false) :rule hole)", &pinned()));
-        assert!(!in_fragment_of(Format::Alethe, b"(define-fun f () Bool false)\n(step t1 (cl) :rule refl)", &pinned()));
     }
 
     #[test]

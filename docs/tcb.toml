@@ -74,12 +74,6 @@ items = ["NG-2"]
 reason = "Generates the verification conditions, applies the transformations and prints every Goal with the pinned drivers."
 
 [[tool]]
-name = "carcara"
-trusted_for = "nothing yet"
-items = ["NG-4"]
-reason = "The checker of Alethe proofs. Pinned for the Carcara route of stage 5; no label rests on it until that route exists."
-
-[[tool]]
 name = "lean"
 trusted_for = "the metatheorems, no label"
 items = ["NG-4"]
@@ -208,7 +202,7 @@ id = "AS-1"
 kind = "assumption"
 status = "Given"
 requirements = []
-summary = "The new repository depends on Creusot, Why3, why3find, Alt-Ergo, Z3, cvc5, Ethos and Carcara as Pinned_Dependencies."
+summary = "The new repository depends on Creusot, Why3, why3find, Alt-Ergo, Z3, cvc5 and Ethos as Pinned_Dependencies."
 
 [[item]]
 id = "AS-2"
@@ -247,8 +241,8 @@ id = "AS-5"
 kind = "assumption"
 status = "To check"
 requirements = ["R5.1"]
-summary = "cvc5 can emit CPC and Alethe proofs that cover quantifier instantiation, Skolemization and the theories Creusot goals use (uninterpreted functions, integers, algebraic datatypes, arrays, bit-vectors), without Trust_Steps for those theories."
-outcome = "Not decided. CPC, 2026-12-21, `tests/diff/certify_all_on_off/` over the CI corpus (16 files) with the pinned cvc5 and the proof options of dp-cert, trust steps off: 2436 proofs were certified by the pinned Ethos, none was checked-incomplete, and Ethos rejected none. 7082 of 9540 proof-producing runs gave no proof within their limits; the log does not separate a cvc5 that found no proof in its time from one that had no proof without a trust step, so the cover of the theories is not measured. Alethe: no test; by hand cvc5 wrote `hole` steps for an arithmetic problem (task 23.1)."
+summary = "cvc5 can emit CPC proofs that cover quantifier instantiation, Skolemization and the theories Creusot goals use (uninterpreted functions, integers, algebraic datatypes, arrays, bit-vectors), without Trust_Steps for those theories."
+outcome = "Not decided. 2026-12-21, `tests/diff/certify_all_on_off/` over the CI corpus (16 files) with the pinned cvc5 and the proof options of dp-cert, trust steps off: 2436 proofs were certified by the pinned Ethos, none was checked-incomplete, and Ethos rejected none. 7082 of 9540 proof-producing runs gave no proof within their limits; the log does not separate a cvc5 that found no proof in its time from one that had no proof without a trust step, so the cover of the theories is not measured."
 
 [[item]]
 id = "AS-6"
@@ -260,8 +254,8 @@ requirements = [
     "R5.2",
     "R5.3",
 ]
-summary = "Ethos and Carcara can check a proof whose leaves are a subset of the input problem's assertions, can check a Composed_Certificate in which imported Lemmas appear first as assumptions and then as derived facts, and check every universal-inst"
-outcome = "Ethos: holds in the tests. A proof whose leaves are a subset of the assertions: `a_proof_is_accepted_for_its_own_reference_only` and `the_checker_alone_refuses_an_assumption_that_the_reference_does_not_assert` in `tests/certs/tamper/` (a reference with more assertions is accepted). A Composed_Certificate with a Lemma first refuted in a scope and then used, and an instance justified by an `instantiate` step that Ethos checks against the Assertion: `tests/certs/compose/` (an instance that the Assertion does not have is rejected). Carcara: no test; it has no checker entry."
+summary = "Ethos can check a proof whose leaves are a subset of the input problem's assertions, can check a Composed_Certificate in which imported Lemmas appear first as assumptions and then as derived facts, and checks every universal-instantiation s"
+outcome = "Holds in the tests. A proof whose leaves are a subset of the assertions: `a_proof_is_accepted_for_its_own_reference_only` and `the_checker_alone_refuses_an_assumption_that_the_reference_does_not_assert` in `tests/certs/tamper/` (a reference with more assertions is accepted). A Composed_Certificate with a Lemma first refuted in a scope and then used, and an instance justified by an `instantiate` step that Ethos checks against the Assertion: `tests/certs/compose/` (an instance that the Assertion does not have is rejected)."
 
 [[item]]
 id = "AS-7"
@@ -411,8 +405,8 @@ requirements = [
     "R5.2",
     "R5.3",
 ]
-summary = "Ethos and Carcara can check a sub-proof whose assumptions are discharged into an implication (CPC `SCOPE`, Alethe subproofs), so that a Composed_Certificate can show that each imported Lemma follows from the open assumptions that R5.2 crite"
-outcome = "Ethos: holds in the tests. `a_certificate_with_a_lemma_sub_proof_is_accepted_for_the_goal` and `a_refutation_that_does_not_use_the_negated_lemma_is_closed_all_the_same` in `tests/certs/compose/`: the pinned Ethos accepts a sub-proof closed by `scope`, and rejects the target proof alone and a Lemma that does not follow. Alethe subproofs with Carcara: no test."
+summary = "Ethos can check a sub-proof whose assumptions are discharged into an implication (CPC `SCOPE`), so that a Composed_Certificate can show that each imported Lemma follows from the open assumptions that R5.2 criterion 5 allows (R3.2 criterion "
+outcome = "Holds in the tests. `a_certificate_with_a_lemma_sub_proof_is_accepted_for_the_goal` and `a_refutation_that_does_not_use_the_negated_lemma_is_closed_all_the_same` in `tests/certs/compose/`: the pinned Ethos accepts a sub-proof closed by `scope`, and rejects the target proof alone and a Lemma that does not follow."
 
 [[item]]
 id = "AS-24"
@@ -474,8 +468,8 @@ requirements = [
     "R7.1",
     "R7.6",
 ]
-summary = "The pinned Ethos and Carcara can check a proof against an SMT-LIB input problem supplied as a separate file, and accept only proofs whose assumptions are assertions of that file after parsing, or can report the assumptions a checked proof u"
-outcome = "Ethos: holds in the tests. `the_checker_alone_refuses_an_assumption_that_the_reference_does_not_assert` in `tests/certs/tamper/` runs the pinned Ethos alone with the option list of the TCB_Document: it accepts the proof for its problem and for a reference with one more assertion, and refuses a reference with a missing, a weaker and another assertion. It also refuses a proof that declares the constants of the reference again, which is why the Session takes the declarations out of a proof. Carcara: no test."
+summary = "The pinned Ethos can check a proof against an SMT-LIB input problem supplied as a separate file, and accept only proofs whose assumptions are assertions of that file after parsing, or can report the assumptions a checked proof used so that "
+outcome = "Holds in the tests. `the_checker_alone_refuses_an_assumption_that_the_reference_does_not_assert` in `tests/certs/tamper/` runs the pinned Ethos alone with the option list of the TCB_Document: it accepts the proof for its problem and for a reference with one more assertion, and refuses a reference with a missing, a weaker and another assertion. It also refuses a proof that declares the constants of the reference again, which is why the Session takes the declarations out of a proof."
 
 [[item]]
 id = "AS-31"
@@ -524,8 +518,8 @@ requirements = [
     "R5.1",
     "R5.2",
 ]
-summary = "The pinned cvc5, run with the proof options in the project configuration (global DAG definitions and trust steps off), prints CPC and Alethe proofs whose commands are within the supported fragment of R5.2 (R5.1 criterion 11)."
-outcome = "CPC: holds but for one proof that was not identified. 2026-12-21, `tests/diff/certify_all_on_off/` over the CI corpus: of the proofs that the pinned cvc5 printed with the proof options of dp-cert (`--no-proof-dag-global`, `--no-proof-allow-trust`, `--dag-thresh=0`), 2436 were in the supported fragment and certified, and one, in `bdd.coma`, was refused for a banned command; a second run of that file had 768 certified and none refused. The log names the refused command since then. Also `certifying_prints_and_proofs_are_what_the_checker_reads` in `tests/integration/certs/real_tools.rs`. Alethe: no test."
+summary = "The pinned cvc5, run with the proof options in the project configuration (global DAG definitions and trust steps off), prints CPC proofs whose commands are within the supported fragment of R5.2 (R5.1 criterion 11)."
+outcome = "Holds but for one proof that was not identified. 2026-12-21, `tests/diff/certify_all_on_off/` over the CI corpus: of the proofs that the pinned cvc5 printed with the proof options of dp-cert (`--no-proof-dag-global`, `--no-proof-allow-trust`, `--dag-thresh=0`), 2436 were in the supported fragment and certified, and one, in `bdd.coma`, was refused for a banned command; a second run of that file had 768 certified and none refused. The log names the refused command since then. Also `certifying_prints_and_proofs_are_what_the_checker_reads` in `tests/integration/certs/real_tools.rs`."
 
 [[item]]
 id = "AS-37"
@@ -601,7 +595,7 @@ requirements = [
     "R5.5",
     "R7.1",
 ]
-summary = "Verifying Ethos, Carcara, the Lean 4 kernel, the TLA+ tools, Kani, Creusot-as-verifier and the Rust compiler."
+summary = "Verifying Ethos, the Lean 4 kernel, the TLA+ tools, Kani, Creusot-as-verifier and the Rust compiler."
 
 [[item]]
 id = "NG-5"
@@ -699,23 +693,6 @@ requirements = [
     "R7.6",
 ]
 summary = "Ethos, the CPC Certificate_Checker, at its Lock_File version and binary hash, including the CPC semantics it implements."
-
-[[item]]
-id = "TB-4"
-kind = "trusted"
-requirements = [
-    "R3.2",
-    "R3.3",
-    "R3.4",
-    "R3.5",
-    "R5.2",
-    "R5.3",
-    "R5.5",
-    "R7.1",
-    "R7.10",
-    "R7.6",
-]
-summary = "Carcara, the Alethe Certificate_Checker, at its Lock_File version and binary hash, including the Alethe semantics it implements."
 
 [[item]]
 id = "TB-5"

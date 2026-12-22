@@ -51,7 +51,6 @@ pub fn kind_name(kind: Kind) -> &'static str {
         Kind::SharingSolver => "sharing-solver",
         Kind::Checker => "checker",
         Kind::CheckerSignature => "checker-signature",
-        Kind::AletheRuleList => "alethe-rule-list",
         Kind::Why3 => "why3",
         Kind::Why3find => "why3find",
         Kind::Creusot => "creusot",
@@ -201,7 +200,7 @@ mod tests {
 
     fn expected() -> Expected {
         toml::from_str(
-            "platforms = [\"x86_64-linux\"]\ntool = [{ name = \"z3\", kind = \"unpatched-solver\" }, { name = \"rust-libraries\", kind = \"library\" }]\n[[pending]]\nname = \"alethe-rule-list\"\nreason = \"later\"\n",
+            "platforms = [\"x86_64-linux\"]\ntool = [{ name = \"z3\", kind = \"unpatched-solver\" }, { name = \"rust-libraries\", kind = \"library\" }]\n[[pending]]\nname = \"ocaml-toolchain\"\nreason = \"later\"\n",
         )
         .unwrap()
     }
@@ -245,7 +244,7 @@ mod tests {
         found(&format!("{no_platform}{}", entry("rust-libraries", "library", &h, "")), &expected(), CARGO, "z3: no content hash");
         found(&format!("{good}{}", entry("yices", "unpatched-solver", &h, "")), &expected(), CARGO, "yices: a Lock_File entry of a tool");
         // A pending tool that is pinned, and one without a reason.
-        found(&format!("{good}{}", entry("alethe-rule-list", "alethe-rule-list", &h, "")), &expected(), CARGO, "listed as pending, and pinned");
+        found(&format!("{good}{}", entry("ocaml-toolchain", "toolchain", &h, "")), &expected(), CARGO, "listed as pending, and pinned");
         let mut silent = expected();
         silent.pending[0].reason.clear();
         found(&good, &silent, CARGO, "pending without a reason");

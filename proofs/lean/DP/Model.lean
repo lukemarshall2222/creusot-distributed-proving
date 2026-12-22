@@ -320,7 +320,7 @@ structure Rule where
 /-- A rule is valid for a signature when its conclusion is true wherever
 its premises are. The rules of a proof calculus are of this kind; that
 the rules of the pinned checker's signature files are, is part of what
-the hypothesis `CheckerSound` stands for (TB-3, TB-4, TB-11). -/
+the hypothesis `CheckerSound` stands for (TB-3, TB-11). -/
 def Rule.Valid (sig : Signature) (r : Rule) : Prop :=
   ∀ (D : Type) (I : Interp D), Models I sig → ∀ ρ,
     (∀ p, p ∈ r.premises → holds I ρ p) → holds I ρ r.conclusion

@@ -31,7 +31,7 @@ pub fn run(data: &[u8]) {
             assert_eq!(CpcProof::parse(&text, usize::MAX).expect("the print of a proof is a proof"), read);
             let kinds = commands(data, &rules).expect("a proof is a sequence of commands");
             assert_eq!(kinds.len(), read.0.len());
-            assert!(kinds.iter().all(|k| !matches!(k.kind, CommandKind::Other | CommandKind::Anchor)));
+            assert!(kinds.iter().all(|k| k.kind != CommandKind::Other));
             assert!(shape.parsed);
             assert_eq!(shape.open.len(), if proof.is_some() { read.assumed().len() } else { 0 });
         }

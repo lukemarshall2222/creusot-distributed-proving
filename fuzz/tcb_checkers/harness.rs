@@ -71,7 +71,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
         printed.clone().into_bytes(),
         printed.replace("--require-proof-of-false", "--reference-define-fun").into_bytes(),
         printed.replace("status = \"0\"", "status = \"any\"").into_bytes(),
-        format!("{printed}\n[[checker]]\nformat = \"alethe\"\nname = \"carcara\"\noptions = [\"--reference=<input>\"]\nsignature_files = []\nbanned_options = [\"--ignore-unknown-rules\"]\ncarcara_part_confirmed = false\n").into_bytes(),
+        format!("{printed}\n[[checker]]\nformat = \"lfsc\"\nname = \"other\"\noptions = [\"--reference=<input>\"]\nsignature_files = []\nbanned_options = [\"--ignore-unknown-rules\"]\n").into_bytes(),
         b"[[checker_output]]\nchecker = \"c\"\nstatus = \"any\"\noutput = \"any\"\noutcome = \"reject\"\n".to_vec(),
     ]
 }

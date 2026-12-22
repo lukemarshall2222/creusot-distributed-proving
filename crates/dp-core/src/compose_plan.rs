@@ -141,9 +141,10 @@ fn received_one(s: &Skeleton, format: Format) -> Option<Abort> {
     if !fragment_ok(s.format, &s.commands) {
         return Some(Abort::BannedCommand);
     }
+    // The System has one Checkable_Proof_Format, so two proofs that were
+    // read are of the same one; the comparison stays for criterion 18.
     let same = match (s.format, format) {
-        (Format::Cpc, Format::Cpc) | (Format::Alethe, Format::Alethe) => true,
-        _ => false,
+        (Format::Cpc, Format::Cpc) => true,
     };
     if !same {
         return Some(Abort::FormatMismatch);

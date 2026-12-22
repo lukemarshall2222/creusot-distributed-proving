@@ -121,10 +121,10 @@ pub fn check_facts() -> impl Strategy<Value = CheckFacts> {
     (
         (mostly(), mostly(), mostly(), mostly(), mostly(), mostly(), mostly()),
         // The binding checks of the Front_End itself fail more rarely.
-        (often(), often(), often(), often()),
+        (often(), often(), often()),
     )
         .prop_map(
-        |((produced, checker_pinned, signature_pinned, bound_to_local_print, accepted, complete, stored), (options_listed, assumptions_asserted, in_fragment, no_hole))| CheckFacts {
+        |((produced, checker_pinned, signature_pinned, bound_to_local_print, accepted, complete, stored), (options_listed, assumptions_asserted, in_fragment))| CheckFacts {
             produced,
             checker_pinned,
             signature_pinned,
@@ -135,7 +135,6 @@ pub fn check_facts() -> impl Strategy<Value = CheckFacts> {
             options_listed,
             assumptions_asserted,
             in_fragment,
-            no_hole,
         },
     )
 }

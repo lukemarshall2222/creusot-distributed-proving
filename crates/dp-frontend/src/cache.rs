@@ -217,7 +217,7 @@ mod tests {
             assert_eq!(of(&after, "cpc-signature"), of(&ids, "cpc-signature"), "{what}");
         }
         let mut format = entries.clone();
-        format[cpc].format = "alethe".into();
+        format[cpc].format = "lfsc".into();
         assert_ne!(of(&checker_identities(&lock, &format), "ethos"), of(&ids, "ethos"));
     }
 

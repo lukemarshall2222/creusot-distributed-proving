@@ -115,17 +115,15 @@ structure CheckFacts where
   deadline. -/
   inTime : Bool
   /-- The binding checks that the checker run does not itself make (R5.3
-  criteria 13, 9, 19 and 15): the option list is that of the TCB_Document,
+  criteria 13, 9 and 19): the option list is that of the TCB_Document,
   every assumption is an Assertion of the local print as the Front_End
-  reads it, the certificate is in the supported fragment, and it is no
-  Alethe proof with a hole. -/
+  reads it, and the certificate is in the supported fragment. -/
   optionsListed : Bool
   assumptionsAsserted : Bool
   inFragment : Bool
-  noHole : Bool
 
 def bindings (c : CheckFacts) : Bool :=
-  c.optionsListed && c.assumptionsAsserted && c.inFragment && c.noHole
+  c.optionsListed && c.assumptionsAsserted && c.inFragment
 
 def certifies (c : CheckFacts) : Bool :=
   c.produced && c.checkerPinned && c.signaturePinned && c.boundToLocalPrint && c.accepted && c.complete && c.stored
@@ -145,9 +143,9 @@ def labelFromChecker (c : CheckFacts) : Label :=
 theorem labelFromChecker_certified (c : CheckFacts) :
     labelFromChecker c = .certified ↔ certifies c = true := by
   cases c with
-  | mk a b d e f g h i j k l m =>
+  | mk a b d e f g h i j k l =>
     cases a <;> cases b <;> cases d <;> cases e <;> cases f <;> cases g <;> cases h <;> cases i <;>
-      cases j <;> cases k <;> cases l <;> cases m <;> decide
+      cases j <;> cases k <;> cases l <;> decide
 
 /-- What `validate_entry` establishes about a Result_Cache entry before it
 is labelled (R7.5 criterion 9). -/
@@ -238,7 +236,6 @@ structure CheckEvent (W : World) where
   optionsListed : Bool
   assumptionsAsserted : Bool
   inFragment : Bool
-  noHole : Bool
 
 /-- A Result_Cache hit: the stored Result, of a local run or of a Worker,
 and what its validation established. -/
@@ -292,7 +289,6 @@ def checkFacts (S : Session W) (g : S.Goal) (c : CheckEvent W) : CheckFacts wher
   optionsListed := c.optionsListed
   assumptionsAsserted := c.assumptionsAsserted
   inFragment := c.inFragment
-  noHole := c.noHole
 
 /-- The proof label that a Result gives its Goal, if any (`decide`). -/
 def resultLabel (S : Session W) (g : S.Goal) (r : ResultEvent W) : Option Label :=

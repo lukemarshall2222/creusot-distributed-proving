@@ -1,9 +1,7 @@
 # Versions and content hashes of the tools that Creusot's flake does not pin
 # (R7.7 criterion 1). Every `hash` is the SHA-256 of the file at `url`.
 #
-# Carcara is pinned to the commit that cvc5 1.4.1 names in its
-# contrib/get-carcara-checker script, so the checker matches the proofs that
-# the pinned cvc5 prints. Ethos is newer than the commit cvc5 names; see below.
+# Ethos is newer than the commit that cvc5 1.4.1 names; see below.
 {
   # Ethos is ten commits after the commit that cvc5 1.4.1 names
   # (08e4aa40, release 0.2.5). At 08e4aa40 a reference file given with
@@ -15,14 +13,6 @@
     version = "c7d3db902bee86b8ef61c3cd7695b0b0ba8d838b";
     url = "https://github.com/cvc5/ethos/archive/c7d3db902bee86b8ef61c3cd7695b0b0ba8d838b.tar.gz";
     hash = "sha256-iUEcxyKN+DZ+khK3TJS4a6XSl5Gu++9EHD8ahWAIVGE=";
-  };
-
-  carcara = {
-    # Cargo package version 1.1.0 at this commit. cvc5 names the fork
-    # hanielb/carcara; the commit is served from the upstream repository.
-    version = "394edbb15ba95c47893f1d821fddde7e016af178";
-    url = "https://github.com/ufmg-smite/carcara/archive/394edbb15ba95c47893f1d821fddde7e016af178.tar.gz";
-    hash = "sha256-KFYkMsp0E6Zi0l8D4yjKtLe5v2SbLKaSaKJVpEpd3uY=";
   };
 
   apalache = {

@@ -126,13 +126,13 @@ def answerWords : List String → String
                          importMark := b4, importsEmpty := b5, importsHashEmpty := b6,
                          unpatched := b7, binaryMismatch := b8, certifyAll := b9 })
     | _, _ => "error"
-  | ["checker", f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12] =>
-    match [f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12].mapM bit with
-    | some [b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12] =>
+  | ["checker", f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11] =>
+    match [f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11].mapM bit with
+    | some [b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11] =>
       labelName (labelFromChecker { produced := b1, checkerPinned := b2, signaturePinned := b3,
                                     boundToLocalPrint := b4, accepted := b5, complete := b6, stored := b7,
                                     inTime := b8, optionsListed := b9, assumptionsAsserted := b10,
-                                    inFragment := b11, noHole := b12 })
+                                    inFragment := b11 })
     | _ => "error"
   | ["accept", f1, f2, f3, f4, f5, f6, f7, f8] =>
     match [f1, f2, f3, f4, f5, f6, f7, f8].mapM bit with
@@ -169,7 +169,7 @@ def commandOf : Sexp → Option Cmd
     let kind ← match k with
       | "assume" => some CmdKind.assume | "step" => some CmdKind.step
       | "assume-push" => some CmdKind.assumePush | "step-pop" => some CmdKind.stepPop
-      | "anchor" => some CmdKind.anchor | "other" => some CmdKind.other
+      | "other" => some CmdKind.other
       | _ => none
     pure { kind := kind, pinned := (← bit p) }
   | _ => none
@@ -177,7 +177,7 @@ def commandOf : Sexp → Option Cmd
 def skeletonOf : Sexp → Option Skeleton
   | .list [.atom p, .atom f, .list commands, opens] => do
     let format ← match f with
-      | "cpc" => some PFormat.cpc | "alethe" => some PFormat.alethe | _ => none
+      | "cpc" => some PFormat.cpc | _ => none
     pure { parsed := (← bit p), format := format, commands := (← commands.mapM commandOf),
            opens := (← numbers opens) }
   | _ => none

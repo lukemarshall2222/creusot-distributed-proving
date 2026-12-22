@@ -1412,7 +1412,6 @@ impl<E: Env, W: Why3find> Session<E, W> {
             options_listed: false,
             assumptions_asserted: false,
             in_fragment: false,
-            no_hole: false,
         };
         let now = self.now();
         let refuse = |session: &mut Self| {
@@ -1423,8 +1422,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
             return refuse(self);
         };
         // The proof producer is the first entry of the proof-producer list
-        // whose prover the project has (R5.1 criterion 11); the list has
-        // its entries for CPC first. It is not trusted. With an empty list
+        // whose prover the project has (R5.1 criterion 11). It is not
+        // trusted. With an empty list
         // no proof is asked for, and the Result is unchecked (criterion 4).
         let listed = self.certification.as_ref().map(|c| c.producers.clone()).unwrap_or_default();
         if listed.is_empty() {
@@ -1438,22 +1437,12 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 let prover = p.info.prover.as_str();
                 prover == entry.prover || prover.split_once('@').is_some_and(|(name, _)| name == entry.prover)
             })?;
-            Some((entry.format, found))
+            Some(found)
         });
-        let Some((format, producer)) = chosen else {
+        let Some(producer) = chosen else {
             eprintln!("dp-frontend: goal {gid}: no certificate, no prover of the proof-producer list is a prover of the project");
             return refuse(self);
         };
-        // Alethe is the second format. No checker for it is pinned with an
-        // entry of the TCB_Document, so that its proof could not be
-        // checked: none is asked for.
-        if format != Format::Cpc {
-            eprintln!(
-                "dp-frontend: goal {gid}: no certificate, the proof producer {} writes Alethe, and no checker for it is in the TCB_Document",
-                producer.info.prover
-            );
-            return refuse(self);
-        }
         let (prover, exe, program, extension, driver) = (
             producer.info.prover.clone(),
             producer.exe.clone(),
@@ -1620,9 +1609,6 @@ impl<E: Env, W: Why3find> Session<E, W> {
             self.cert_finish(cert);
             return Ok(());
         }
-        // Criterion 15: the certificate is a CPC proof, which has no
-        // Alethe holes.
-        cert.facts.no_hole = dp_cert::no_hole(Format::Cpc, &proof, &certification.rules, certification.proof_limit);
         // Criterion 9, beside the checker's own reference check: what the
         // certificate assumes is asserted by this Session's print, as this
         // program reads both. A certificate that fails is not checked: no

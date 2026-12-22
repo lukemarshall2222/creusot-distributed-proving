@@ -92,15 +92,6 @@ platform = "aarch64-darwin"
 hash = "sha256:a41ca4ac969baa483fa57b1585cae6253b71eeaa7d96dc440ec0e6c07bf79ff9"
 
 [[tool]]
-name = "carcara"
-version = "394edbb15ba95c47893f1d821fddde7e016af178"
-kind = "checker"
-
-[[tool.platform]]
-platform = "aarch64-darwin"
-hash = "sha256:7b8285303588a26d07d9f1aeaceb9862ca856639a918fae2cc90568ebb1807d3"
-
-[[tool]]
 name = "lean"
 version = "4.29.1"
 kind = "lean"

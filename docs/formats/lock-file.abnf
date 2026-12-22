@@ -14,7 +14,7 @@ tool            = LF %s"[[tool]]" LF
                   [ %s"patches = " strings LF ]     ; not empty; never with the kind unpatched-solver
                   *platform
 kind            = %s"unpatched-solver" / %s"sharing-solver" / %s"checker" / %s"checker-signature"
-                / %s"alethe-rule-list" / %s"why3" / %s"why3find" / %s"creusot" / %s"lean" / %s"tla"
+                / %s"why3" / %s"why3find" / %s"creusot" / %s"lean" / %s"tla"
                 / %s"kani" / %s"cargo-mutants" / %s"toolchain" / %s"library"
 
 platform        = LF %s"[[tool.platform]]" LF

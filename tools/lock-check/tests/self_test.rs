@@ -63,7 +63,7 @@ fn names(copy: &Copy) -> Vec<String> {
 fn the_repository_passes_as_it_is() {
     let copy = repository();
     assert_eq!(problems(&copy), Vec::<String>::new());
-    assert!(names(&copy).len() >= 17);
+    assert!(names(&copy).len() >= 16);
 }
 
 // A missing tool: every tool of the list, one at a time.

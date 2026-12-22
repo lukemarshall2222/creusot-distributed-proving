@@ -72,7 +72,6 @@ pub fn implemented_label(outcome: &str) -> &'static str {
         options_listed: true,
         assumptions_asserted: true,
         in_fragment: true,
-        no_hole: true,
     };
     match label_from_checker_output(facts, 0, 0) {
         Label::ProvedStandalone => "proved-standalone",
@@ -570,7 +569,6 @@ mod tests {
             options: vec!["--include=<signature>/Cpc.eo".into(), "--reference=<input>".into(), "--require-proof-of-false".into()],
             signature_files: vec!["Cpc.eo".into()],
             banned_options: vec!["--reference-define-fun".into()],
-            carcara_part_confirmed: None,
         }];
         let row = |status: &str, output: &str, outcome: &str| OutputRow {
             checker: "ethos".into(),
@@ -652,7 +650,7 @@ mod tests {
         found(&|d| d.information_order.swap(0, 1), REQUIREMENTS, &t, "information_order");
         // The checker-output table and the outcome-to-label table.
         found(&|d| d.checker_output.clear(), REQUIREMENTS, &t, "checker_output: no row for ethos");
-        found(&|d| d.checker_output[0].checker = "carcara".into(), REQUIREMENTS, &t, "carcara is the checker of no checker entry");
+        found(&|d| d.checker_output[0].checker = "other".into(), REQUIREMENTS, &t, "other is the checker of no checker entry");
         found(&|d| d.checker_output.last_mut().unwrap().outcome = "accept".into(), REQUIREMENTS, &t, "everything else must be reject");
         found(&|d| drop(d.checker_output.pop()), REQUIREMENTS, &t, "do not end with a row for everything else");
         found(&|d| d.checker_output[0].status = "any".into(), REQUIREMENTS, &t, "an acceptance needs an exit status");

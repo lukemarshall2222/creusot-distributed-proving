@@ -34,7 +34,7 @@ fn fields_of_equal_length_and_other_contents_are_told_apart() {
         micros: 1_000_000,
         import_mark: false,
         options: vec![b"--seed".to_vec(), b"42".to_vec()],
-        checkers: vec![b"ethos".to_vec(), b"carcara".to_vec()],
+        checkers: vec![b"ethos".to_vec(), b"signature".to_vec()],
     };
     let key = encode_key(&base);
     assert!(lookup_ok(&key, &key));
@@ -376,9 +376,10 @@ fn a_run_description_may_need_certification_by_its_mark_or_its_solver() {
 #[test]
 fn the_identity_of_a_pinned_checker_is_in_the_key_of_what_may_need_it() {
     let options: [&[u8]; 3] = [b"--include=<signature>/Cpc.eo", b"--reference=<input>", b"--require-proof-of-false"];
-    let pinned = |ethos: Vec<u8>, carcara: Vec<u8>| vec![ethos, carcara];
+    let pinned = |ethos: Vec<u8>, second: Vec<u8>| vec![ethos, second];
     let ethos = identity(b"ethos", b"0.2.2", 0xb1, &options);
-    let carcara = identity(b"carcara", b"1.1", 0xc2, &[b"check", b"--strict"]);
+    // A second checker, as a Lock_File with two would have it.
+    let second = identity(b"second", b"1.1", 0xc2, &[b"check", b"--strict"]);
     let description = |import_mark: bool, unpatched_listed: bool, checkers: &[Vec<u8>]| LookupFields {
         goal_path: b"file/Theory/goal".to_vec(),
         task_hash: h(1),
@@ -393,36 +394,36 @@ fn the_identity_of_a_pinned_checker_is_in_the_key_of_what_may_need_it() {
         checkers: if may_need_certification(import_mark, unpatched_listed) { checkers.to_vec() } else { Vec::new() },
     };
     let changes: Vec<(&str, Vec<Vec<u8>>)> = vec![
-        ("version", pinned(identity(b"ethos", b"0.2.3", 0xb1, &options), carcara.clone())),
-        ("binary hash", pinned(identity(b"ethos", b"0.2.2", 0xb2, &options), carcara.clone())),
-        ("an option less", pinned(identity(b"ethos", b"0.2.2", 0xb1, &options[..2]), carcara.clone())),
-        ("another option", pinned(identity(b"ethos", b"0.2.2", 0xb1, &[options[0], b"--reference=<other>", options[2]]), carcara.clone())),
-        ("the order of the options", pinned(identity(b"ethos", b"0.2.2", 0xb1, &[options[1], options[0], options[2]]), carcara.clone())),
-        ("name", pinned(identity(b"ethos2", b"0.2.2", 0xb1, &options), carcara.clone())),
-        ("the checker of the other format", pinned(ethos.clone(), identity(b"carcara", b"1.2", 0xc2, &[b"check", b"--strict"]))),
+        ("version", pinned(identity(b"ethos", b"0.2.3", 0xb1, &options), second.clone())),
+        ("binary hash", pinned(identity(b"ethos", b"0.2.2", 0xb2, &options), second.clone())),
+        ("an option less", pinned(identity(b"ethos", b"0.2.2", 0xb1, &options[..2]), second.clone())),
+        ("another option", pinned(identity(b"ethos", b"0.2.2", 0xb1, &[options[0], b"--reference=<other>", options[2]]), second.clone())),
+        ("the order of the options", pinned(identity(b"ethos", b"0.2.2", 0xb1, &[options[1], options[0], options[2]]), second.clone())),
+        ("name", pinned(identity(b"ethos2", b"0.2.2", 0xb1, &options), second.clone())),
+        ("the other checker", pinned(ethos.clone(), identity(b"second", b"1.2", 0xc2, &[b"check", b"--strict"]))),
         ("a checker less", vec![ethos.clone()]),
-        ("the checkers in another order", pinned(carcara.clone(), ethos.clone())),
+        ("the checkers in another order", pinned(second.clone(), ethos.clone())),
         ("no checker", Vec::new()),
     ];
     for (import_mark, unpatched_listed) in [(false, false), (true, true), (true, false)] {
-        let before = encode_key(&description(import_mark, unpatched_listed, &pinned(ethos.clone(), carcara.clone())));
+        let before = encode_key(&description(import_mark, unpatched_listed, &pinned(ethos.clone(), second.clone())));
         for (what, checkers) in &changes {
             let after = encode_key(&description(import_mark, unpatched_listed, checkers));
             assert_ne!(after, before, "{what}");
             assert!(!lookup_ok(&before, &after) && !lookup_ok(&after, &before), "{what}");
         }
         // With the same checkers it is the same key.
-        assert_eq!(encode_key(&description(import_mark, unpatched_listed, &pinned(ethos.clone(), carcara.clone()))), before);
+        assert_eq!(encode_key(&description(import_mark, unpatched_listed, &pinned(ethos.clone(), second.clone()))), before);
     }
     // An Unpatched_Solver without imports: its proofs are proved-standalone
     // with certify-all off, and the checkers have no part in its key.
-    let before = encode_key(&description(false, true, &pinned(ethos.clone(), carcara.clone())));
+    let before = encode_key(&description(false, true, &pinned(ethos.clone(), second.clone())));
     for (what, checkers) in &changes {
         assert_eq!(encode_key(&description(false, true, checkers)), before, "{what}");
     }
     // With a pinned checker the two kinds of description share no entry:
     // the list of identities has its length in the encoding.
-    let needing = encode_key(&description(false, false, &pinned(ethos.clone(), carcara.clone())));
+    let needing = encode_key(&description(false, false, &pinned(ethos.clone(), second.clone())));
     assert!(!lookup_ok(&needing, &before) && !lookup_ok(&before, &needing));
 }
 
@@ -505,16 +506,15 @@ const ACCEPTED: CheckFacts = CheckFacts {
     options_listed: true,
     assumptions_asserted: true,
     in_fragment: true,
-    no_hole: true,
 };
 
-/// The eleven ways in which one fact of a check fails.
+/// The ten ways in which one fact of a check fails.
 fn failing_checks() -> Vec<CheckFacts> {
-    (0..11)
+    (0..10)
         .map(|k| {
-            let mut bits = [true; 11];
+            let mut bits = [true; 10];
             bits[k] = false;
-            let [produced, checker_pinned, signature_pinned, bound_to_local_print, accepted, complete, stored, options_listed, assumptions_asserted, in_fragment, no_hole] =
+            let [produced, checker_pinned, signature_pinned, bound_to_local_print, accepted, complete, stored, options_listed, assumptions_asserted, in_fragment] =
                 bits;
             CheckFacts {
                 produced,
@@ -527,7 +527,6 @@ fn failing_checks() -> Vec<CheckFacts> {
                 options_listed,
                 assumptions_asserted,
                 in_fragment,
-                no_hole,
             }
         })
         .collect()
@@ -594,7 +593,7 @@ fn in_certify_all_mode_a_stored_proof_without_its_certificate_is_a_miss() {
         // deadline without the check.
         misses.push((frontend::step(read.clone(), Input::Tick { now: 16 }), true));
         misses.push((frontend::step(proved.clone(), Input::Tick { now: 19 }), true));
-        assert_eq!(misses.len(), 14);
+        assert_eq!(misses.len(), 13);
         for (k, (miss, at_deadline)) in misses.into_iter().enumerate() {
             let print = Effect::Print { rid: 9 };
             let expected =

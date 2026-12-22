@@ -13,11 +13,11 @@ distinct text; two formulas match exactly when their numbers are equal.
 namespace DP.Ref
 
 inductive PFormat where
-  | cpc | alethe
+  | cpc
   deriving DecidableEq
 
 inductive CmdKind where
-  | assume | step | assumePush | stepPop | anchor | other
+  | assume | step | assumePush | stepPop | other
   deriving DecidableEq
 
 /-- A command of a received proof: what it is, and whether the rule that
@@ -32,12 +32,7 @@ def allowedCmd : PFormat → Cmd → Bool
     match c.kind with
     | .assume | .assumePush => true
     | .step | .stepPop => c.pinned
-    | .anchor | .other => false
-  | .alethe, c =>
-    match c.kind with
-    | .assume | .anchor => true
-    | .step => c.pinned
-    | .assumePush | .stepPop | .other => false
+    | .other => false
 
 /-- A received proof, as far as the plan reads it. -/
 structure Skeleton where
@@ -298,7 +293,7 @@ def stepText (s : PStep) : String :=
 def planText : Except Abort Plan → String
   | .error a => "abort " ++ abortName a
   | .ok p =>
-    let format := match p.format with | .cpc => "cpc" | .alethe => "alethe"
+    let format := match p.format with | .cpc => "cpc"
     s!"plan {format} [{";".intercalate (p.steps.map stepText)}] [{sourcesText p.target}]"
 
 end DP.Ref

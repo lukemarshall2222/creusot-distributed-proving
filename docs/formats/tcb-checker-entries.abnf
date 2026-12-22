@@ -20,12 +20,11 @@
 document        = *checker *output-row *outcome-label
 
 checker         = %s"[[checker]]" LF
-                  %s"format = " ( DQUOTE %s"cpc" DQUOTE / DQUOTE %s"alethe" DQUOTE ) LF
+                  %s"format = " DQUOTE %s"cpc" DQUOTE LF
                   %s"name = " string LF
                   %s"options = " strings LF            ; `<signature>` is the signature directory, `<input>` the reference
                   %s"signature_files = " strings LF    ; paths in the signature directory
                   %s"banned_options = " strings LF     ; option names, without a value
-                  [ %s"carcara_part_confirmed = " ( %s"true" / %s"false" ) LF ]   ; the alethe entry, and only it
                   [ LF ]
 
 output-row      = %s"[[checker_output]]" LF

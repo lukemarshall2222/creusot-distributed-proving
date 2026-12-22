@@ -888,7 +888,6 @@ jobs = [
 ]
 trust = [
     "TB-3",
-    "TB-4",
     "TB-11",
     "AS-30",
     "AS-23",
@@ -1001,7 +1000,6 @@ jobs = [
 trust = [
     "TB-14",
     "TB-3",
-    "TB-4",
     "TB-11",
     "AS-30",
     "AS-40",
@@ -1097,7 +1095,6 @@ trust = [
     "AS-12",
     "TB-1",
     "TB-3",
-    "TB-4",
     "TB-11",
     "AS-30",
 ]
@@ -1193,7 +1190,6 @@ jobs = [
 ]
 trust = [
     "TB-3",
-    "TB-4",
     "AS-6",
 ]
 
@@ -1852,7 +1848,6 @@ artifacts = [
     "crates/dp-core/tests/prop_fragment.rs",
     "crates/dp-formats/tests/",
     "fuzz/cpc_proof/",
-    "fuzz/alethe_proof/",
     "tests/integration/certs/",
     "tests/canaries/",
     "tools/mutants/",
@@ -1875,7 +1870,6 @@ trust = [
     "AS-36",
     "AS-12",
     "TB-3",
-    "TB-4",
 ]
 
 [[row.verification]]
@@ -1922,7 +1916,6 @@ levels = ["A4"]
 artifacts = [
     "crates/dp-formats/tests/",
     "fuzz/cpc_proof/",
-    "fuzz/alethe_proof/",
 ]
 jobs = [
     "ci/test",
@@ -1994,7 +1987,6 @@ jobs = [
 ]
 trust = [
     "TB-3",
-    "TB-4",
     "TB-11",
     "AS-6",
     "AS-23",
@@ -2161,7 +2153,6 @@ jobs = [
 ]
 trust = [
     "TB-3",
-    "TB-4",
     "TB-11",
     "NG-1",
     "NG-2",
@@ -2531,7 +2522,6 @@ trust = [
     "TB-12",
     "TB-22",
     "TB-3",
-    "TB-4",
     "TB-11",
     "NG-2",
     "NG-1",
@@ -2945,7 +2935,6 @@ jobs = [
 trust = [
     "NG-3",
     "TB-3",
-    "TB-4",
     "TB-11",
     "AS-17",
     "AS-20",
@@ -3147,7 +3136,6 @@ jobs = [
 trust = [
     "TB-14",
     "TB-3",
-    "TB-4",
 ]
 
 [[row.verification]]

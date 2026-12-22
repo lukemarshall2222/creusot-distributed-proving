@@ -11,8 +11,6 @@
 //! - `<target>/fuzz_target.rs` is the entry for libFuzzer; the package in
 //!   `libfuzzer/` builds them (`sched/fuzz-nightly`).
 
-#[path = "alethe_proof/harness.rs"]
-pub mod alethe_proof;
 #[path = "cache_entry/harness.rs"]
 pub mod cache_entry;
 #[path = "cert_manifest/harness.rs"]
@@ -56,7 +54,7 @@ pub const LIMIT: usize = 1 << 16;
 /// A harness and its seeds, by the name of its directory.
 pub type Target = (&'static str, fn(&[u8]), fn() -> Vec<Vec<u8>>);
 
-pub const TARGETS: [Target; 19] = [
+pub const TARGETS: [Target; 18] = [
     ("cjson", cjson::run, cjson::seeds),
     ("dispatch", dispatch::run, dispatch::seeds),
     ("trace_record", trace_record::run, trace_record::seeds),
@@ -73,7 +71,6 @@ pub const TARGETS: [Target; 19] = [
     ("status_report", status_report::run, status_report::seeds),
     ("worker_registry", worker_registry::run, worker_registry::seeds),
     ("cpc_proof", cpc_proof::run, cpc_proof::seeds),
-    ("alethe_proof", alethe_proof::run, alethe_proof::seeds),
     ("composed_certificate", composed_certificate::run, composed_certificate::seeds),
     ("tcb_checkers", tcb_checkers::run, tcb_checkers::seeds),
 ];

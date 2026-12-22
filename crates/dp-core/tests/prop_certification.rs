@@ -454,9 +454,9 @@ proptest! {
 
         // The label of a checker run (P5.3.1), with storage and time.
         let (now, deadline, race) = times;
-        let [produced, checker, signature, bound, accepted, complete, stored, listed, assumptions, fragment, hole] =
+        let [produced, checker, signature, bound, accepted, complete, stored, listed, assumptions, fragment] =
             checker_tuple::bits(facts);
-        let bind = checker && signature && bound && listed && assumptions && fragment && hole;
+        let bind = checker && signature && bound && listed && assumptions && fragment;
         let checked = produced && bind && accepted && stored && now <= deadline;
         let expected = match (checked, complete) {
             (true, true) => Label::Certified,
@@ -524,7 +524,7 @@ fn the_generated_sessions_reach_every_deadline() {
     let mut runner = TestRunner::deterministic();
     let mut all = Seen::default();
     let strategy = (full_session(), prop::collection::vec(0u64..4, 1..20), limits(), any::<(bool, bool)>());
-    for _ in 0..1500 {
+    for _ in 0..6000 {
         let (inputs, gaps, limits, (certify_all, racer)) = strategy.new_tree(&mut runner).unwrap().current();
         let seen = check_session(&inputs, &gaps, &config(limits, 2, certify_all, racer, (false, false))).unwrap();
         all.asked += seen.asked;
@@ -681,7 +681,6 @@ const ALL: CheckFacts = CheckFacts {
     options_listed: true,
     assumptions_asserted: true,
     in_fragment: true,
-    no_hole: true,
 };
 
 // P-ID: P5.1.2, P5.1.10

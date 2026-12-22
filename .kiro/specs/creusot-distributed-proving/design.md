@@ -24,7 +24,7 @@ This design implements R1.1 to R7.13 of `requirements.md` in the same folder. It
 | Assurance_Label | Trusted: a failure here could make the label wrong | Untrusted: checks catch their mistakes |
 |---|---|---|
 | proved-standalone | NG-1, NG-2 (including the why3find dispatch patch's printing path, TB-23); NG-3 with TB-12 and TB-22 (Unpatched_Solvers, their option lists and Lock_File marks; OQ-N37); NG-7 with TB-2 and TB-13 (authenticated Workers, Worker credentials, operator signing key); TB-1, TB-9, TB-10, TB-16, TB-17; AS-9, AS-35 | Coordinator, network, Lemma_Pool, Sharing_Solvers, unauthenticated or revoked Workers |
-| certified | NG-1, NG-2 (TB-23); TB-3 or TB-4 with TB-11 (pinned checker, option list, signature files, checker-output table); TB-1, TB-9, TB-16, TB-17; AS-6, AS-30 | every solver, proof producer and Worker; Coordinator, network, Lemma_Pool; Canonicalizer, Admission_Checker and Certificate_Composer (defense in depth only) |
+| certified | NG-1, NG-2 (TB-23); TB-3 with TB-11 (pinned checker, option list, signature files, checker-output table); TB-1, TB-9, TB-16, TB-17; AS-6, AS-30 | every solver, proof producer and Worker; Coordinator, network, Lemma_Pool; Canonicalizer, Admission_Checker and Certificate_Composer (defense in depth only) |
 | A1 claims about either label | TB-5 (Lean 4 kernel), TB-6 (Creusot), TB-7 (Kani), TB-8 (TLC, Apalache); AS-12, AS-13 | — |
 
 In certify-all mode (R5.5) only the certified row applies.
@@ -34,7 +34,6 @@ In certify-all mode (R5.5) only the certified row applies.
 - why3find's proof server is a central proxy that keeps the proof database; `why3find client` processes connect to it and offer their local provers, and the server uses each client's Calibration to keep distributed results consistent ([why3find README](https://github.com/xldenis/Why3-Find/blob/master/README.md)). The design keeps why3find's prover configuration and Calibration and replaces the central proxy (decision D-1).
 - Ethos, given a reference input (`--reference=X`), checks that every `assume` of a proof is an assertion of the reference file; `--require-proof-of-false` makes it require that the last step proves false at assumption level zero; it answers `incomplete` when a step uses a rule marked `:sorry`. Reference files may not contain `define-fun-rec`, `define-funs-rec`, `push` or `pop`, and `define-fun` in a reference file is read as an assertion unless `--reference-define-fun` is set ([Ethos user manual](https://github.com/cvc5/ethos/blob/main/user_manual.md)). These facts support AS-30 for Ethos, fix part of the CPC option list (Data Models), and give AS-38.
 - cvc5 emits CPC proofs that Ethos checks ([cvc5 NEWS](https://github.com/cvc5/cvc5/blob/main/NEWS.md)); CPC is a calculus of several hundred rules written in Eunoia ([Reynolds et al.](https://u.cs.biu.ac.il/~zoharyo1/cav26.pdf)). By default cvc5 shares proof terms through global definitions (`proof-dag-global`) and allows trust steps in printed proofs (`proof-allow-trust`) ([cvc5 options](https://cvc5.github.io/docs/latest/options.html)). Global definitions are commands outside the supported fragment of R5.2, so proof-producing runs turn both options off (AS-36).
-- Carcara checks an Alethe proof against the original SMT-LIB problem file (`carcara check proof problem`) ([Carcara README](https://github.com/ufmg-smite/carcara)). This supports AS-30 for Carcara; the hole-reporting part of AS-6 stays To check, so R5.3 criterion 15 applies.
 - Checking that traces of a distributed program are behaviors of a TLA+ specification reduces to model checking with TLC constrained by the logged events ([Cirstea, Kuppe, Loillier and Merz](https://arxiv.org/abs/2404.16075)). Trace validation (R1.5 criteria 10 to 12) follows that method.
 
 Content was rephrased for compliance with licensing restrictions.
@@ -59,7 +58,7 @@ flowchart TB
     end
     W3F["why3find prove --dispatch (patched): goals, strategy, tactics, printing"]
     LSOL["Local solver processes: Local_Fast_Pass, fallback, proof runs"]
-    CHK["Certificate_Checker: pinned Ethos, Carcara"]
+    CHK["Certificate_Checker: pinned Ethos"]
     PJ[("proof.json")]
   end
   subgraph CLUSTER["Cluster: untrusted"]
@@ -280,7 +279,7 @@ sequenceDiagram
   participant PP as Proof producer, Cluster or local
   participant PL as compose_plan and fragment_ok
   participant CC as dp-cert
-  participant CK as Ethos or Carcara
+  participant CK as Ethos
   participant CS as Certificate_Store
   VR->>AC: accepted Result r that needs certification
   AC->>AC: resolve imports* by identifier (R5.1 c5), canonicalize print_local(B)
@@ -296,7 +295,7 @@ sequenceDiagram
   CC->>CC: print certificate in the supported fragment, record input problem (R5.2 c9 c15)
   CC->>CK: check with print_local(B) as input, TCB option list (R5.3 c1 c2)
   CK-->>CC: exit status and output
-  CC->>VR: outcome and binding facts (R5.3 c7 to c9, c13 to c15, c19)
+  CC->>VR: outcome and binding facts (R5.3 c7 to c9, c13, c14, c19)
   VR->>VR: label_from_checker_output gives checker-accepted, checked-incomplete or unchecked
   VR->>CS: store entry (R5.4 c1)
   CS-->>VR: complete at step t
@@ -333,7 +332,7 @@ sequenceDiagram
   participant RP as Replay_Tool
   participant W3 as why3find bridge
   participant CS as Certificate_Store
-  participant CK as Ethos or Carcara
+  participant CK as Ethos
   participant SV as Local Unpatched_Solver
   AU->>RP: dp-replay, no network (R7.6 c1)
   RP->>RP: decode proof.json canonically, compare Lock_File hash (R7.6 c6)
@@ -553,7 +552,7 @@ The Front_End supplies only Canonical_Names computed from `print_local(B)` (R4.1
 
 Pure definitions of R5.1: `needs_cert`; `import_closure` (used-Lemma edges from Lemmas only); `oblig(r)` from the target proof's open assumptions; `extended_problem(r)` and `lemma_problem(L, r)` as lists of formula keys over `print_local(B)` (P5.1.4, P5.1.9); `cert_start`, proof deadline and certification deadline including Result_Cache entries (P5.1.5); `leaf_select` for partitioned Goal_Versions (P5.1.11). The Front_End prints the problems from these lists in the symbols of `print_local(B)`.
 
-**Target proofs (OQ-N6, D-6).** The Front_End requests one proof-producing run of a proof-producing cvc5 Solver_Configuration (named in the project configuration, CPC preferred, Alethe second) on the extended problem, in which imported Lemmas and recomputed instances are plain assertions. It runs on the Cluster as a proof Job, or locally when the Session has no Cluster or is in the fallback. Lemma proofs are requested in parallel once `oblig(r)` is known. All proof Jobs are cancelled at the proof deadline (R5.1 criterion 6). Producing proofs during every racing Job was rejected: most Jobs lose, and proof production slows them. The proof producer is untrusted; if it is not cvc5 or fails, the Result is labelled unchecked (R5.1 criterion 4, NG-5). Proof-producing runs also set `--dag-thresh=0`, so that cvc5 does not abbreviate printed formulas with `let` and each `assume` matches an Assertion as printed. The Transformation_Pipeline of a certifying Driver includes a transformation that removes `match` terms (`eliminate_algebraic` or `eliminate_match`), because Ethos cannot read `match` in a reference file.
+**Target proofs (OQ-N6, D-6).** The Front_End requests one proof-producing run of a proof-producing cvc5 Solver_Configuration (named in the project configuration, in CPC) on the extended problem, in which imported Lemmas and recomputed instances are plain assertions. It runs on the Cluster as a proof Job, or locally when the Session has no Cluster or is in the fallback. Lemma proofs are requested in parallel once `oblig(r)` is known. All proof Jobs are cancelled at the proof deadline (R5.1 criterion 6). Producing proofs during every racing Job was rejected: most Jobs lose, and proof production slows them. The proof producer is untrusted; if it is not cvc5 or fails, the Result is labelled unchecked (R5.1 criterion 4, NG-5). Proof-producing runs also set `--dag-thresh=0`, so that cvc5 does not abbreviate printed formulas with `let` and each `assume` matches an Assertion as printed. The Transformation_Pipeline of a certifying Driver includes a transformation that removes `match` terms (`eliminate_algebraic` or `eliminate_match`), because Ethos cannot read `match` in a reference file.
 
 ### C12 Certificate_Composer (dp-core `compose_plan.rs`, `fragment.rs`; `crates/dp-cert/`)
 
@@ -568,17 +567,16 @@ Pure definitions of R5.1: `needs_cert`; `import_closure` (used-Lemma edges from 
 7. Where partitioning is enabled: the leaves with proof-reporting Results equal the recorded tree's leaves (incomplete cover); Lemmas with a leaf's Partition_Assumptions in their Dependency_Set go inside that leaf's scope for every leaf whose obligation contains them (R5.2 criterion 21); one excluded-middle step per internal node (R5.2 criterion 11).
 8. Composition not finished at the proof deadline (composition timeout; the shell's tick event triggers it).
 
-**Printing (dp-cert).** From the plan, dp-cert prints one certificate: the hint instantiation steps; each Lemma sub-proof as an `assume-push` of ¬L, the Lemma proof body with its step names prefixed by a per-sub-proof namespace, a `step-pop` with the scope rule giving the implication, and a contradiction or double-negation step that concludes L (R5.2 criterion 20; Alethe uses `anchor` subproofs); for a partitioned Goal_Version, one scope per leaf over its Partition_Assumptions concluding the negated cube, and the case analysis; then the target proof, in which each matched `assume` of an import becomes a reference to its justification. Formulas use the symbols that `print_local(B)` declares (R5.2 criterion 8). The certificate container records `print_local(B)` byte for byte and its Task_Hash (R5.2 criterion 9). The certificate declares no symbol of `print_local(B)`: Ethos takes the symbols from the reference file, and it rejects every assumption of a proof that declares them again.
+**Printing (dp-cert).** From the plan, dp-cert prints one certificate: the hint instantiation steps; each Lemma sub-proof as an `assume-push` of ¬L, the Lemma proof body with its step names prefixed by a per-sub-proof namespace, a `step-pop` with the scope rule giving the implication, and a contradiction or double-negation step that concludes L (R5.2 criterion 20); for a partitioned Goal_Version, one scope per leaf over its Partition_Assumptions concluding the negated cube, and the case analysis; then the target proof, in which each matched `assume` of an import becomes a reference to its justification. Formulas use the symbols that `print_local(B)` declares (R5.2 criterion 8). The certificate container records `print_local(B)` byte for byte and its Task_Hash (R5.2 criterion 9). The certificate declares no symbol of `print_local(B)`: Ethos takes the symbols from the reference file, and it rejects every assumption of a proof that declares them again.
 
-**Supported fragment.** `fragment_ok` accepts exactly the allow-lists of R5.2 with rule names in the Lock_File-pinned CPC signature or Alethe rule list. Everything else is banned, including the commands that change what Ethos checks: `declare-rule`, `program`, `declare-oracle-fun`, `include`, `reference`, `reset` (which drops reference checking), `exit` (which ends checking early), `set-option` and `define`. If cvc5 cannot print proofs without `define` (AS-36), those Results stay unchecked until the fragment is changed in `requirements.md`.
+**Supported fragment.** `fragment_ok` accepts exactly the allow-lists of R5.2 with rule names in the Lock_File-pinned CPC signature. Everything else is banned, including the commands that change what Ethos checks: `declare-rule`, `program`, `declare-oracle-fun`, `include`, `reference`, `reset` (which drops reference checking), `exit` (which ends checking early), `set-option` and `define`. If cvc5 cannot print proofs without `define` (AS-36), those Results stay unchecked until the fragment is changed in `requirements.md`.
 
 - **Verification.** A1 Lean `compose_sound` (`ci/lean`), `compose_partition_sound` (`ci/lean-partition`); A1 Creusot contracts on `compose_plan` and `fragment_ok` (`ci/creusot`); A3 the Certificate_Checker run (`ci/certs`, `ci/canaries`); A4 per the Verification subsection of R5.2.
 
 ### C13 Certificate_Checker driver (`crates/dp-cert/src/check.rs`)
 
 - **Ethos (CPC).** `ethos --include=<pinned CPC signature> --reference=<print_local(B) file> --require-proof-of-false <TCB options> <proof file>`. `--require-proof-of-false` makes the outcome "correct" mean that false was derived at assumption level zero; `--reference` makes Ethos reject any `assume` that is not an assertion of `print_local(B)` (AS-30). Whether `--reference-define-fun` is set is fixed in `docs/tcb.toml` with the pinned version (TB-11). The pinned Ethos is a commit after release 0.2.5 (`deps/pins.nix`): at the commit that cvc5 1.4.1 names, `--reference` on the command line does not enforce this check.
-- **Carcara (Alethe).** `carcara check <TCB options> <proof file> <print_local(B) file>`; the banned-option list in `docs/tcb.toml` names every option of the pinned version that turns unknown rules into holes or trusted steps (R5.3 criterion 16).
-- **Binding facts.** Hash of the checker binary just before start (R5.3 criterion 7); option list compared with `docs/tcb.toml` (criterion 13); hashes of the signature files named by the option list (criterion 14); Task_Hash of the certificate's recorded input against `print_local(B)` (criterion 8); an independent assumption check that parses the certificate's `assume` commands and matches them against the Assertions of `print_local(B)` (criterion 9, in addition to the checker's own reference check); `fragment_ok` and, while the Carcara part of AS-6 is To check, the hole check (criteria 15, 19).
+- **Binding facts.** Hash of the checker binary just before start (R5.3 criterion 7); option list compared with `docs/tcb.toml` (criterion 13); hashes of the signature files named by the option list (criterion 14); Task_Hash of the certificate's recorded input against `print_local(B)` (criterion 8); an independent assumption check that parses the certificate's `assume` commands and matches them against the Assertions of `print_local(B)` (criterion 9, in addition to the checker's own reference check); `fragment_ok` (criterion 19).
 - **Process control.** The checker runs in its own process group and is killed with all descendants at the certification deadline (R5.3 criterion 10).
 - **Output classifier.** The fixed table of `docs/tcb.toml` maps exit status and output to accept, accept with Trust_Steps, or other (R7.8 criterion 3); anything unmatched is other (P5.3.2). For Ethos the outcome is read from the exit status and standard output; warnings on standard error, such as the one for `:pattern` attributes in a reference file, are not part of it.
 - **Verification.** A3 per run (`ci/certs`, `ci/canaries`); A4 `tests/integration/certs/`, `tests/certs/tamper/`, `fuzz/checker_output/`, table and option agreement tests (`ci/test`, `ci/certs`).
@@ -729,7 +727,7 @@ tree_hash     = H("dp/tree/v1", canonical(tree))                          # R2.3
 ### Composed_Certificate and Certificate_Store entry
 
 ```text
-ComposedCertificate = (format: cpc | alethe, input_problem: print_local(B) bytes, input_task_hash,
+ComposedCertificate = (format: cpc, input_problem: print_local(B) bytes, input_task_hash,
                        proof: text in the supported fragment)
 StoreEntry files    = certificate, printed_goal.smt2,
                       checker record (name, version, binary_hash, options, signature-file hashes,
@@ -771,7 +769,7 @@ InvalidEntry = (result_id, config_name, binary_hash, worker | local, lemma_depen
 [[tool]]
 name = "cvc5"            # every tool of R7.7 criterion 1
 version = "<pinned>"
-kind = "unpatched-solver" # or sharing-solver, checker, checker-signature, alethe-rule-list, why3,
+kind = "unpatched-solver" # or sharing-solver, checker, checker-signature, why3,
                           # why3find, creusot, lean, tla, kani, cargo-mutants, toolchain, library
 prover = "cvc5"           # solvers only
 patches = []              # paths under patches/
@@ -802,7 +800,6 @@ hash = "<Lock_File>"
 options = ["--include=<signature>", "--require-proof-of-false"]   # plus --reference=<input>, added per run
 signature_files = ["<path>"]
 banned_options = ["<…>"]
-carcara_part_confirmed = false  # Alethe entry only
 
 [checker_output]                # rows: (checker, exit status, output pattern) -> outcome
 [outcome_label]                 # accept -> certified, accept with Trust_Steps -> checked-incomplete, other -> unchecked
@@ -945,7 +942,7 @@ flowchart LR
 - **Property tests** use proptest in each crate's `tests/` directory (Testing Strategy).
 - **Differential tests** in `tests/diff/`: distributed against local, sharing on against off (within-goal, cross-goal, hints), certify-all on against off, cache on against off, legacy compatibility and legacy reader against unmodified pinned why3find, canonicalization equisatisfiability and determinism, solver names, exported text against why3find, SMT-LIB term parsers against cvc5's parser, and the Lean references against Rust for `admit`, `admit_hint` with `instantiate`, `canon`, `compose_plan` and `label`.
 - **Deterministic simulation** in `tests/sim/` (Architecture), seeds `<TBD-13>` per run.
-- **Integration** in `tests/integration/`: a local cluster of containers built by Nix (one Coordinator, one Lemma_Pool, at least two Workers), with stub solvers that ignore termination and start child processes, stub checkers, and real cvc5, Ethos and Carcara in `tests/integration/certs/`.
+- **Integration** in `tests/integration/`: a local cluster of containers built by Nix (one Coordinator, one Lemma_Pool, at least two Workers), with stub solvers that ignore termination and start child processes, stub checkers, and real cvc5 and Ethos in `tests/integration/certs/`.
 - **Canaries** in `tests/canaries/` (C18), **fuzzing** in `fuzz/` with cargo-fuzz, **mutation testing** in `tools/mutants/` with cargo-mutants.
 
 ### A5 pipeline
@@ -1044,7 +1041,7 @@ flowchart LR
 | `ci/integration-cluster` | `tests/integration/` except `certs/`; writes traces and Sessions for replay |
 | `ci/trace-validation` | traces of `ci/sim` and `ci/integration-cluster` against `Coordinator.tla` |
 | `ci/replay` | `tests/replay/` on Sessions of `ci/integration-cluster`, without network |
-| `ci/certs` | `tests/certs/`, `tests/integration/certs/` with real cvc5, Ethos and Carcara |
+| `ci/certs` | `tests/certs/`, `tests/integration/certs/` with real cvc5 and Ethos |
 | `ci/canaries` | `tests/canaries/` in every implemented mode |
 | `ci/corpus-check` | `eval/corpus/tests/` |
 | `ci/eval-smoke`, `ci/eval-report` | `eval/tests/`, `eval/report/check/` |
@@ -1303,9 +1300,9 @@ Requirement IDs: R5.2, R3.2.
 
 ### Property 25: Certificates stay inside the supported fragment
 
-*For any* command list c of a CPC or Alethe proof: `fragment_ok(c)` holds exactly when every command is in its format's allow-list and every rule name is in the pinned rule set; every certificate passed to a checker satisfies `fragment_ok`; a received proof with a banned command aborts composition; and while the Carcara part of AS-6 is To check, an Alethe certificate with a `hole` step or an unpinned rule is unchecked whatever the checker says.
+*For any* command list c of a CPC proof: `fragment_ok(c)` holds exactly when every command is in the allow-list and every rule name is in the pinned rule set; every certificate passed to a checker satisfies `fragment_ok`; and a received proof with a banned command aborts composition.
 
-Covers P5.2.11, P5.3.12. Verification: A1 Creusot on `crates/dp-core/src/fragment.rs`; A4 `prop_fragment.rs`, one certificate canary per banned command, the Alethe hole canary.
+Covers P5.2.11. Verification: A1 Creusot on `crates/dp-core/src/fragment.rs`; A4 `prop_fragment.rs`, one certificate canary per banned command.
 
 Requirement IDs: R5.2, R5.3.
 
@@ -1323,7 +1320,7 @@ Requirement IDs: R3.5, R5.2.
 
 ### Property 27: Checker outcomes map to labels by one exact rule
 
-*For any* tuple of checker outcome, elapsed time, binary hash, option list, signature-file hashes, recorded and local Task_Hashes, assumption-check result, fragment and hole results and storage completion step: `label_from_checker_output` returns exactly one of certified, checked-incomplete and unchecked, with certified exactly when the outcome is accept, every binding check passes and both the outcome and storage completion come by the certification deadline; output outside the fixed table is never certified; certificates for another input problem, or run with another option list or signature file, are unchecked; the logged checker identity equals the Lock_File and TCB_Document entries; the label table and option lists agree with `docs/tcb.toml`; and certified is assigned only after the Certificate_Store entry is complete and its content hash is the one written to `proof.json`.
+*For any* tuple of checker outcome, elapsed time, binary hash, option list, signature-file hashes, recorded and local Task_Hashes, assumption-check result, fragment result and storage completion step: `label_from_checker_output` returns exactly one of certified, checked-incomplete and unchecked, with certified exactly when the outcome is accept, every binding check passes and both the outcome and storage completion come by the certification deadline; output outside the fixed table is never certified; certificates for another input problem, or run with another option list or signature file, are unchecked; the logged checker identity equals the Lock_File and TCB_Document entries; the label table and option lists agree with `docs/tcb.toml`; and certified is assigned only after the Certificate_Store entry is complete and its content hash is the one written to `proof.json`.
 
 Covers P5.3.1, P5.3.2, P5.3.4, P5.3.5, P5.3.8, P5.3.10, P5.3.11, P5.3.13, P5.4.8, P7.8.5, P7.8.6. Verification: A1 Creusot on `labels.rs`; A2 `CertifiedHasStoredEntry` (`ci/tlc`); A3 `check.rs`; A4 `prop_verdict.rs`, `tests/diff/label_lean_vs_rust/`, `tests/certs/tamper/`, `tests/integration/certs/`, `fuzz/checker_output/`.
 
@@ -1488,7 +1485,7 @@ The shells add three rules:
 | Proof production fails: no Checkable_Proof_Format, unknown answer, timeout, no message by the proof deadline | Front_End certification | unchecked; proof runs cancelled at the proof deadline | R5.1 c4, c6, NG-5 |
 | Composition abort: dependency cycle, provenance mismatch, target mismatch, lemma mismatch, format mismatch, unmapped symbol, banned command, incomplete cover, malformed proof, composition timeout | `compose_plan` and dp-cert | unchecked with the reason | R5.2 c4, c5, c7, c12 to c14, c16 to c19 |
 | Checker crash, rejection, unknown output, no outcome by the deadline | dp-cert classifier and tick | unchecked; process tree killed at the deadline | R5.3 c6, c10 |
-| Option, signature-file, input or assumption mismatch; Alethe hole while the Carcara part is To check | dp-cert binding facts | unchecked with the reason | R5.3 c8, c9, c13 to c15, c19 |
+| Option, signature-file, input or assumption mismatch | dp-cert binding facts | unchecked with the reason | R5.3 c8, c9, c13, c14, c19 |
 | Accept with Trust_Steps | classifier | checked-incomplete | R5.3 c5 |
 | Certificate_Store write failure or incomplete entry at the deadline | dp-cert store and dp-core | unchecked | R5.4 c6, R5.3 c18 |
 | Result_Cache entry: parse failure, lookup-field mismatch, validation failure, remote re-check failure | Result_Cache and `accept.rs` | miss, logged; never a Verdict from the entry | R7.5 c4 to c6, c9 to c11 |
@@ -1524,9 +1521,9 @@ Testing (A4) complements the proofs, model checks and per-run checks: property t
 | `arb_result` | authentic Results from test keys and single-field mutations, forged tags, unregistered and revoked Workers, splitting pipelines, Partition Results with added, dropped or swapped Partition_Assumptions | Properties 3, 4 |
 | `arb_session_events` | Session event sequences: cache hits of every label, Local_Fast_Pass outcomes, escalations, Race Results in any order, reports, incarnation changes, fallback, certification outcomes and delays, certify-all on and off | Properties 1, 6, 7, 23 |
 | `arb_coordinator_ops` | Worker connects with offers and Calibrations, heartbeats, operator commands with and without authentication, submissions, cancellations | Properties 4, 8 |
-| `arb_proof_skeleton` | CPC and Alethe command lists with scopes, assume sets drawn from an extended problem, foreign assumptions, banned commands, Trust_Steps, holes, refutations that do or do not use ¬L | Properties 24, 25 |
+| `arb_proof_skeleton` | CPC command lists with scopes, assume sets drawn from an extended problem, foreign assumptions, banned commands, Trust_Steps, refutations that do or do not use ¬L | Properties 24, 25 |
 | `arb_partition_tree` | split trees, incomplete covers, leaf-dependent Lemmas | Properties 7, 26 |
-| `arb_checker_tuple` | checker outcomes, elapsed times, hashes, option lists, signature-file sets, Task_Hashes, assumption, fragment and hole results, storage times | Property 27 |
+| `arb_checker_tuple` | checker outcomes, elapsed times, hashes, option lists, signature-file sets, Task_Hashes, assumption and fragment results, storage times | Property 27 |
 | `arb_cache_entry` | run descriptions and entries with one lookup or validation field changed; the weak test hash | Property 29 |
 | `arb_fault_schedule` | crashes, restarts, partitions, delays up to D, duplicates, reordering, loss, with fairness switched on or off | Properties 8, 9, 11 |
 | `arb_config_text` | Solver_Configuration files and option values, valid and invalid | Property 5 |
@@ -1542,12 +1539,12 @@ Scenarios: normal Sessions, `faults/`, `adversarial_coordinator.rs`, `hostile_po
 
 ### Integration tests (`tests/integration/`)
 
-A local cluster of containers built with Nix (one Coordinator, one Lemma_Pool, at least two Workers) runs `cluster/`, `fast_pass/`, `config/`, `pins/` and `cli_labels/` under `ci/integration-cluster`. Stub solvers answer from a script, ignore termination requests and start child processes; stub checkers crash, hang, or print unknown output. `tests/integration/certs/` runs real cvc5, Ethos and Carcara under `ci/certs`, including hint-using Results and Lemma refutations closed by scope steps (P4.4.13, P5.2.12).
+A local cluster of containers built with Nix (one Coordinator, one Lemma_Pool, at least two Workers) runs `cluster/`, `fast_pass/`, `config/`, `pins/` and `cli_labels/` under `ci/integration-cluster`. Stub solvers answer from a script, ignore termination requests and start child processes; stub checkers crash, hang, or print unknown output. `tests/integration/certs/` runs real cvc5 and Ethos under `ci/certs`, including hint-using Results and Lemma refutations closed by scope steps (P4.4.13, P5.2.12).
 
 ### Canaries, fuzzing and mutation testing
 
 - **Canaries** (`tests/canaries/`): every mode the commit implements, `<TBD-40>` seeds, adversarial schedules (`ci/canaries`); the full-corpus suite in `sched/canaries-full`; the evaluation canary pass in every evaluation run (R6.3 criterion 6).
-- **Fuzzing** (`fuzz/`, cargo-fuzz): one target per parser of the format registry, including `result_message`, `config_parser`, `provenance`, `lemma_parser`, `hint_parser`, `lemma_pool_ingest`, `canonicalizer`, `cpc_proof`, `alethe_proof`, `checker_output`, `cert_manifest`, `proofjson` and `corpus_metadata`, seeded from the CI corpus with an SMT-LIB token dictionary; short runs in `ci/fuzz-smoke`, `<TBD-24>` per target in `sched/fuzz-nightly`.
+- **Fuzzing** (`fuzz/`, cargo-fuzz): one target per parser of the format registry, including `result_message`, `config_parser`, `provenance`, `lemma_parser`, `hint_parser`, `lemma_pool_ingest`, `canonicalizer`, `cpc_proof`, `checker_output`, `cert_manifest`, `proofjson` and `corpus_metadata`, seeded from the CI corpus with an SMT-LIB token dictionary; short runs in `ci/fuzz-smoke`, `<TBD-24>` per target in `sched/fuzz-nightly`.
 - **Mutation testing** (`tools/mutants/`, cargo-mutants): dp-core, dp-cert, dp-formats, dp-canon, dp-frontend and dp-replay weekly; surviving mutants of soundness-critical targets fail unless excluded with a Creusot or bounded Kani equivalence artifact (R7.13).
 
 ### Evaluation tests
@@ -1580,6 +1577,7 @@ A local cluster of containers built with Nix (one Coordinator, one Lemma_Pool, a
 | D-18 | OQ-N12: Alt-Ergo in sharing | Include through a translation; exclude | Exclude: Alt-Ergo Jobs are never import-marked and export nothing. Alt-Ergo still races as an Unpatched_Solver. |
 | D-19 | OQ-N14: partitioning | Drop; keep | Keep as Could, behind the `partitioning` option (off by default), delivered last within dp-within-goal-sharing, with `ci/lean-partition` separate. |
 | D-20 | OQ-N34: status report format | Text only; machine-readable | Canonical S-expression with a text rendering; the format is in the R7.10 list of exchanged formats (R1.7 criterion 12). |
+| D-21 | A second proof format | Alethe proofs of cvc5 checked by Carcara, beside CPC | Not used (2026-12-21). CPC checked by Ethos is the one Checkable_Proof_Format. Tried by hand, cvc5 wrote an Alethe proof with unjustified `hole` steps for a small arithmetic problem, and Carcara takes its problem file in another way than the checker entries of the TCB_Document allow. A Result that gets no CPC certificate stays unchecked. R5.3 criterion 15, P5.3.12 and TB-4 keep their identifiers and are not in use. |
 
 ### Open questions that stay open, and what the design does meanwhile
 
@@ -1611,7 +1609,7 @@ All six are part of `requirements.md` (Assumptions and Trusted items); that docu
 
 | ID | Statement | Status and consequence if false |
 |---|---|---|
-| AS-36 | The pinned cvc5, run with the proof options in the project configuration (global DAG definitions and trust steps off), prints CPC and Alethe proofs whose commands are within the supported fragment of R5.2. | To check. If false, composition aborts with banned command and the Results stay unchecked; admitting `define` would change R5.2. |
+| AS-36 | The pinned cvc5, run with the proof options in the project configuration (global DAG definitions and trust steps off), prints CPC proofs whose commands are within the supported fragment of R5.2. | To check. If false, composition aborts with banned command and the Results stay unchecked; admitting `define` would change R5.2. |
 | AS-37 | why3find can get a small upstreamable dispatch mode in which every prover call and cache access of `why3find prove` goes to a parent process, while why3find keeps generating Goals, running its strategy and tactics on the answers and writing the legacy `proof.json`, and can answer print, task-count, task-print and Calibration requests. | To check. If false, dp-frontend must reimplement the per-goal strategy, and R7.12 equivalence needs more testing. |
 | AS-38 | The Printed_Goals that certifying Drivers produce contain no `define-fun-rec`, `define-funs-rec`, `push` or `pop`, which Ethos does not accept in a reference file. | To check. If false, such Goal_Versions cannot be certified in CPC (unchecked), or the Driver must print recursive definitions as declarations with axioms. |
 | AS-39 | why3find's Calibration of a prover applies when dp-worker or dp-frontend starts that prover's binary directly with Why3's command line. | To check. Liveness and instability only (R1.4 Trust); measured in RQ6. |
@@ -1631,7 +1629,7 @@ Still pending:
 
 - R7.10 criterion 7 fails on an exchanged format without a format registry entry whatever the scope status of its requirements. Read literally, `ci/traceability` then fails until the last format (report provenance entries, stage 8) is registered. Until `requirements.md` states a scope rule, `tools/traceability-check/` follows the interpretation of task 2.2 of `tasks.md`: every registry entry must name an existing grammar file, codec module, round-trip test and fuzz target on every commit, and a missing entry fails once a requirement that R7.10's format list cites for the format is in scope (R7.10 itself for a format that cites none, such as `dispatch`). Each format's entry is added in the sub-task that adds the last of its four artifacts.
 - The Initial Traceability Table of `requirements.md` names stage 4 as the switching stage of R2.1 and R2.3. Every artifact path that their Verification lines name exists earlier, so under R7.11 criterion 12 `tasks.md` switches R2.3 in stage 1 (sub-task 9.5) and R2.1 in stage 3 (sub-task 17.1); the table should be updated to match.
-- R7.7 criteria 2 and 9 cannot be met on macOS as written: `nix build --rebuild` reports that the builds of Alt-Ergo, Z3, cvc5, Ethos and Carcara are not bit-for-bit reproducible on aarch64-darwin. Either the double-rebuild evidence is required on Linux only, or macOS entries rest on upstream-published checksums of release binaries (TB-22).
+- R7.7 criteria 2 and 9 cannot be met on macOS as written: `nix build --rebuild` reports that the builds of Alt-Ergo, Z3, cvc5 and Ethos are not bit-for-bit reproducible on aarch64-darwin. Either the double-rebuild evidence is required on Linux only, or macOS entries rest on upstream-published checksums of release binaries (TB-22).
 - AS-38 should also name `match` terms, which Ethos does not accept in a reference file, and AS-30 should record that it holds for Ethos only from the pinned commit on. Measured on 82 Printed_Goals of seven Creusot examples with the pinned cvc5 and Ethos: no `define-fun-rec`, `define-funs-rec`, `push` or `pop`; 25 goals with `match`; of 75 goals that cvc5 proved, Ethos accepted 55 and rejected the 20 with `match`, and accepted all 10 of one example after `eliminate_algebraic`.
 
 ## Delivery Plan
@@ -1644,7 +1642,7 @@ The child specs follow the Scope and Proposed Split section of `requirements.md`
 | 2 | dp-evaluation, corpus milestone | Corpus_Exporter, hardness measurement under `eval/rq/corpus.toml`, first release and CI corpus | `ci/corpus-check`, `tests/diff/export_vs_why3find/` in `ci/diff`; an eligible `sched/eval` corpus run |
 | 3 | dp-distribution | dp-coordinator, dp-worker for Unpatched_Solvers, cluster mode of dp-frontend, operator registry and signatures, `Coordinator.tla`, trace validation, `tests/sim/`, `tests/integration/cluster/`, Kani coordinator and calibration harnesses | `ci/tlc`, `ci/trace-validation`, `ci/sim`, `ci/integration-cluster`, `ci/kani`, `ci/diff` (`dist_vs_local/`), `ci/canaries` (distributed mode); acceptable runs of `sched/apalache-nightly` and `sched/sim-nightly` |
 | 4 | dp-portfolio | `race.rs`, Solver_Configuration file, Race actions in `Coordinator.tla`, replay fields of R2.3 | `ci/creusot` (`race.rs`), `ci/tlc` (Race invariants), `prop_race.rs`, `prop_config.rs`, `ci/replay`, `ci/canaries` (portfolio mode) |
-| 5 | dp-certificates | `certification.rs`, `compose_plan.rs`, `fragment.rs`; dp-cert parsers, printers, checker drivers and Certificate_Store; certify-all mode; `Proof.lean`, `Compose.lean`, `Certifiable.lean` (stated with `compose_sound`, its sharing premises as hypotheses until stages 6 and 7 discharge them); certificate canaries; recorded outcomes for AS-5, AS-6, AS-23, AS-30, AS-34 and AS-36 and AS-38 in `docs/tcb.toml` | `ci/lean` (`compose_sound`), `ci/creusot` (certification, plan, fragment, labels), `ci/certs` with real cvc5, Ethos and Carcara, `tests/certs/tamper/`, `ci/canaries` (certify-all mode and certificate canaries), `ci/diff` (`certify_all_on_off/`, `compose_lean_vs_rust/`) |
+| 5 | dp-certificates | `certification.rs`, `compose_plan.rs`, `fragment.rs`; dp-cert parsers, printers, checker drivers and Certificate_Store; certify-all mode; `Proof.lean`, `Compose.lean`, `Certifiable.lean` (stated with `compose_sound`, its sharing premises as hypotheses until stages 6 and 7 discharge them); certificate canaries; recorded outcomes for AS-5, AS-6, AS-23, AS-30, AS-34 and AS-36 and AS-38 in `docs/tcb.toml` | `ci/lean` (`compose_sound`), `ci/creusot` (certification, plan, fragment, labels), `ci/certs` with real cvc5 and Ethos, `tests/certs/tamper/`, `ci/canaries` (certify-all mode and certificate canaries), `ci/diff` (`certify_all_on_off/`, `compose_lean_vs_rust/`) |
 | 6 | dp-within-goal-sharing | dp-canon, dp-pool, `admission.rs`, `provenance.rs`, `forward.rs`, Worker sharing paths, Sharing_Solver patches, `Sharing.tla`, `Admission.lean`, `Canon.lean`, Lemma canaries; partitioning last, with `Partition.lean` | `ci/lean` (`admission_sound`, `admission_sound_seq`, `canon_injective`, `canon_equisat`), `ci/creusot` (admission, provenance), `ci/tlc` (`Sharing.tla`), `ci/diff` (`sharing_on_off/`, `canon_*`, `solver_names/`, `admission_lean_vs_rust/`), `ci/sim` (hostile pool, lying provenance, two-Job, forwarding), `ci/canaries` (within-goal mode); with partitioning in scope, `ci/lean-partition` and `ci/canaries` partitioning mode |
 | 7 | dp-cross-goal-sharing | `hints.rs`, cross-goal forwarding and admission, `Hints.lean`, `cross_goal_sound`, `certifiable` with every premise proved, hint canaries | `ci/lean` (`hint_sound`, `cross_goal_sound`, `certifiable` without hypotheses beyond AS-12), `ci/creusot` (hints), `ci/diff` (`cross_goal_on_off/`, `hints_on_off/`, `hints_lean_vs_rust/`), `ci/certs` (P4.4.13), `ci/canaries` (cross-goal and hint modes) |
 | 8 | dp-evaluation, studies | `eval/rq/`, `eval/scripts/` for RQ1 to RQ7, `eval/report/` | Per research question: its stage's gate (RQ1 and RQ7 after 3, RQ2 after 4, RQ5 after 5, RQ3 after 6, RQ4 after 7, RQ6 after all), then `ci/eval-smoke`, `ci/eval-report` and an eligible `sched/eval` run |
@@ -1660,7 +1658,6 @@ Certificates and within-goal sharing can be designed in parallel, as `requiremen
 - cvc5 NEWS (CPC proofs checkable by Ethos): https://github.com/cvc5/cvc5/blob/main/NEWS.md
 - cvc5 options (`proof-dag-global`, `proof-allow-trust`): https://cvc5.github.io/docs/latest/options.html
 - A. Reynolds et al., The Cooperating Proof Calculus: https://u.cs.biu.ac.il/~zoharyo1/cav26.pdf
-- Carcara README (`carcara check proof problem`): https://github.com/ufmg-smite/carcara
 - H. Cirstea, M. A. Kuppe, B. Loillier, S. Merz, Validating Traces of Distributed Programs Against TLA+ Specifications: https://arxiv.org/abs/2404.16075
 
 Content was rephrased for compliance with licensing restrictions.

@@ -86,9 +86,8 @@ in
       patches = (old.patches or [ ]) ++ why3findPatches;
     });
 
-    # Certificate_Checkers and the CPC signature files that Ethos loads.
+    # The Certificate_Checker and the CPC signature files that Ethos loads.
     ethos = final.callPackage ./ethos.nix { pin = pins.ethos; };
-    carcara = final.callPackage ./carcara.nix { pin = pins.carcara; };
     cpc-signature = final.runCommand "cpc-signature-${final.creusot.cvc5.version}" { } ''
       cp -r ${final.creusot.cvc5.src}/proofs/eo/cpc $out
     '';

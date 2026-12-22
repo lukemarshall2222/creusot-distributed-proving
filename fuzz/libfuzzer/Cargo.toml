@@ -130,12 +130,6 @@ test = false
 doc = false
 bench = false
 
-[[bin]]
-name = "alethe_proof"
-path = "../alethe_proof/fuzz_target.rs"
-test = false
-doc = false
-bench = false
 
 [[bin]]
 name = "composed_certificate"

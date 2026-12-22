@@ -13,7 +13,6 @@
 //! takes on trust is not complete.
 
 use std::{
-    collections::BTreeSet,
     fs, io,
     path::{Path, PathBuf},
     process::Command,
@@ -28,7 +27,7 @@ use dp_formats::{
 };
 
 use crate::{
-    proof::{AletheCommand, AletheProof, Proof},
+    proof::Proof,
     reference, run,
 };
 
@@ -117,25 +116,6 @@ pub fn accepted(status: Option<u32>, output: &[u8]) -> bool {
 pub fn options_listed(arguments: &[String], entry: &CheckerEntry, signature: &str, reference: &str) -> bool {
     arguments == entry.arguments(signature, reference).as_slice()
         && !arguments.iter().any(|a| entry.banned_options.iter().any(|b| tcb::option_name(a) == tcb::option_name(b)))
-}
-
-/// R5.3 criterion 15: an Alethe proof has no `hole` step and no step
-/// whose rule is outside the pinned rule list. It is asked while the
-/// TCB_Document does not record the Carcara part of AS-6 as confirmed; a
-/// CPC proof has no holes of this kind (its trusted steps are what the
-/// checker reports as `incomplete`). A proof that is not read has not
-/// passed.
-pub fn no_hole(format: Format, proof: &[u8], rules: &BTreeSet<String>, limit: usize) -> bool {
-    match format {
-        Format::Cpc => true,
-        Format::Alethe => match AletheProof::parse(proof, limit) {
-            Ok(parsed) => parsed.0.iter().all(|command| match command {
-                AletheCommand::Step { rule, .. } => rule != "hole" && rules.contains(rule),
-                _ => true,
-            }),
-            Err(_) => false,
-        },
-    }
 }
 
 /// The independent assumption check (R5.3 criterion 9, design C13): every
@@ -324,8 +304,6 @@ pub struct Checked {
     pub assumptions: Result<(), String>,
     /// Criteria 13 and 16.
     pub options_listed: bool,
-    /// Criterion 15.
-    pub no_hole: bool,
     /// The checker run and how long it took; `None` if the checker was
     /// not started or did not end within its limit.
     pub run: Option<(CheckRecord, Duration)>,
@@ -339,7 +317,7 @@ impl Checked {
 
     /// Every binding check of this program passed.
     pub fn bound(&self) -> bool {
-        self.in_fragment && self.assumptions.is_ok() && self.options_listed && self.no_hole
+        self.in_fragment && self.assumptions.is_ok() && self.options_listed
     }
 
     /// An acceptance without trusted steps of a certificate that passes
@@ -380,7 +358,6 @@ impl Checker {
             in_fragment: crate::fragment::in_fragment(proof, &self.rules()?),
             assumptions: assumptions_asserted(Format::Cpc, proof, goal, dp_formats::limits::CPC_PROOF),
             options_listed: options_listed(&arguments, &entry, &signature, &reference.display().to_string()),
-            no_hole: true,
             run: None,
         };
         if !checked.in_fragment {

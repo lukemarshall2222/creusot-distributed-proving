@@ -16,40 +16,28 @@ use dp_core::{
 };
 use proptest::prelude::*;
 
-pub const KINDS: [CommandKind; 6] = [
+pub const KINDS: [CommandKind; 5] = [
     CommandKind::Assume,
     CommandKind::Step,
     CommandKind::AssumePush,
     CommandKind::StepPop,
-    CommandKind::Anchor,
     CommandKind::Other,
 ];
-
-pub fn arb_format() -> impl Strategy<Value = Format> {
-    prop_oneof![Just(Format::Cpc), Just(Format::Alethe)]
-}
 
 /// Any command.
 pub fn arb_command() -> impl Strategy<Value = Command> {
     (prop::sample::select(KINDS.to_vec()), any::<bool>()).prop_map(|(kind, rule_pinned)| Command { kind, rule_pinned })
 }
 
-/// The commands of a proof of `format`: in the fragment, or with one
-/// banned command when `banned`.
-fn commands(format: Format, banned: bool) -> impl Strategy<Value = Vec<Command>> {
-    let good: Vec<Command> = match format {
-        Format::Cpc => vec![
-            Command { kind: CommandKind::Assume, rule_pinned: false },
-            Command { kind: CommandKind::AssumePush, rule_pinned: false },
-            Command { kind: CommandKind::Step, rule_pinned: true },
-            Command { kind: CommandKind::StepPop, rule_pinned: true },
-        ],
-        Format::Alethe => vec![
-            Command { kind: CommandKind::Assume, rule_pinned: false },
-            Command { kind: CommandKind::Anchor, rule_pinned: false },
-            Command { kind: CommandKind::Step, rule_pinned: true },
-        ],
-    };
+/// The commands of a proof: in the fragment, or with one banned command
+/// when `banned`.
+fn commands(banned: bool) -> impl Strategy<Value = Vec<Command>> {
+    let good: Vec<Command> = vec![
+        Command { kind: CommandKind::Assume, rule_pinned: false },
+        Command { kind: CommandKind::AssumePush, rule_pinned: false },
+        Command { kind: CommandKind::Step, rule_pinned: true },
+        Command { kind: CommandKind::StepPop, rule_pinned: true },
+    ];
     let bad = prop_oneof![
         Just(Command { kind: CommandKind::Other, rule_pinned: true }),
         Just(Command { kind: CommandKind::Step, rule_pinned: false }),
@@ -65,15 +53,12 @@ fn commands(format: Format, banned: bool) -> impl Strategy<Value = Vec<Command>>
 }
 
 /// The skeleton of a received proof with the given open assumptions:
-/// mostly read, in the fragment and of CPC.
+/// mostly read and in the fragment.
 pub fn arb_proof_skeleton(open: Vec<u64>) -> impl Strategy<Value = Skeleton> {
-    (prop::bool::weighted(0.99), prop::bool::weighted(0.012), prop::bool::weighted(0.012)).prop_flat_map(
-        move |(parsed, alethe, banned)| {
-            let format = if alethe { Format::Alethe } else { Format::Cpc };
-            let open = open.clone();
-            commands(format, banned).prop_map(move |commands| Skeleton { parsed, format, commands, open: open.clone() })
-        },
-    )
+    (prop::bool::weighted(0.99), prop::bool::weighted(0.012)).prop_flat_map(move |(parsed, banned)| {
+        let open = open.clone();
+        commands(banned).prop_map(move |commands| Skeleton { parsed, format: Format::Cpc, commands, open: open.clone() })
+    })
 }
 
 /// The arguments of `compose_plan`.
@@ -246,7 +231,6 @@ fn skeleton_request(s: &Skeleton) -> Sexp {
         CommandKind::Step => "step",
         CommandKind::AssumePush => "assume-push",
         CommandKind::StepPop => "step-pop",
-        CommandKind::Anchor => "anchor",
         CommandKind::Other => "other",
     };
     Sexp::list([
@@ -260,7 +244,6 @@ fn skeleton_request(s: &Skeleton) -> Sexp {
 pub fn format_name(format: Format) -> &'static str {
     match format {
         Format::Cpc => "cpc",
-        Format::Alethe => "alethe",
     }
 }
 

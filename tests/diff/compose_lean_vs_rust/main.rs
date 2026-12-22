@@ -126,11 +126,11 @@ fn the_rust_plan_is_the_plan_of_the_lean_reference() {
         *seen.entry(outcome).or_default() += 1;
     }
     eprintln!("outcomes: {seen:?}");
+    // A format mismatch has no case: the System has one proof format.
     for outcome in [
         "plan",
         "abort malformed-proof",
         "abort banned-command",
-        "abort format-mismatch",
         "abort missing-import",
         "abort target-mismatch",
         "abort unmapped-symbol",

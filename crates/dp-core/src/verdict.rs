@@ -542,18 +542,14 @@ pub struct CheckFacts {
     pub assumptions_asserted: bool,
     /// The certificate passes `fragment_ok` (criterion 19).
     pub in_fragment: bool,
-    /// The certificate is no Alethe proof with a hole or with a rule
-    /// outside the pinned rule list, while the TCB_Document does not record
-    /// the Carcara part of AS-6 as confirmed (criterion 15).
-    pub no_hole: bool,
 }
 
 /// The binding checks that a checker run does not itself make (R5.3
-/// criteria 9, 13, 15 and 19; the others are `checker_pinned`,
+/// criteria 9, 13 and 19; the others are `checker_pinned`,
 /// `signature_pinned` and `bound_to_local_print`).
 #[logic(open)]
 pub fn bindings(f: CheckFacts) -> bool {
-    pearlite! { f.options_listed && f.assumptions_asserted && f.in_fragment && f.no_hole }
+    pearlite! { f.options_listed && f.assumptions_asserted && f.in_fragment }
 }
 
 /// The checker accepted a certificate that passes every binding check, and
@@ -586,7 +582,7 @@ pub fn certifies(f: CheckFacts) -> bool {
     == (checked(f) && !f.complete && at@ <= deadline@))]
 #[ensures(result != Label::ProvedStandalone)]
 pub fn label_from_checker_output(f: CheckFacts, at: Time, deadline: Time) -> Label {
-    let bindings = f.options_listed && f.assumptions_asserted && f.in_fragment && f.no_hole;
+    let bindings = f.options_listed && f.assumptions_asserted && f.in_fragment;
     let checked = f.produced
         && f.checker_pinned
         && f.signature_pinned

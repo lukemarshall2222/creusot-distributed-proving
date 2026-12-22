@@ -10,7 +10,7 @@ is proved is entailed by the open assumptions (`Proof.sound`).
 
 The rules of a Checkable_Proof_Format are the valid rules of the model:
 that the checker's signature files contain no other is what `CheckerSound`
-stands for (TB-3, TB-4, TB-11).
+stands for (TB-3, TB-11).
 -/
 import DP.Model
 

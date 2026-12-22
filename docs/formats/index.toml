@@ -122,14 +122,6 @@ fuzz = "fuzz/cpc_proof/"
 size_limit = "268435456"
 
 [[format]]
-name = "alethe-proof"
-grammar = "docs/formats/alethe-proof.abnf"
-codec = "crates/dp-cert/src/proof.rs"
-roundtrip = "crates/dp-cert/tests/roundtrip.rs"
-fuzz = "fuzz/alethe_proof/"
-size_limit = "268435456"
-
-[[format]]
 name = "composed-certificate"
 grammar = "docs/formats/composed-certificate.abnf"
 codec = "crates/dp-cert/src/compose.rs"

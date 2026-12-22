@@ -192,7 +192,6 @@ fn check_facts(r: &mut Rng) -> CheckFacts {
         options_listed: mostly(r),
         assumptions_asserted: mostly(r),
         in_fragment: mostly(r),
-        no_hole: mostly(r),
     }
 }
 
@@ -855,7 +854,7 @@ const FUNCTIONS: [(&str, Call); 80] = [
     ("compose_plan::compose_plan", |r| {
         let skeleton = |r: &mut Rng| compose_plan::Skeleton {
             parsed: r.below(8) != 0,
-            format: if r.below(8) == 0 { fragment::Format::Alethe } else { fragment::Format::Cpc },
+            format: fragment::Format::Cpc,
             commands: (0..r.below(3)).map(|_| ProofCommand { kind: CommandKind::Assume, rule_pinned: false }).collect(),
             open: numbers(r, 4, 12),
         };
@@ -885,18 +884,13 @@ fn proof_command(r: &mut Rng) -> ProofCommand {
         CommandKind::Step,
         CommandKind::AssumePush,
         CommandKind::StepPop,
-        CommandKind::Anchor,
         CommandKind::Other,
     ];
-    ProofCommand { kind: kinds[r.below(6) as usize], rule_pinned: r.below(4) != 0 }
+    ProofCommand { kind: kinds[r.below(5) as usize], rule_pinned: r.below(4) != 0 }
 }
 
-fn proof_format(r: &mut Rng) -> fragment::Format {
-    if r.flag() {
-        fragment::Format::Cpc
-    } else {
-        fragment::Format::Alethe
-    }
+fn proof_format(_: &mut Rng) -> fragment::Format {
+    fragment::Format::Cpc
 }
 
 /// FNV-1a: a digest that does not depend on the process.

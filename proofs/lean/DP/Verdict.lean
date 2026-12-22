@@ -45,7 +45,7 @@ trace compares. -/
 def NoCollision (W : World) : Prop :=
   ∀ p q : W.Problem, W.hash p = W.hash q → p = q
 
-/-- TB-3, TB-4, TB-11: for every checker run of the trace by the pinned
+/-- TB-3, TB-11: for every checker run of the trace by the pinned
 checker with the pinned signature files that reports accept, the
 certificate is a derivation of false from assertions of the reference
 file that the checker was given. -/

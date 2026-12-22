@@ -41,8 +41,6 @@ pub const CORPUS_EXCLUSIONS: usize = 1 << 26;
 /// A CPC proof that is received for composition, and one that is printed
 /// (R5.2 criterion 13).
 pub const CPC_PROOF: usize = 1 << 28;
-/// An Alethe proof, the same.
-pub const ALETHE_PROOF: usize = 1 << 28;
 /// A Composed_Certificate with its input problem: a proof and a print of
 /// a Goal.
 pub const COMPOSED_CERTIFICATE: usize = 1 << 29;
@@ -54,7 +52,7 @@ pub const CHECKER_OUTPUT: usize = 1 << 20;
 pub const TCB_CHECKER_ENTRIES: usize = TCB_DOCUMENT;
 
 /// The formats of the registry by name, with their limits.
-pub const REGISTERED: [(&str, usize); 18] = [
+pub const REGISTERED: [(&str, usize); 17] = [
     ("result-message", RESULT_MESSAGE),
     ("cache-entry", CACHE_ENTRY),
     ("proofjson-extension", PROOFJSON_EXTENSION),
@@ -69,7 +67,6 @@ pub const REGISTERED: [(&str, usize); 18] = [
     ("corpus-exclusions", CORPUS_EXCLUSIONS),
     ("worker-registry", WORKER_REGISTRY),
     ("cpc-proof", CPC_PROOF),
-    ("alethe-proof", ALETHE_PROOF),
     ("composed-certificate", COMPOSED_CERTIFICATE),
     ("checker-output", CHECKER_OUTPUT),
     ("tcb-checker-entries", TCB_CHECKER_ENTRIES),

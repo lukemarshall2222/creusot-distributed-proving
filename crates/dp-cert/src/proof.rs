@@ -1,8 +1,8 @@
 //! The proofs that are received for composition (R5.2, R7.10): CPC proofs
-//! and Alethe proofs in their supported fragment, with a strict parser and
-//! a canonical printer each, and the skeleton that `compose_plan` reads.
+//! in their supported fragment, with a strict parser and a canonical
+//! printer, and the skeleton that `compose_plan` reads.
 //!
-//! Grammars: `docs/formats/cpc-proof.abnf`, `docs/formats/alethe-proof.abnf`.
+//! Grammar: `docs/formats/cpc-proof.abnf`.
 //!
 //! A proof is a sequence of commands. A command of the fragment has a fixed
 //! shape; its formulas and arguments are terms, which are kept as they are
@@ -249,13 +249,6 @@ fn name(term: Option<&Term>) -> Option<String> {
     term.and_then(Term::as_atom).filter(|a| is_name(a)).map(str::to_string)
 }
 
-fn names(term: &Term) -> Option<Vec<String>> {
-    match term {
-        Term::List(items) => items.iter().map(|t| name(Some(t))).collect(),
-        Term::Atom(_) => None,
-    }
-}
-
 fn items(term: &Term) -> Option<Vec<Term>> {
     match term {
         Term::List(items) => Some(items.clone()),
@@ -385,10 +378,6 @@ fn print_list(out: &mut String, key: &str, items: &Option<Vec<Term>>) {
     }
 }
 
-fn print_names(out: &mut String, key: &str, names: &Option<Vec<String>>) {
-    print_list(out, key, &names.as_ref().map(|names| names.iter().map(Term::atom).collect()));
-}
-
 impl CpcProof {
     /// Reads a proof of at most `limit` bytes.
     pub fn parse(text: &[u8], limit: usize) -> Result<CpcProof, ProofError> {
@@ -452,165 +441,6 @@ impl CpcProof {
     /// The formulas of the `assume` commands, in their order.
     pub fn assumed(&self) -> Vec<&Term> {
         self.0.iter().filter_map(|c| if let CpcCommand::Assume { formula, .. } = c { Some(formula) } else { None }).collect()
-    }
-}
-
-// ---- Alethe ---------------------------------------------------------------------
-
-/// A command of the supported fragment of Alethe.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum AletheCommand {
-    Assume {
-        name: String,
-        formula: Term,
-    },
-    Step {
-        name: String,
-        /// The literals of the clause `(cl …)`.
-        clause: Vec<Term>,
-        rule: String,
-        premises: Option<Vec<String>>,
-        args: Option<Vec<Term>>,
-        discharge: Option<Vec<String>>,
-    },
-    /// The start of a subproof, which the step of this name ends.
-    Anchor {
-        step: String,
-        args: Option<Vec<Term>>,
-    },
-}
-
-/// An Alethe proof in the supported fragment.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct AletheProof(pub Vec<AletheCommand>);
-
-fn alethe_command(term: &Term) -> Result<AletheCommand, &'static str> {
-    let Term::List(command) = term else { return Err("an atom where a command is expected") };
-    let head = command.first().and_then(Term::as_atom).ok_or("a command without a name")?;
-    match head {
-        "assume" => {
-            let (Some(name), Some(formula), 3) = (name(command.get(1)), command.get(2), command.len()) else {
-                return Err("an assumption is a name and a formula");
-            };
-            Ok(AletheCommand::Assume { name, formula: formula.clone() })
-        }
-        "step" => {
-            let wrong = "a step is a name, a clause, a rule, and premises, arguments and discharged assumptions if any";
-            let name = name(command.get(1)).ok_or(wrong)?;
-            let clause = match command.get(2) {
-                Some(Term::List(literals)) if literals.first().and_then(Term::as_atom) == Some("cl") => literals[1..].to_vec(),
-                _ => return Err("the conclusion of a step is a clause"),
-            };
-            if command.get(3).and_then(Term::as_atom) != Some(":rule") {
-                return Err(wrong);
-            }
-            let rule = name_of_rule(command.get(4)).ok_or(wrong)?;
-            let rest = attributes(command, 5, &[":premises", ":args", ":discharge"]).ok_or(wrong)?;
-            Ok(AletheCommand::Step {
-                name,
-                clause,
-                rule,
-                premises: rest[0].map(names).transpose_none().ok_or(wrong)?,
-                args: rest[1].map(items).transpose_none().ok_or(wrong)?,
-                discharge: rest[2].map(names).transpose_none().ok_or(wrong)?,
-            })
-        }
-        "anchor" => {
-            let wrong = "an anchor names its step, and arguments if any";
-            if command.get(1).and_then(Term::as_atom) != Some(":step") {
-                return Err(wrong);
-            }
-            let step = name(command.get(2)).ok_or(wrong)?;
-            let rest = attributes(command, 3, &[":args"]).ok_or(wrong)?;
-            Ok(AletheCommand::Anchor { step, args: rest[0].map(items).transpose_none().ok_or(wrong)? })
-        }
-        _ => Err("a command outside the supported fragment"),
-    }
-}
-
-impl AletheProof {
-    /// Reads a proof of at most `limit` bytes.
-    pub fn parse(text: &[u8], limit: usize) -> Result<AletheProof, ProofError> {
-        let format = "alethe-proof";
-        let mut out = Vec::new();
-        for at in read(format, text, limit)? {
-            out.push(alethe_command(&at.term).map_err(|what| ProofError { format, offset: at.start, what })?);
-        }
-        Ok(AletheProof(out))
-    }
-
-    /// The canonical print.
-    pub fn print(&self) -> Vec<u8> {
-        let mut out = String::new();
-        for command in &self.0 {
-            match command {
-                AletheCommand::Assume { name, formula } => {
-                    out.push_str("(assume ");
-                    out.push_str(name);
-                    out.push(' ');
-                    formula.print_into(&mut out);
-                }
-                AletheCommand::Step { name, clause, rule, premises, args, discharge } => {
-                    out.push_str("(step ");
-                    out.push_str(name);
-                    out.push_str(" (cl");
-                    for literal in clause {
-                        out.push(' ');
-                        literal.print_into(&mut out);
-                    }
-                    out.push_str(") :rule ");
-                    out.push_str(rule);
-                    print_names(&mut out, ":premises", premises);
-                    print_list(&mut out, ":args", args);
-                    print_names(&mut out, ":discharge", discharge);
-                }
-                AletheCommand::Anchor { step, args } => {
-                    out.push_str("(anchor :step ");
-                    out.push_str(step);
-                    print_list(&mut out, ":args", args);
-                }
-            }
-            out.push_str(")\n");
-        }
-        out.into_bytes()
-    }
-
-    /// Whether the proof is one that the parser can return.
-    pub fn well_formed(&self) -> bool {
-        let good = |name: &String| is_token(name) && is_name(name);
-        let terms = |items: &Option<Vec<Term>>| items.iter().flatten().all(|t| t.well_formed_at(2));
-        let all = |names: &Option<Vec<String>>| names.iter().flatten().all(good);
-        self.0.iter().all(|command| match command {
-            AletheCommand::Assume { name, formula } => good(name) && formula.well_formed_at(2),
-            AletheCommand::Step { name, clause, rule, premises, args, discharge } => {
-                good(name) && good(rule) && clause.iter().all(|t| t.well_formed_at(3)) && all(premises) && terms(args) && all(discharge)
-            }
-            AletheCommand::Anchor { step, args } => good(step) && terms(args),
-        })
-    }
-
-    /// The formulas of the `assume` commands that no subproof holds: the
-    /// open assumptions. An `assume` after an anchor is an assumption of
-    /// the subproof, which the step that ends it discharges.
-    pub fn assumed(&self) -> Vec<&Term> {
-        let mut ends: Vec<&str> = Vec::new();
-        let mut out = Vec::new();
-        for command in &self.0 {
-            match command {
-                AletheCommand::Anchor { step, .. } => ends.push(step),
-                AletheCommand::Step { name, .. } => {
-                    if ends.last() == Some(&name.as_str()) {
-                        ends.pop();
-                    }
-                }
-                AletheCommand::Assume { formula, .. } => {
-                    if ends.is_empty() {
-                        out.push(formula);
-                    }
-                }
-            }
-        }
-        out
     }
 }
 
@@ -754,32 +584,28 @@ impl Keys {
 
 // ---- Skeletons ----------------------------------------------------------------------
 
-/// A proof of either format.
+/// A proof of a Checkable_Proof_Format.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Proof {
     Cpc(CpcProof),
-    Alethe(AletheProof),
 }
 
 impl Proof {
     pub fn parse(format: Format, text: &[u8], limit: usize) -> Result<Proof, ProofError> {
         match format {
             Format::Cpc => CpcProof::parse(text, limit).map(Proof::Cpc),
-            Format::Alethe => AletheProof::parse(text, limit).map(Proof::Alethe),
         }
     }
 
     pub fn print(&self) -> Vec<u8> {
         match self {
             Proof::Cpc(proof) => proof.print(),
-            Proof::Alethe(proof) => proof.print(),
         }
     }
 
     pub fn assumed(&self) -> Vec<&Term> {
         match self {
             Proof::Cpc(proof) => proof.assumed(),
-            Proof::Alethe(proof) => proof.assumed(),
         }
     }
 }
@@ -867,7 +693,6 @@ mod tests {
             "(step @p1 :premises (@p0) :rule refl)",
             "(step @p1 false true :rule refl)",
             "(define @t1 () x)",
-            "(anchor :step t1)",
             "x",
         ] {
             let e = CpcProof::parse(bad.as_bytes(), 1 << 16).unwrap_err();
@@ -875,31 +700,6 @@ mod tests {
         }
         // The offset is that of the command.
         assert_eq!(CpcProof::parse(b"(assume @p1 x)\n (reset)", 1 << 16).unwrap_err().offset, 16);
-    }
-
-    #[test]
-    fn the_commands_of_alethe_have_their_shapes() {
-        let text = "(assume a0 (> x 0))\n(anchor :step t3 :args ((x Int)))\n(assume t1 (= x 1))\n\
-(step t2 (cl (not (= x 1)) false) :rule la_generic :premises (a0 t1) :args (1 1))\n\
-(step t3 (cl (not (= x 1)) false) :rule subproof :discharge (t1))\n(step t4 (cl) :rule resolution :premises (t3 a0))\n";
-        let proof = AletheProof::parse(text.as_bytes(), 1 << 16).unwrap();
-        assert_eq!(proof.print(), text.as_bytes());
-        assert!(proof.well_formed());
-        // The assumption of the subproof is not open.
-        assert_eq!(proof.assumed(), [&term("(> x 0)")]);
-        for bad in [
-            "(step t1 false :rule refl)",
-            "(step t1 (cl) refl)",
-            "(step t1 (cl) :rule refl :premises ((f x)))",
-            "(step t1 (cl) :rule refl :discharge (t0) :premises (t0))",
-            "(anchor t1)",
-            "(anchor :step)",
-            "(anchor :step t1 :args)",
-            "(assume-push t1 x)",
-            "(define-fun f () Bool false)",
-        ] {
-            assert_eq!(AletheProof::parse(bad.as_bytes(), 1 << 16).unwrap_err().format, "alethe-proof", "{bad}");
-        }
     }
 
     #[test]

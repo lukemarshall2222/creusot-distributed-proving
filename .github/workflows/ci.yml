@@ -154,7 +154,7 @@ jobs:
       - name: build the remaining tools and the cluster images
         run: |
           status=0
-          for package in ethos carcara cpc-signature kani apalache lean lean-ref cargo-mutants \
+          for package in ethos cpc-signature kani apalache lean lean-ref cargo-mutants \
                          image-coordinator image-pool image-worker; do
             if nix build ".#$package" --no-link; then echo "built: $package"; else echo "FAILED: $package"; status=1; fi
           done

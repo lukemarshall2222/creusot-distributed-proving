@@ -54,7 +54,7 @@ pub const PARTS: [&str; 4] = ["grammar", "codec", "roundtrip", "fuzz"];
 
 /// The exchanged formats of R7.10, each with the requirements that the
 /// list cites for it. A format that cites none belongs to R7.10.
-pub const EXCHANGED: [(&str, &[&str]); 29] = [
+pub const EXCHANGED: [(&str, &[&str]); 28] = [
     ("canonical-name", &["R4.1"]),
     ("smtlib-script", &["R4.1"]),
     ("lemma-term", &["R3.3"]),
@@ -67,7 +67,6 @@ pub const EXCHANGED: [(&str, &[&str]); 29] = [
     ("solver-channel", &["R3.1", "R4.4"]),
     ("status-report", &["R1.7"]),
     ("cpc-proof", &["R5.2"]),
-    ("alethe-proof", &["R5.2"]),
     ("composed-certificate", &["R5.2"]),
     ("checker-output", &["R5.3", "R5.4"]),
     ("certificate-manifest", &["R5.4"]),

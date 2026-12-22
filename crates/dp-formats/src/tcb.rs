@@ -31,7 +31,7 @@ pub const INPUT: &str = "<input>";
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct CheckerEntry {
-    /// The Checkable_Proof_Format: `cpc` or `alethe`.
+    /// The Checkable_Proof_Format: `cpc`.
     pub format: String,
     /// The name of the checker's Lock_File entry.
     pub name: String,
@@ -43,9 +43,6 @@ pub struct CheckerEntry {
     /// Options that no run may have (R5.3 criterion 16), by name, without
     /// a value.
     pub banned_options: Vec<String>,
-    /// Alethe only: whether the Carcara part of AS-6 is confirmed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub carcara_part_confirmed: Option<bool>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -70,14 +67,11 @@ impl CheckerEntry {
     pub fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
         let mut say = |text: String| out.push(format!("checker entry {:?}: {text}", self.format));
-        if !matches!(self.format.as_str(), "cpc" | "alethe") {
-            say("the format is neither cpc nor alethe".to_string());
+        if self.format != "cpc" {
+            say("the format is not cpc".to_string());
         }
         if self.name.is_empty() {
             say("no checker name".to_string());
-        }
-        if self.carcara_part_confirmed.is_some() != (self.format == "alethe") {
-            say("carcara_part_confirmed belongs to the alethe entry, and only to it".to_string());
         }
         let mut seen = Vec::new();
         for option in &self.options {
@@ -370,7 +364,6 @@ mod tests {
             ],
             signature_files: vec!["Cpc.eo".into()],
             banned_options: vec!["--reference-define-fun".into()],
-            carcara_part_confirmed: None,
         }
     }
 
@@ -393,7 +386,7 @@ mod tests {
             checker(&entries, "cpc").unwrap().arguments("/sig", "/tmp/reference.smt2"),
             ["--include=/sig/Cpc.eo", "--reference=/tmp/reference.smt2", "--require-proof-of-false"]
         );
-        assert!(checker(&entries, "alethe").is_err());
+        assert!(checker(&entries, "lfsc").is_err());
         // Other tables of the document are not this codec's.
         let more = format!("{text}\n[[tool]]\nname = \"z3\"\n");
         assert_eq!(checkers(more.as_bytes(), LIMIT).unwrap(), vec![cpc()]);
@@ -410,7 +403,7 @@ mod tests {
             let error = checkers(document(&[entry]).as_bytes(), LIMIT).unwrap_err().to_string();
             assert!(error.contains(expected), "{expected:?} not in {error:?}");
         };
-        refused(&|e| e.format = "lfsc".into(), "neither cpc nor alethe");
+        refused(&|e| e.format = "lfsc".into(), "the format is not cpc");
         refused(&|e| e.name.clear(), "no checker name");
         refused(&|e| e.options.push("--reference-define-fun".into()), "banned option --reference-define-fun");
         refused(&|e| e.options.retain(|o| o != "--require-proof-of-false"), "--require-proof-of-false");
@@ -426,7 +419,6 @@ mod tests {
         refused(&|e| e.options.push("--require-proof-of-false".into()), "given twice");
         refused(&|e| e.options.push("--plugin=<signature>/Cpc.eo".into()), "--include=<signature>/<file>");
         refused(&|e| e.banned_options.push("--x=1".into()), "not the name of an option");
-        refused(&|e| e.carcara_part_confirmed = Some(false), "belongs to the alethe entry");
         // Two entries for one format.
         let error = checkers(document(&[cpc(), cpc()]).as_bytes(), LIMIT).unwrap_err().to_string();
         assert!(error.contains("two checker entries"), "{error}");
@@ -483,7 +475,7 @@ mod tests {
             assert_eq!(t.classify("ethos", status, output), REJECT, "{status:?} {output:?}");
         }
         // A checker that the table does not have accepts nothing.
-        assert_eq!(t.classify("carcara", Some(0), b"correct\n"), REJECT);
+        assert_eq!(t.classify("other", Some(0), b"correct\n"), REJECT);
         assert_eq!(Tables::default().classify("ethos", Some(0), b"correct\n"), REJECT);
         for (outcome, label) in OUTCOME_LABELS {
             assert_eq!(t.label(outcome), label);
@@ -513,7 +505,7 @@ mod tests {
         refused(|t| t.checker_output[0].output = " ".into(), "neither one line");
         refused(|t| t.checker_output[0].output = "a\nb".into(), "neither one line");
         refused(|t| t.checker_output[0].checker = String::new(), "no checker");
-        refused(|t| t.checker_output.push(row("carcara", "0", "valid", ACCEPT)), "rows of carcara do not end");
+        refused(|t| t.checker_output.push(row("other", "0", "valid", ACCEPT)), "rows of other do not end");
         refused(|t| t.outcome_label[1].label = "certified".into(), "the requirements give checked-incomplete");
         refused(|t| t.outcome_label[2].label = "certified".into(), "the requirements give unchecked");
         refused(|t| t.outcome_label[0].label = "proved-standalone".into(), "the requirements give certified");

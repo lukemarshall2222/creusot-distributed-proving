@@ -37,7 +37,7 @@ use dp_formats::{
     sexp::{self, Fault, Sexp},
 };
 
-use crate::proof::{in_cpc, key, AletheCommand, AletheProof, CpcCommand, CpcProof, CpcStep, Proof, Term};
+use crate::proof::{in_cpc, key, CpcCommand, CpcProof, CpcStep, Proof, Term};
 
 /// An Instantiation_Hint, as the Front_End recomputed it from the local
 /// print (R4.4): the quantified Assertion, the terms, and the instance.
@@ -170,10 +170,6 @@ fn rename_term(term: &Term, map: &BTreeMap<String, String>) -> Term {
     }
 }
 
-fn rename_all(names: &Option<Vec<String>>, map: &BTreeMap<String, String>) -> Option<Vec<String>> {
-    names.as_ref().map(|names| names.iter().map(|n| map.get(n).cloned().unwrap_or_else(|| n.clone())).collect())
-}
-
 // ---- CPC --------------------------------------------------------------------------
 
 /// The body of a CPC proof without its `assume` commands, and the name of
@@ -278,160 +274,16 @@ fn compose_cpc(parts: &Parts<'_>, target: &CpcProof, proofs: &[&CpcProof]) -> Re
     Ok(CpcProof(out))
 }
 
-// ---- Alethe -------------------------------------------------------------------------
-
-fn alethe_step(name: String, clause: Vec<Term>, rule: &str, premises: Option<Vec<String>>) -> AletheCommand {
-    AletheCommand::Step { name, clause, rule: rule.into(), premises, args: None, discharge: None }
-}
-
-/// The body of an Alethe proof without its open assumptions, and the name
-/// and the clause of its last step.
-fn alethe_body(
-    names: &Names,
-    proof: &AletheProof,
-    sources: &[Source],
-    prefix: &str,
-    scope: Option<&str>,
-    assertions: &mut Assertions,
-    earlier: &Earlier<'_>,
-    out: &mut Vec<AletheCommand>,
-) -> Result<(String, Vec<Term>), ComposeError> {
-    let mut map: BTreeMap<String, String> = BTreeMap::new();
-    // The steps that end the subproofs that are open.
-    let mut ends: Vec<String> = Vec::new();
-    let mut used = 0;
-    let mut last = None;
-    for command in &proof.0 {
-        match command {
-            AletheCommand::Assume { name, formula } if ends.is_empty() => {
-                let new = stand_in(names, assertions, earlier, scope, sources.get(used), formula)?;
-                used += 1;
-                map.insert(name.clone(), new.clone());
-                last = Some((new, vec![formula.clone()]));
-            }
-            AletheCommand::Assume { name, formula } => {
-                let new = names.prefixed(prefix, name);
-                map.insert(name.clone(), new.clone());
-                out.push(AletheCommand::Assume { name: new, formula: formula.clone() });
-            }
-            AletheCommand::Anchor { step, args } => {
-                ends.push(step.clone());
-                out.push(AletheCommand::Anchor { step: names.prefixed(prefix, step), args: args.clone() });
-            }
-            AletheCommand::Step { name, clause, rule, premises, args, discharge } => {
-                if ends.last() == Some(name) {
-                    ends.pop();
-                }
-                let new = names.prefixed(prefix, name);
-                out.push(AletheCommand::Step {
-                    name: new.clone(),
-                    clause: clause.clone(),
-                    rule: rule.clone(),
-                    premises: rename_all(premises, &map),
-                    args: args.clone(),
-                    discharge: rename_all(discharge, &map),
-                });
-                map.insert(name.clone(), new.clone());
-                last = Some((new, clause.clone()));
-            }
-        }
-    }
-    if used != sources.len() {
-        return Err(ComposeError("the plan has more sources than a proof has assumptions"));
-    }
-    if !ends.is_empty() {
-        return Err(ComposeError("a proof with a subproof that does not end"));
-    }
-    last.ok_or(ComposeError("a proof without a step"))
-}
-
-fn compose_alethe(parts: &Parts<'_>, target: &AletheProof, proofs: &[&AletheProof]) -> Result<AletheProof, ComposeError> {
-    let names = Names { sigil: "" };
-    let mut assertions = Assertions::default();
-    let mut body = Vec::new();
-    let falsum = || Term::atom("false");
-    for (at, step) in parts.plan.steps.iter().enumerate() {
-        let earlier = Earlier { plan: parts.plan, upto: at };
-        match step.kind {
-            Kind::Hint => {
-                let hint = parts.hints.get(&step.id).ok_or(ComposeError("the plan has a hint that was not given"))?;
-                let from = assertions.add(&names, &hint.assertion);
-                let name = names.hint(step.id);
-                let prefix = names.inside(&name);
-                let (first, second) = (format!("{prefix}i"), format!("{prefix}o"));
-                let literals = vec![not(hint.assertion.clone()), hint.instance.clone()];
-                let mut or = vec![Term::atom("or")];
-                or.extend(literals.clone());
-                body.push(AletheCommand::Step {
-                    name: first.clone(),
-                    clause: vec![Term::List(or)],
-                    rule: "forall_inst".into(),
-                    premises: None,
-                    args: Some(hint.terms.clone()),
-                    discharge: None,
-                });
-                body.push(alethe_step(second.clone(), literals, "or", Some(vec![first])));
-                body.push(alethe_step(name, vec![hint.instance.clone()], "resolution", Some(vec![second, from])));
-            }
-            Kind::Lemma => {
-                let text = parts.lemmas.get(&step.id).ok_or(ComposeError("the plan has a Lemma whose text was not given"))?;
-                let proof = proofs.get(step.proof).ok_or(ComposeError("the plan names a Lemma proof that was not given"))?;
-                let lemma = names.lemma(step.id);
-                let prefix = names.inside(&lemma);
-                let scope = format!("{prefix}n");
-                let closed = format!("{prefix}s");
-                body.push(AletheCommand::Anchor { step: closed.clone(), args: None });
-                body.push(AletheCommand::Assume { name: scope.clone(), formula: not(text.clone()) });
-                let (last, clause) =
-                    alethe_body(&names, proof, &step.sources, &prefix, Some(&scope), &mut assertions, &earlier, &mut body)?;
-                // The subproof ends in one literal: false, from the empty
-                // clause of a refutation.
-                if clause != [falsum()] {
-                    body.push(alethe_step(format!("{prefix}w"), vec![falsum()], "weakening", Some(vec![last])));
-                }
-                // (not (not L)) or false; then L, by double negation and
-                // the falsity of false.
-                body.push(AletheCommand::Step {
-                    name: closed.clone(),
-                    clause: vec![not(not(text.clone())), falsum()],
-                    rule: "subproof".into(),
-                    premises: None,
-                    args: None,
-                    discharge: Some(vec![scope]),
-                });
-                let (double, no_false) = (format!("{prefix}e"), format!("{prefix}f"));
-                body.push(alethe_step(double.clone(), vec![not(not(not(text.clone()))), text.clone()], "not_not", None));
-                body.push(alethe_step(no_false.clone(), vec![not(falsum())], "false", None));
-                body.push(alethe_step(lemma, vec![text.clone()], "resolution", Some(vec![closed, double, no_false])));
-            }
-        }
-    }
-    let earlier = Earlier { plan: parts.plan, upto: parts.plan.steps.len() };
-    alethe_body(&names, target, &parts.plan.target, &names.target(), None, &mut assertions, &earlier, &mut body)?;
-    let mut out: Vec<AletheCommand> =
-        assertions.order.into_iter().map(|(name, formula)| AletheCommand::Assume { name, formula }).collect();
-    out.append(&mut body);
-    Ok(AletheProof(out))
-}
-
 /// The certificate of a plan: one proof in the supported fragment of the
 /// plan's format (criterion 15). It is printed from the plan, the received
 /// proofs, and the texts that the Front_End has locally; that it proves
 /// anything is for the checker to say.
 pub fn compose(parts: &Parts<'_>) -> Result<Proof, ComposeError> {
-    let mixed = ComposeError("a proof is not in the format of the plan");
     match (parts.plan.format, parts.target) {
         (Format::Cpc, Proof::Cpc(target)) => {
-            let proofs: Option<Vec<&CpcProof>> =
-                parts.proofs.iter().map(|p| if let Proof::Cpc(p) = p { Some(p) } else { None }).collect();
-            compose_cpc(parts, target, &proofs.ok_or(mixed)?).map(Proof::Cpc)
+            let proofs: Vec<&CpcProof> = parts.proofs.iter().map(|Proof::Cpc(p)| p).collect();
+            compose_cpc(parts, target, &proofs).map(Proof::Cpc)
         }
-        (Format::Alethe, Proof::Alethe(target)) => {
-            let proofs: Option<Vec<&AletheProof>> =
-                parts.proofs.iter().map(|p| if let Proof::Alethe(p) = p { Some(p) } else { None }).collect();
-            compose_alethe(parts, target, &proofs.ok_or(mixed)?).map(Proof::Alethe)
-        }
-        _ => Err(mixed),
     }
 }
 
@@ -458,7 +310,6 @@ const TAG: &str = "composed-certificate";
 fn format_name(format: Format) -> &'static str {
     match format {
         Format::Cpc => "cpc",
-        Format::Alethe => "alethe",
     }
 }
 
@@ -468,7 +319,6 @@ impl Composed {
     pub fn new(proof: &Proof, input: &[u8], driver: &[u8], pipeline: &[u8]) -> Composed {
         let format = match proof {
             Proof::Cpc(_) => Format::Cpc,
-            Proof::Alethe(_) => Format::Alethe,
         };
         Composed { format, input: input.to_vec(), driver: driver.to_vec(), pipeline: pipeline.to_vec(), proof: proof.print() }
     }
@@ -505,8 +355,7 @@ impl Composed {
         }
         let format = match format.as_str() {
             Some("cpc") => Format::Cpc,
-            Some("alethe") => Format::Alethe,
-            _ => return Err(Fault::at(format, "composed-certificate: the format is neither cpc nor alethe").located(&value)),
+            _ => return Err(Fault::at(format, "composed-certificate: the format is not cpc").located(&value)),
         };
         let atom = |item: &Sexp, what: &str| item.as_atom().map(<[u8]>::to_vec).ok_or_else(|| Fault::at(item, what.to_string()).located(&value));
         let composed = Composed {

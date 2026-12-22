@@ -4,7 +4,7 @@
     "Coma": {
       "vc_deref_Vec_Command_Global": { "prover": "alt-ergo", "time": 0.011 },
       "vc_fragment_ok": { "prover": "alt-ergo", "time": 0.012 },
-      "vc_received_one": { "prover": "alt-ergo", "time": 0.018 }
+      "vc_received_one": { "prover": "z3", "time": 0.008 }
     }
   }
 }

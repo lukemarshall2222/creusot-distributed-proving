@@ -444,7 +444,6 @@ const CHECKED: CheckFacts = CheckFacts {
     options_listed: true,
     assumptions_asserted: true,
     in_fragment: true,
-    no_hole: true,
 };
 
 /// A certify-all Session with a Cluster in which the first pass ran the
@@ -510,9 +509,9 @@ fn in_certify_all_mode_a_fast_pass_proof_that_is_certified_here_keeps_its_goal_l
 #[test]
 fn in_certify_all_mode_only_unchecked_and_checked_incomplete_fast_pass_proofs_escalate() {
     let one_fails = |k: usize| {
-        let mut bits = [true; 11];
+        let mut bits = [true; 10];
         bits[k] = false;
-        let [produced, checker_pinned, signature_pinned, bound_to_local_print, accepted, complete, stored, options_listed, assumptions_asserted, in_fragment, no_hole] =
+        let [produced, checker_pinned, signature_pinned, bound_to_local_print, accepted, complete, stored, options_listed, assumptions_asserted, in_fragment] =
             bits;
         CheckFacts {
             produced,
@@ -525,11 +524,10 @@ fn in_certify_all_mode_only_unchecked_and_checked_incomplete_fast_pass_proofs_es
             options_listed,
             assumptions_asserted,
             in_fragment,
-            no_hole,
         }
     };
     let mut outcomes = BTreeSet::new();
-    for k in 0..11 {
+    for k in 0..10 {
         let (state, _) = after_the_fast_run(ProverAnswer::Valid);
         let proved = frontend::step(state, Input::Proof { now: 4, rid: 1, run: Run::Own }).state;
         let out = frontend::step(proved, Input::Certificate { now: 5, rid: 1, run: Run::Own, facts: one_fails(k) });

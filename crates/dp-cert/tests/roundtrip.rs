@@ -1,8 +1,8 @@
 // Feature: creusot-distributed-proving, Property 34: Exchanged formats parse strictly and print canonically
 // P-ID: P5.2.9, P5.2.10, P7.10.1, P7.10.2, P7.10.3, P7.10.4, P7.10.6, P7.10.7
 
-//! The proof codecs (R7.10): CPC proofs and Alethe proofs in their
-//! supported fragment, Composed_Certificates, and the record of a checker
+//! The proof codecs (R7.10): CPC proofs in their supported
+//! fragment, Composed_Certificates, and the record of a checker
 //! run that the Certificate_Store keeps.
 //!
 //! For any proof value, `parse(print(v)) = v`; for any text that the parser
@@ -13,7 +13,7 @@
 use dp_cert::{
     check::RECORD_LIMIT,
     compose::Composed,
-    proof::{AletheCommand, AletheProof, CpcCommand, CpcProof, CpcStep, Proof, ProofError, Term},
+    proof::{CpcCommand, CpcProof, CpcStep, Proof, ProofError, Term},
 };
 use dp_core::fragment::Format;
 use dp_cert::{CheckRecord, CheckerOutcome};
@@ -50,10 +50,6 @@ fn terms() -> impl Strategy<Value = Option<Vec<Term>>> {
     prop::option::of(prop::collection::vec(term(), 0..4))
 }
 
-fn names() -> impl Strategy<Value = Option<Vec<String>>> {
-    prop::option::of(prop::collection::vec(name(), 0..4))
-}
-
 fn cpc_step() -> impl Strategy<Value = CpcStep> {
     (name(), prop::option::of(formula()), name(), terms(), terms())
         .prop_map(|(name, conclusion, rule, premises, args)| CpcStep { name, conclusion, rule, premises, args })
@@ -70,20 +66,6 @@ fn cpc_command() -> impl Strategy<Value = CpcCommand> {
 
 fn cpc() -> impl Strategy<Value = CpcProof> {
     prop::collection::vec(cpc_command(), 0..8).prop_map(CpcProof)
-}
-
-fn alethe_command() -> impl Strategy<Value = AletheCommand> {
-    prop_oneof![
-        (name(), term()).prop_map(|(name, formula)| AletheCommand::Assume { name, formula }),
-        (name(), prop::collection::vec(term(), 0..4), name(), names(), terms(), names()).prop_map(
-            |(name, clause, rule, premises, args, discharge)| AletheCommand::Step { name, clause, rule, premises, args, discharge }
-        ),
-        (name(), terms()).prop_map(|(step, args)| AletheCommand::Anchor { step, args }),
-    ]
-}
-
-fn alethe() -> impl Strategy<Value = AletheProof> {
-    prop::collection::vec(alethe_command(), 0..8).prop_map(AletheProof)
 }
 
 /// The text with other white space between its tokens: more of it, and
@@ -137,31 +119,19 @@ proptest! {
         prop_assert_eq!(read.print(), text);
     }
 
-    #[test]
-    fn an_alethe_proof_is_read_back_from_its_print(proof in alethe(), seed in prop::collection::vec(any::<u8>(), 1..16)) {
-        prop_assert!(proof.well_formed());
-        let text = proof.print();
-        prop_assert_eq!(&AletheProof::parse(&text, LIMIT).unwrap(), &proof);
-        let other = respaced(&text, &seed);
-        let read = AletheProof::parse(&other, LIMIT).unwrap();
-        prop_assert_eq!(&read, &proof);
-        prop_assert_eq!(read.print(), text);
-    }
-
     // P5.2.10, P7.10.4, P7.10.7: any bytes are refused or read, without a
     // panic, and what is refused is refused at a place inside the text.
     #[test]
     fn any_text_is_read_or_refused(
         proof in cpc(),
-        other in alethe(),
         junk in prop::collection::vec(prop::sample::select(b"() \n\"|;:@ax1".to_vec()), 0..40),
         at in any::<prop::sample::Index>(),
     ) {
-        for text in [proof.print(), other.print()] {
+        for text in [proof.print()] {
             let mut changed = text.clone();
             let at = at.index(changed.len() + 1);
             changed.splice(at..at, junk.iter().copied());
-            for format in [Format::Cpc, Format::Alethe] {
+            for format in [Format::Cpc] {
                 match Proof::parse(format, &changed, LIMIT) {
                     Ok(read) => prop_assert_eq!(Proof::parse(format, &read.print(), LIMIT).unwrap(), read),
                     Err(e) => prop_assert!(offset_inside(&e, &changed), "{e}"),
@@ -175,13 +145,13 @@ proptest! {
             // Bytes after the last command are no proof.
             let mut trailing = text.clone();
             trailing.extend(b" x");
-            prop_assert!(CpcProof::parse(&trailing, LIMIT).is_err() && AletheProof::parse(&trailing, LIMIT).is_err());
+            prop_assert!(CpcProof::parse(&trailing, LIMIT).is_err());
         }
     }
 
     #[test]
     fn a_composed_certificate_is_read_back_from_its_print(
-        proof in prop_oneof![cpc().prop_map(Proof::Cpc), alethe().prop_map(Proof::Alethe)],
+        proof in cpc().prop_map(Proof::Cpc),
         input in prop::collection::vec(any::<u8>(), 0..80),
         driver in prop::collection::vec(any::<u8>(), 0..12),
         pipeline in prop::collection::vec(any::<u8>(), 0..12),
@@ -327,7 +297,6 @@ fn the_exit_status_of_a_record_has_one_spelling() {
 fn the_formats_have_their_limits() {
     assert_eq!(limits::of("checker-output"), Some(RECORD_LIMIT));
     assert_eq!(limits::of("cpc-proof"), Some(limits::CPC_PROOF));
-    assert_eq!(limits::of("alethe-proof"), Some(limits::ALETHE_PROOF));
     assert_eq!(limits::of("composed-certificate"), Some(limits::COMPOSED_CERTIFICATE));
     assert!(limits::COMPOSED_CERTIFICATE > limits::CPC_PROOF);
 }

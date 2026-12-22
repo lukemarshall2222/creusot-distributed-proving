@@ -15,7 +15,7 @@ fn the_lock_file_of_the_repository_is_canonical() {
     let text = repository();
     let lock = LockFile::parse(&text).unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(lock.print(), text);
-    assert!(lock.tool.len() >= 17);
+    assert!(lock.tool.len() >= 16);
 }
 
 #[test]

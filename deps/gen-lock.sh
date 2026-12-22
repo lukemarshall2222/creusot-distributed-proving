@@ -130,7 +130,6 @@ ENTRY
 }
 
 other why3 why3 why3 why3 05bf4ddf55cb3042f34c3bc0ed3aff56a226978a
-other carcara carcara carcara checker 394edbb15ba95c47893f1d821fddde7e016af178
 other lean lean lean lean
 other tlc tlc tlc tla
 other apalache apalache-mc apalache tla

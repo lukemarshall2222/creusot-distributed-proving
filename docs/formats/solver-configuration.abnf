@@ -50,7 +50,7 @@ cert-key       = "enabled" "=" boolean                ; DP_CERTIFY
                / "proof_deadline_seconds" "=" time    ; 0: none; DP_PROOF_DEADLINE_SECONDS
                / "label_deadline_seconds" "=" time    ; from the proof deadline on, which it needs; 0: none; DP_LABEL_DEADLINE_SECONDS
                / "proof_megabytes" "=" integer        ; 1 to 4096; DP_PROOF_MEGABYTES
-               / "proof_producers" "=" strings        ; each "cvc5:cpc" or "cvc5:alethe", the prover as why3find.json
+               / "proof_producers" "=" strings        ; each "cvc5:cpc", the prover as why3find.json
                                                       ; names it, with or without "@version"; none twice; may be
                                                       ; empty; absent: ["cvc5:cpc"]; DP_PROOF_PRODUCERS (commas)
 

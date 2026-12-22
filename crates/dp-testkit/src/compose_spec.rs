@@ -54,12 +54,9 @@ fn closure(c: &Composition, roots: &[u64]) -> Option<BTreeSet<u64>> {
 
 fn in_fragment(format: Format, kind: CommandKind, pinned: bool) -> bool {
     match (format, kind) {
-        (_, CommandKind::Assume) => true,
-        (_, CommandKind::Step) => pinned,
-        (Format::Cpc, CommandKind::AssumePush) => true,
-        (Format::Cpc, CommandKind::StepPop) => pinned,
-        (Format::Alethe, CommandKind::Anchor) => true,
-        _ => false,
+        (Format::Cpc, CommandKind::Assume | CommandKind::AssumePush) => true,
+        (Format::Cpc, CommandKind::Step | CommandKind::StepPop) => pinned,
+        (Format::Cpc, CommandKind::Other) => false,
     }
 }
 

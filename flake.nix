@@ -82,7 +82,6 @@
           inherit (pkgs.dp)
             alt-ergo
             apalache
-            carcara
             cargo-mutants
             cpc-signature
             cvc5
@@ -140,7 +139,6 @@
                 pkgs.git
                 alt-ergo
                 apalache
-                carcara
                 cargo-mutants
                 cvc5
                 ethos

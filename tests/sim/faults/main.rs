@@ -980,13 +980,11 @@ fn in_certify_all_mode_a_first_pass_proof_is_asked_for_at_home_and_a_race_proof_
 }
 
 // P-ID: P5.1.12, P5.1.2
-// With an empty proof-producer list, or one whose only entries are for a
-// format without a checker, no proof is asked for and no checker runs: the
-// Results stay without a certificate (R5.1 criterion 4).
+// With an empty proof-producer list no proof is asked for and no checker
+// runs: the Results stay without a certificate (R5.1 criterion 4).
 #[test]
 fn with_an_empty_proof_producer_list_nothing_is_asked_for() {
-    use dp_core::fragment::Format;
-    for producers in [vec![], vec![dp_frontend::session::Producer { prover: "cvc5".into(), format: Format::Alethe }]] {
+    for producers in [vec![]] {
         let script = three();
         let mut cluster = Cluster::with(37, Faults::none(), 2, 0, script.clone(), Setup { producers, ..certifying(&script) });
         cluster.run_until(3 * horizon(&script));

@@ -14,7 +14,7 @@ if command -v cargo > /dev/null; then
 else
   nix develop .#ci --command cargo run --quiet -p lock-check -- --evidence || status=1
 fi
-for package in workspace alt-ergo z3 cvc5 ethos carcara why3find-dispatch; do
+for package in workspace alt-ergo z3 cvc5 ethos why3find-dispatch; do
   nix build ".#$package" --no-link || { echo "ci/repro-build: $package does not build" >&2; status=1; continue; }
   if nix build ".#$package" --no-link --rebuild 2> rebuild.err; then
     echo "reproducible: $package"

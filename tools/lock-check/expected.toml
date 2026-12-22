@@ -19,7 +19,6 @@ tool = [
     { name = "cvc4", kind = "unpatched-solver" },
     { name = "ethos", kind = "checker" },
     { name = "cpc-signature", kind = "checker-signature" },
-    { name = "carcara", kind = "checker" },
     { name = "lean", kind = "lean" },
     { name = "tlc", kind = "tla" },
     { name = "apalache", kind = "tla" },
@@ -30,10 +29,6 @@ tool = [
 ]
 
 # Tools of criterion 1 that cannot be pinned yet, each with the reason.
-
-[[pending]]
-name = "alethe-rule-list"
-reason = "The list of the Alethe rules of the supported fragment is defined with the Carcara route, in stage 5 of the plan."
 
 [[pending]]
 name = "ocaml-toolchain"
