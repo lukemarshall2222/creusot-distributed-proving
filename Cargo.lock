@@ -337,6 +337,7 @@ dependencies = [
  "dp-core",
  "dp-formats",
  "dp-frontend",
+ "dp-pool",
  "dp-shell",
  "ed25519-dalek",
 ]
@@ -360,6 +361,9 @@ dependencies = [
  "dp-core",
  "dp-formats",
  "dp-shell",
+ "dp-testkit",
+ "ed25519-dalek",
+ "proptest",
 ]
 
 [[package]]

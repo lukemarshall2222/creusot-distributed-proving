@@ -106,5 +106,29 @@ name = "Registry"
 spec = ""
 
 [[action]]
+name = "PoolStore"
+spec = ""
+
+[[action]]
+name = "PoolRegister"
+spec = ""
+
+[[action]]
+name = "PoolJobEnd"
+spec = ""
+
+[[action]]
+name = "PoolSessionEnd"
+spec = ""
+
+[[action]]
+name = "PoolRead"
+spec = ""
+
+[[action]]
+name = "PoolRestart"
+spec = ""
+
+[[action]]
 name = "Discard"
 spec = ""

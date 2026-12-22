@@ -68,7 +68,7 @@ flowchart TD
         coordinator["dp-coordinator"]
         workerc["dp-worker"]
         replayc["dp-replay"]
-        pool["dp-pool<br/>(stub, stage 6)"]
+        pool["dp-pool<br/>Lemma_Pool"]
     end
     subgraph libs["Libraries"]
         shell["dp-shell<br/>Env, solver runner,<br/>file store, trace"]
@@ -96,6 +96,8 @@ flowchart TD
     replayc --> core
     replayc --> formats
     pool --> shell
+    pool --> core
+    pool --> formats
     shell --> core
     shell --> formats
     cert --> core

@@ -13,6 +13,7 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 
 use crate::{
     hash::{self, Hash},
+    provenance::LemmaMessage,
     sexp::{self, Fault, Sexp},
     status::StatusReport,
 };
@@ -621,6 +622,86 @@ pub enum Message {
     Registry(SignedRegistry),
     /// The same for the revocation of a Worker's credential.
     Revocation(Revocation),
+    /// Worker to Lemma_Pool: a Job runs here (R3.1 criterion 12).
+    PoolRegister(JobRegistration),
+    /// Worker to Lemma_Pool: the Job ended (R3.1 criterion 13).
+    PoolJobEnd { job_id: String },
+    /// Front_End to Lemma_Pool: the Session is over (R3.6 criterion 7).
+    SessionEnd { session: String },
+    /// Coordinator to Lemma_Pool: the Session was dropped (R1.6 criterion
+    /// 16).
+    SessionDrop { session: String },
+    /// Worker to Lemma_Pool: a Lemma that a Job exported, a pool item
+    /// (R3.1 criterion 1).
+    PoolLemma(LemmaMessage),
+    /// Lemma_Pool to Worker: a Lemma for the Job, as the pool received it
+    /// (R3.1 criterion 11, R3.2 criterion 5).
+    PoolForward { job_id: String, lemma: LemmaMessage },
+    /// Front_End to Lemma_Pool: the pool item of the Session with this
+    /// identifier.
+    PoolRead { session: String, id: Hash },
+    /// The answers: the item as the pool received it, or that the pool
+    /// has none.
+    PoolFound(LemmaMessage),
+    PoolMissing { id: Hash },
+}
+
+/// A Job registration message (R3.1 criterion 12).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobRegistration {
+    pub job_id: String,
+    pub session: String,
+    /// The Goal_Version: the goal path and the Goal_Hash.
+    pub goal: String,
+    pub goal_hash: Hash,
+    pub base_task_hash: Hash,
+    pub driver_hash: Vec<u8>,
+    pub pipeline_hash: Vec<u8>,
+    /// The sibling group; none where cross-goal sharing is disabled.
+    pub group: Option<String>,
+    /// The import mark.
+    pub import: bool,
+}
+
+impl JobRegistration {
+    pub fn encode(&self) -> Vec<Sexp> {
+        vec![
+            a(&self.job_id),
+            a(&self.session),
+            a(&self.goal),
+            Sexp::atom(self.goal_hash.0),
+            Sexp::atom(self.base_task_hash.0),
+            Sexp::atom(&self.driver_hash),
+            Sexp::atom(&self.pipeline_hash),
+            Sexp::list(self.group.iter().map(|g| a(g))),
+            a(if self.import { "yes" } else { "no" }),
+        ]
+    }
+
+    pub fn decode(fields: &[Sexp]) -> Result<JobRegistration, DecodeError> {
+        let [job_id, session, goal, goal_hash, base_task_hash, driver_hash, pipeline_hash, group, import] = fields else {
+            return err("a Job registration has nine fields");
+        };
+        Ok(JobRegistration {
+            job_id: text(job_id)?,
+            session: text(session)?,
+            goal: text(goal)?,
+            goal_hash: hash(goal_hash)?,
+            base_task_hash: hash(base_task_hash)?,
+            driver_hash: bytes(driver_hash)?,
+            pipeline_hash: bytes(pipeline_hash)?,
+            group: match items(group)? {
+                [] => None,
+                [name] => Some(text(name)?),
+                _ => return err_at(group, "expected at most one sibling group"),
+            },
+            import: match import.as_str() {
+                Some("no") => false,
+                Some("yes") => true,
+                _ => return err_at(import, "expected a flag"),
+            },
+        })
+    }
 }
 
 /// A message as it travels: with its identifier, the number that its sender
@@ -688,6 +769,17 @@ impl Message {
             }
             Message::Registry(registry) => ("registry", registry.encode()),
             Message::Revocation(revocation) => ("revocation", revocation.encode()),
+            Message::PoolRegister(registration) => ("pool-register", registration.encode()),
+            Message::PoolJobEnd { job_id } => ("pool-job-end", vec![a(job_id)]),
+            Message::SessionEnd { session } => ("session-end", vec![a(session)]),
+            Message::SessionDrop { session } => ("session-drop", vec![a(session)]),
+            Message::PoolLemma(lemma) => ("pool-lemma", lemma.encode()),
+            Message::PoolForward { job_id, lemma } => {
+                ("pool-forward", std::iter::once(a(job_id)).chain(lemma.encode()).collect())
+            }
+            Message::PoolRead { session, id } => ("pool-read", vec![a(session), Sexp::atom(id.0)]),
+            Message::PoolFound(lemma) => ("pool-found", lemma.encode()),
+            Message::PoolMissing { id } => ("pool-missing", vec![Sexp::atom(id.0)]),
         };
         Sexp::List(std::iter::once(a(tag)).chain(fields).collect())
     }
@@ -753,6 +845,17 @@ impl Message {
             }),
             ("registry", fields) => Ok(Message::Registry(SignedRegistry::decode(fields)?)),
             ("revocation", fields) => Ok(Message::Revocation(Revocation::decode(fields)?)),
+            ("pool-register", fields) => Ok(Message::PoolRegister(JobRegistration::decode(fields)?)),
+            ("pool-job-end", [job_id]) => Ok(Message::PoolJobEnd { job_id: text(job_id)? }),
+            ("session-end", [session]) => Ok(Message::SessionEnd { session: text(session)? }),
+            ("session-drop", [session]) => Ok(Message::SessionDrop { session: text(session)? }),
+            ("pool-lemma", fields) => Ok(Message::PoolLemma(LemmaMessage::decode(fields)?)),
+            ("pool-forward", [job_id, lemma @ ..]) => {
+                Ok(Message::PoolForward { job_id: text(job_id)?, lemma: LemmaMessage::decode(lemma)? })
+            }
+            ("pool-read", [session, id]) => Ok(Message::PoolRead { session: text(session)?, id: hash(id)? }),
+            ("pool-found", fields) => Ok(Message::PoolFound(LemmaMessage::decode(fields)?)),
+            ("pool-missing", [id]) => Ok(Message::PoolMissing { id: hash(id)? }),
             _ => err_at(s, tag),
         }
     }

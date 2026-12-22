@@ -34,6 +34,7 @@ ConstInit ==
   /\ MaxFaults = 4
   /\ MaxCommands = 3
   /\ Hostile = FALSE
+  /\ SharingEnabled = FALSE
 
 (* The Front_End and the registered Workers are connected, with any offers, and
    every Goal was escalated, with a Race that can be submitted: two members for
@@ -63,6 +64,7 @@ Connected ==
   /\ submitted = {}
   /\ localProof = [g \in Goals |-> "none"]
   /\ assigned = [j \in JobIds |-> 0]
+  /\ sharing = Sh!InitState
 
 Invariants ==
   /\ TypeOK /\ AtMostOneVerdict /\ NoLostGoals /\ NonRaceProofRecorded

@@ -1,0 +1,24 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_debug_struct_field1_finish": {
+        "prover": "alt-ergo",
+        "time": 0.013
+      },
+      "vc_debug_struct_field2_finish": {
+        "prover": "alt-ergo",
+        "time": 0.014
+      },
+      "vc_debug_tuple_field1_finish": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_elim_Item": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_elim_JobEnd": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_elim_Read": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_elim_Register": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_elim_SessionDrop": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_elim_SessionEnd": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_fmt_Input": { "prover": "alt-ergo", "time": 0.035 },
+      "vc_write_str": { "prover": "alt-ergo", "time": 0.011 }
+    }
+  }
+}

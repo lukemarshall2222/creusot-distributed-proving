@@ -152,4 +152,4 @@ kind = "library"
 
 [[tool.platform]]
 platform = "aarch64-darwin"
-hash = "sha256:35e4c0761a687af7b3c18cdf1bfe653015cfcaab10cb0e8b9725bf1a95a93ea8"
+hash = "sha256:6cef92e4171513e119d080d7a2c7cb32b4cd2a9bb5229fef83b151c75fdcb33b"

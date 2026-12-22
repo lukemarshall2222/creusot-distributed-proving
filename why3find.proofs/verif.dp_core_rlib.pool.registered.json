@@ -1,0 +1,13 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_index_Vec_Registration_Global'0": {
+        "prover": "alt-ergo",
+        "time": 0.014
+      },
+      "vc_len_Registration": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_registered": { "prover": "alt-ergo", "time": 0.023 }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_elim_Discard": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_elim_Store": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_eq_Judgement": { "prover": "alt-ergo", "time": 0.075 },
+      "vc_eq_Registration": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_eq_Why": { "prover": "alt-ergo", "time": 0.019 }
+    }
+  }
+}

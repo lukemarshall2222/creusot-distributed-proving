@@ -38,13 +38,20 @@ pub enum TlaAction {
     PeerLost,
     Operator,
     Registry,
+    // Lemma_Pool actions.
+    PoolStore,
+    PoolRegister,
+    PoolJobEnd,
+    PoolSessionEnd,
+    PoolRead,
+    PoolRestart,
     /// The input changed nothing.
     Discard,
 }
 
 impl TlaAction {
     /// Every action, in the order of `verification/tla/actions.toml`.
-    pub const ALL: [TlaAction; 26] = [
+    pub const ALL: [TlaAction; 32] = [
         TlaAction::SessionStart,
         TlaAction::GoalAnnounced,
         TlaAction::ProverCall,
@@ -70,6 +77,12 @@ impl TlaAction {
         TlaAction::PeerLost,
         TlaAction::Operator,
         TlaAction::Registry,
+        TlaAction::PoolStore,
+        TlaAction::PoolRegister,
+        TlaAction::PoolJobEnd,
+        TlaAction::PoolSessionEnd,
+        TlaAction::PoolRead,
+        TlaAction::PoolRestart,
         TlaAction::Discard,
     ];
 
@@ -101,6 +114,12 @@ impl TlaAction {
             TlaAction::PeerLost => "PeerLost",
             TlaAction::Operator => "Operator",
             TlaAction::Registry => "Registry",
+            TlaAction::PoolStore => "PoolStore",
+            TlaAction::PoolRegister => "PoolRegister",
+            TlaAction::PoolJobEnd => "PoolJobEnd",
+            TlaAction::PoolSessionEnd => "PoolSessionEnd",
+            TlaAction::PoolRead => "PoolRead",
+            TlaAction::PoolRestart => "PoolRestart",
             TlaAction::Discard => "Discard",
         }
     }
@@ -140,6 +159,12 @@ impl TlaAction {
             | TlaAction::ForwardCancelled
             | TlaAction::Heartbeat
             | TlaAction::Registry
+            | TlaAction::PoolStore
+            | TlaAction::PoolRegister
+            | TlaAction::PoolJobEnd
+            | TlaAction::PoolSessionEnd
+            | TlaAction::PoolRead
+            | TlaAction::PoolRestart
             | TlaAction::Discard => "",
         }
     }

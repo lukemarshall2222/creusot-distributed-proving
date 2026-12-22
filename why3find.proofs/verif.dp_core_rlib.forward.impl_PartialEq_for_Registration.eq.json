@@ -1,0 +1,9 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_eq_Option_u64": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_eq_Registration": { "prover": "alt-ergo", "time": 0.039 }
+    }
+  }
+}

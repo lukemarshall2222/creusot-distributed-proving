@@ -50,6 +50,15 @@ impl MessageRef {
             Message::OperatorResult { .. } => ("operator-result", String::new()),
             Message::Registry(registry) => ("registry", registry.registry.version.to_string()),
             Message::Revocation(revocation) => ("revocation", revocation.worker.clone()),
+            Message::PoolRegister(registration) => ("pool-register", registration.job_id.clone()),
+            Message::PoolJobEnd { job_id } => ("pool-job-end", job_id.clone()),
+            Message::SessionEnd { session } => ("session-end", session.clone()),
+            Message::SessionDrop { session } => ("session-drop", session.clone()),
+            Message::PoolLemma(lemma) => ("pool-lemma", lemma.id.to_hex()),
+            Message::PoolForward { job_id, .. } => ("pool-forward", job_id.clone()),
+            Message::PoolRead { id, .. } => ("pool-read", id.to_hex()),
+            Message::PoolFound(lemma) => ("pool-found", lemma.id.to_hex()),
+            Message::PoolMissing { id } => ("pool-missing", id.to_hex()),
         };
         MessageRef { connection, id, kind: kind.to_string(), about }
     }

@@ -1,0 +1,18 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_elim_Some": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_eq_Registration": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_has": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_index_Vec_Registration_Global'0": {
+        "prover": "alt-ergo",
+        "time": 0.013
+      },
+      "vc_len_Registration": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_push_Registration": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_register": { "prover": "z3", "time": 0.016 },
+      "vc_registered": { "prover": "alt-ergo", "time": 0.014 }
+    }
+  }
+}

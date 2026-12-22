@@ -179,3 +179,10 @@ path = "../provenance/fuzz_target.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "lemma_pool_ingest"
+path = "../lemma_pool_ingest/fuzz_target.rs"
+test = false
+doc = false
+bench = false

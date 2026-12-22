@@ -39,11 +39,16 @@
    latest the Race deadline (P5.1.5): after that deadline a Race goes on only
    while a certification does, and a Result that still comes joins it.
 
-   Not modelled: the machine of the Front_End as a member of a Race, Lemma
-   traffic (27.1), a registry that does not list a connected Worker any more
+   Not modelled: the machine of the Front_End as a member of a Race, a
+   registry that does not list a connected Worker any more
    (for the Coordinator the loss of that Worker, as a timeout is), and steps
    that change no state: a status report, and a command that is not the
    operator's or that names an unknown Worker.
+
+   Lemma traffic is the module Sharing.tla, which is included here under
+   SharingEnabled: its state is the variable `sharing`, and its steps change
+   nothing else. ci/tlc checks this specification with SharingEnabled = FALSE
+   and Sharing.tla on its own.
 
    A Goal here stands for a pair of a Session and a Goal_Version. *)
 EXTENDS Integers, FiniteSets
@@ -117,7 +122,10 @@ CONSTANTS
   MaxCommands,
   \* The Front_End may also receive what no Coordinator sent.
   \* @type: Bool;
-  Hostile
+  Hostile,
+  \* Lemma traffic (Sharing.tla) is part of the model.
+  \* @type: Bool;
+  SharingEnabled
 
 ASSUME Fallback \in {"local", "unresolved"}
 ASSUME Deadline > 0 /\ MaxIncarnation > 0 /\ MaxJobs > 0 /\ Retries >= 0
@@ -260,10 +268,13 @@ VARIABLES
   localProof,
   \* How often each Job was assigned, over all incarnations.
   \* @type: $job -> Int;
-  assigned
+  assigned,
+  \* ---- Lemma traffic: the state of Sharing.tla
+  \* @type: $sharing;
+  sharing
 
 frontEnd    == <<phase, stage, verdict, solving, age, race, heardJoin, fellBack, knownRevoked, submitted, localProof>>
-operator    == <<registered, credential, revoked, drained>>
+operator    == <<registered, credential, revoked, drained, sharing>>
 peers       == <<up, inc, session, joins, connected, timedOut, eligible, offer>>
 jobs        == <<held, assigned>>
 workers     == <<online, runs, seen>>
@@ -865,7 +876,7 @@ RegistryLists(w) ==
   /\ w \notin registered \/ <<w, credential[w]>> \in revoked
   /\ registered' = registered \cup {w}
   /\ credential' = [credential EXCEPT ![w] = IF <<w, @>> \in revoked THEN @ + 1 ELSE @]
-  /\ UNCHANGED <<revoked, drained, up, inc, session, joins, connected, timedOut, eligible, offer, net>>
+  /\ UNCHANGED <<sharing, revoked, drained, up, inc, session, joins, connected, timedOut, eligible, offer, net>>
   /\ UNCHANGED <<frontEnd, jobs, workers>>
 
 (* Registering ends a drain (OQ-N32). *)
@@ -874,7 +885,7 @@ Register(w) ==
   /\ w \in registered \cap drained
   /\ drained' = drained \ {w}
   /\ eligible' = IF w \in connected \ timedOut THEN eligible \cup {w} ELSE eligible
-  /\ UNCHANGED <<registered, credential, revoked, up, inc, session, joins, connected, timedOut, offer, net>>
+  /\ UNCHANGED <<sharing, registered, credential, revoked, up, inc, session, joins, connected, timedOut, offer, net>>
   /\ UNCHANGED <<frontEnd, jobs, workers>>
 
 (* Draining lets the Worker's Jobs run (criteria 3 and 4). *)
@@ -883,7 +894,7 @@ Drain(w) ==
   /\ w \in registered \ drained
   /\ drained' = drained \cup {w}
   /\ eligible' = eligible \ {w}
-  /\ UNCHANGED <<registered, credential, revoked, up, inc, session, joins, connected, timedOut, offer, net>>
+  /\ UNCHANGED <<sharing, registered, credential, revoked, up, inc, session, joins, connected, timedOut, offer, net>>
   /\ UNCHANGED <<frontEnd, jobs, workers>>
 
 (* Revoking fails them (criterion 5), and the Front_End is told. *)
@@ -899,7 +910,7 @@ Revoke(w) ==
   /\ held' = AfterFailure(JobsOf(w))
   /\ net' = net \cup FailureReports(JobsOf(w))
               \cup (IF session THEN {RevokedMsg(w, credential[w])} ELSE {})
-  /\ UNCHANGED <<registered, credential, drained, up, inc, session, joins, runs, seen, assigned>>
+  /\ UNCHANGED <<sharing, registered, credential, drained, up, inc, session, joins, runs, seen, assigned>>
   /\ UNCHANGED frontEnd
 
 --------------------------------------------------------------------------------
@@ -1037,6 +1048,31 @@ Operator == \E w \in Workers : Register(w) \/ Drain(w) \/ Revoke(w)
 
 Registry == \E w \in Workers : RegistryLists(w)
 
+(* Lemma traffic (R3.1, R3.6, R4.2): the module Sharing.tla, with a Race of
+   two Jobs on one Goal_Version and one Lemma of the first. Its steps are
+   steps of this specification when SharingEnabled holds, and change nothing
+   but `sharing`. *)
+Sh == INSTANCE Sharing WITH
+  sh <- sharing, Jobs <- {1, 2}, Items <- {1},
+  Fact <- [j \in {1, 2} |-> [s |-> 1, g |-> 1, b |-> 1, d |-> 1, grp |-> 0, mark |-> TRUE]],
+  Source <- [x \in {1} |-> 1], Negated <- {}, Used <- [x \in {1} |-> {}],
+  Admissible <- {<<1, 2>>}, CrossGoal <- FALSE,
+  MaxItems <- 1, MaxPending <- 1, MaxFaults <- 1, Hostile <- FALSE
+
+Lemmas(A) ==
+  /\ SharingEnabled /\ A
+  /\ UNCHANGED <<frontEnd, registered, credential, revoked, drained, peers, jobs, workers, net, environment>>
+
+PoolRegister == Lemmas(Sh!PoolRegister)
+PoolJobEnd == Lemmas(Sh!PoolJobEnd)
+PoolStore == Lemmas(Sh!PoolStore)
+PoolSessionEnd == Lemmas(Sh!PoolSessionEnd)
+PoolRead == Lemmas(Sh!PoolRead)
+PoolRestart == Lemmas(Sh!PoolRestart)
+LemmaTraffic ==
+  \/ PoolRegister \/ PoolJobEnd \/ PoolStore \/ PoolSessionEnd \/ PoolRead \/ PoolRestart
+  \/ Lemmas(Sh!Next)
+
 (* Every receipt by the Front_End: RemoteResult, and its steps of the names
    JobNotRun, ClusterJoined and Operator. *)
 FrontEndReceipt == \E m \in net : FrontEndReceives(m, net \ {m})
@@ -1067,6 +1103,7 @@ Init ==
   /\ submitted = {}
   /\ localProof = [g \in Goals |-> "none"]
   /\ assigned = [j \in JobIds |-> 0]
+  /\ sharing = Sh!InitState
 
 Next ==
   \/ SessionStart
@@ -1078,6 +1115,7 @@ Next ==
   \/ \E m \in net : Submit(m) \/ Forward(m)
   \/ Assign \/ CancelCall \/ JobNotRun \/ Heartbeat \/ PeerLost \/ Operator \/ Registry \/ Discard
   \/ Faults
+  \/ LemmaTraffic
 
 Spec == Init /\ [][Next]_vars
 

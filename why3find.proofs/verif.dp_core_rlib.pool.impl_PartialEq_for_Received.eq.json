@@ -1,0 +1,9 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_eq_Kind": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_eq_Received": { "prover": "alt-ergo", "time": 0.049 }
+    }
+  }
+}

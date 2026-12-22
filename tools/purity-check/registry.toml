@@ -471,3 +471,63 @@ kind = "helper"
 function = "canonical_check"
 requirement = "R7.10"
 reason = "the check is dp_formats::canonical_check::check, in the crate of the codecs (crates/dp-formats/src/canonical_check.rs); dp-core has no codec and no function of this name"
+
+[[function]]
+path = "forward::forward_ok"
+kind = "decision"
+decides = "whether a Lemma of one Job may be forwarded to another Job of its Goal_Version (R3.1 criterion 3)"
+
+[[function]]
+path = "pool::registered"
+kind = "helper"
+decides = "where the registration of a Job is"
+
+[[function]]
+path = "pool::quota"
+kind = "helper"
+decides = "how many items a Goal_Version of a Session has, and whether one has the content"
+
+[[function]]
+path = "pool::judge"
+kind = "decision"
+decides = "whether the Lemma_Pool stores a pool item, and why not (R3.6 criteria 2 to 6)"
+
+[[function]]
+path = "pool::insert"
+kind = "decision"
+decides = "the Lemma_Pool after a pool item arrived (R3.6 criteria 1 to 6)"
+
+[[function]]
+path = "pool::delete_session"
+kind = "decision"
+decides = "what the end of a Session deletes (R3.6 criterion 7)"
+
+[[function]]
+path = "pool::restart"
+kind = "decision"
+decides = "that a Lemma_Pool starts with nothing (R3.6 criterion 8)"
+
+[[function]]
+path = "pool::forwards"
+kind = "decision"
+decides = "which registered Jobs a stored Lemma is forwarded to (R3.1 criterion 11)"
+
+[[function]]
+path = "pool::stored"
+kind = "helper"
+decides = "whether the pool has an item of a Session with an identifier"
+
+[[function]]
+path = "pool::register"
+kind = "decision"
+decides = "whether a Job is registered (R3.1 criterion 12)"
+
+[[function]]
+path = "pool::job_end"
+kind = "decision"
+decides = "that nothing more is forwarded to an ended Job (R3.1 criterion 13)"
+
+[[function]]
+path = "pool::step"
+kind = "decision"
+decides = "every transition of the Lemma_Pool (R3.6)"

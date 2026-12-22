@@ -1,5 +1,6 @@
-; The messages of the dp protocol (R1.1, R1.5 to R1.7): what the Front_End,
-; the Coordinator, the Workers and the operator's tool send each other.
+; The messages of the dp protocol (R1.1, R1.5 to R1.7, R3.1, R3.6): what the
+; Front_End, the Coordinator, the Workers, the Lemma_Pool and the operator's
+; tool send each other.
 ; Codec: crates/dp-formats/src/cluster.rs (`Envelope`, `Message`). Each
 ; message goes with an identifier that no other message of its sender on
 ; the connection has, so that a copy is recognized (R1.6 criterion 11). A
@@ -12,6 +13,8 @@ message         = frontend-hello / challenge / worker-hello / submit / blob / bl
                 / heartbeat / idle / running / cancel / result-message / failed / cancelled / not-running
                 / no-eligible-worker / status-request / status / welcome
                 / operator / operator-result / registry-message / revocation
+                / pool-register / pool-job-end / session-end / session-drop
+                / pool-lemma / pool-forward / pool-read / pool-found / pool-missing
 
 frontend-hello  = "(" %s"14:frontend-hello" text ")"            ; the Session
 challenge       = "(" %s"9:challenge" hash ")"                  ; random bytes, new for every connection
@@ -37,6 +40,24 @@ operator        = "(" %s"8:operator" command signature ")"
 operator-result = "(" %s"15:operator-result" (%s"5:taken" / %s"7:refused") text ")" ; why it was refused
 registry-message = "(" %s"8:registry" registry signature ")"    ; worker-registry.abnf
 revocation      = "(" %s"10:revocation" credential signature ")" ; worker-registry.abnf
+
+; The messages of the Lemma_Pool (R3.1 criteria 1 and 11 to 13, R3.6
+; criterion 7). A pool item goes as the bytes in which its Worker sent it
+; (R3.2 criterion 5): `lemma` is the four fields of lemma-message.abnf.
+pool-register   = "(" %s"13:pool-register" text text        ; a Job that runs on the Worker, and its Session
+                      text hash                             ; its Goal_Version: the goal path and the Goal_Hash
+                      hash bytes bytes                      ; the base Task_Hash, the Driver hash, the pipeline hash
+                      "(" [text] ")"                        ; the sibling group; none where cross-goal sharing is disabled
+                      flag ")"                              ; the import mark
+pool-job-end    = "(" %s"12:pool-job-end" text ")"              ; the Job, which ended
+session-end     = "(" %s"11:session-end" text ")"               ; from the Front_End: the Session is over
+session-drop    = "(" %s"12:session-drop" text ")"              ; from the Coordinator: the Session was dropped
+pool-lemma      = "(" %s"10:pool-lemma" lemma ")"               ; a Lemma that a Job exported
+pool-forward    = "(" %s"12:pool-forward" text lemma ")"        ; the Job that the Lemma is for
+pool-read       = "(" %s"9:pool-read" text hash ")"             ; the Session and the identifier of a pool item
+pool-found      = "(" %s"10:pool-found" lemma ")"               ; the item, as the pool received it
+pool-missing    = "(" %s"12:pool-missing" hash ")"              ; the pool has no item with the identifier
+lemma           = bytes bytes hash signature                    ; lemma-message.abnf: text, Provenance_Record, identifier, tag
 
 ; The signatures are Ed25519. The Worker signs its hello over the print of
 ; `("dp/sig/hello/v1" challenge-hash worker (offers))`, the operator a

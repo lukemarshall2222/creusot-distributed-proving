@@ -1,0 +1,20 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_clone_Input": { "prover": "alt-ergo", "time": 0.09 },
+      "vc_clone_Kind": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_clone_Option_u64": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_clone_Received": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_Registration": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_bool": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_clone_u64": { "prover": "z3", "time": 0.006 },
+      "vc_elim_Item": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_elim_JobEnd": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_elim_Read": { "prover": "z3", "time": 0.005 },
+      "vc_elim_Register": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_elim_SessionDrop": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_elim_SessionEnd": { "prover": "alt-ergo", "time": 0.012 }
+    }
+  }
+}

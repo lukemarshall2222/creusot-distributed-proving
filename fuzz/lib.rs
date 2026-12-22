@@ -35,6 +35,8 @@ pub mod cpc_proof;
 pub mod dispatch;
 #[path = "lemma_parser/harness.rs"]
 pub mod lemma_parser;
+#[path = "lemma_pool_ingest/harness.rs"]
+pub mod lemma_pool_ingest;
 #[path = "lock_file/harness.rs"]
 pub mod lock_file;
 #[path = "proofjson/harness.rs"]
@@ -64,7 +66,7 @@ pub const LIMIT: usize = 1 << 16;
 /// A harness and its seeds, by the name of its directory.
 pub type Target = (&'static str, fn(&[u8]), fn() -> Vec<Vec<u8>>);
 
-pub const TARGETS: [Target; 23] = [
+pub const TARGETS: [Target; 24] = [
     ("cjson", cjson::run, cjson::seeds),
     ("dispatch", dispatch::run, dispatch::seeds),
     ("trace_record", trace_record::run, trace_record::seeds),
@@ -88,4 +90,5 @@ pub const TARGETS: [Target; 23] = [
     ("solver_names", solver_names::run, solver_names::seeds),
     ("lemma_parser", lemma_parser::run, lemma_parser::seeds),
     ("provenance", provenance::run, provenance::seeds),
+    ("lemma_pool_ingest", lemma_pool_ingest::run, lemma_pool_ingest::seeds),
 ];

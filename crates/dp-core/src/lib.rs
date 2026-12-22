@@ -16,9 +16,11 @@ pub mod config;
 pub mod coord;
 pub mod dedup;
 pub mod escalation;
+pub mod forward;
 pub mod fragment;
 pub mod frontend;
 pub mod labels;
+pub mod pool;
 pub mod provenance;
 pub mod race;
 pub mod machine;
@@ -37,3 +39,6 @@ mod kani_calibration;
 #[cfg(kani)]
 #[path = "../../../verification/kani/coordinator.rs"]
 mod kani_coordinator;
+#[cfg(kani)]
+#[path = "../../../verification/kani/pool.rs"]
+mod kani_pool;

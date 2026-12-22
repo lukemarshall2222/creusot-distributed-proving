@@ -1,0 +1,16 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_elim_Item": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_elim_JobEnd": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_elim_Read": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_elim_Register": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_elim_SessionDrop": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_elim_SessionEnd": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_eq_Input": { "prover": "z3", "time": 0.029 },
+      "vc_eq_Received": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_eq_Registration": { "prover": "alt-ergo", "time": 0.016 }
+    }
+  }
+}

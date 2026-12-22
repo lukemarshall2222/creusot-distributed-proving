@@ -21,11 +21,12 @@ use dp_core::{
     cache_key::{self, Atom, LookupFields, ValidationFacts},
     calibration, config, coord, dedup,
     escalation::{self, FastRun},
+    forward,
     fragment::{self, Command as ProofCommand, CommandKind},
     frontend,
     labels::{self, Outcome, ProverAnswer},
     machine::Machine,
-    race,
+    pool, race,
     trace::TlaAction,
     verdict::{self, CheckFacts, Context, Hash, Label, RemoteFacts, ResultFields, UnpatchedSolver, Verdict, Verdicts},
     worker,
@@ -93,7 +94,7 @@ const OUTCOMES: [Outcome; 8] = [
     Outcome::Unresolved,
 ];
 
-const ACTIONS: [TlaAction; 26] = [
+const ACTIONS: [TlaAction; 32] = [
     TlaAction::SessionStart,
     TlaAction::GoalAnnounced,
     TlaAction::ProverCall,
@@ -119,6 +120,12 @@ const ACTIONS: [TlaAction; 26] = [
     TlaAction::PeerLost,
     TlaAction::Operator,
     TlaAction::Registry,
+    TlaAction::PoolStore,
+    TlaAction::PoolRegister,
+    TlaAction::PoolJobEnd,
+    TlaAction::PoolSessionEnd,
+    TlaAction::PoolRead,
+    TlaAction::PoolRestart,
     TlaAction::Discard,
 ];
 
@@ -482,7 +489,7 @@ type Call = fn(&mut Rng) -> String;
 const CALLS: u64 = 300;
 
 /// Every function of the registry, by its path there.
-const FUNCTIONS: [(&str, Call); 92] = [
+const FUNCTIONS: [(&str, Call); 104] = [
     ("verdict::ends_job", |r| format!("{:?}", verdict::ends_job(remote(r)))),
     ("verdict::registry_in_use", |r| {
         let held: Vec<verdict::HeldRegistry> =
@@ -844,8 +851,50 @@ const FUNCTIONS: [(&str, Call); 92] = [
         }
         out
     }),
-    ("trace::name", |r| ACTIONS[r.below(23) as usize].name().to_string()),
-    ("trace::spec", |r| ACTIONS[r.below(23) as usize].spec().to_string()),
+    ("forward::forward_ok", |r| format!("{:?}", forward::forward_ok(&pool_registration(r), &pool_registration(r)))),
+    ("pool::registered", |r| format!("{:?}", pool::registered(&pool_state(r).jobs, r.below(5)))),
+    ("pool::quota", |r| format!("{:?}", pool::quota(&pool_state(r).items, r.below(2), r.below(2), r.below(4)))),
+    ("pool::judge", |r| format!("{:?}", pool::judge(&pool_state(r), &pool_received(r)))),
+    ("pool::insert", |r| {
+        let mut state = pool_state(r);
+        format!("{:?}{:?}", pool::insert(&mut state, &pool_received(r)), state)
+    }),
+    ("pool::delete_session", |r| {
+        let mut state = pool_state(r);
+        format!("{:?}{:?}", pool::delete_session(&mut state, r.below(3)), state)
+    }),
+    ("pool::restart", |r| {
+        let config = pool::Config {
+            max_items: r.below(4),
+            max_lemma_bytes: r.number(),
+            max_hint_bytes: r.number(),
+            max_total_bytes: r.number(),
+            max_jobs: r.below(4),
+        };
+        format!("{:?}", pool::restart(&config))
+    }),
+    ("pool::forwards", |r| format!("{:?}", pool::forwards(&pool_state(r), &pool_registration(r), r.below(8)))),
+    ("pool::stored", |r| format!("{:?}", pool::stored(&pool_state(r), r.below(2), r.below(8)))),
+    ("pool::register", |r| {
+        let mut state = pool_state(r);
+        format!("{:?}{:?}", pool::register(&mut state, pool_registration(r)), state)
+    }),
+    ("pool::job_end", |r| {
+        let mut state = pool_state(r);
+        format!("{:?}{:?}", pool::job_end(&mut state, r.below(5)), state)
+    }),
+    ("pool::step", |r| {
+        let mut state = pool_state(r);
+        let mut out = String::new();
+        for _ in 0..12 {
+            let step = pool::step(state, pool_input(r));
+            out.push_str(&format!("{:?}{:?}{:?}{:?}", step.state, step.effects, step.action, step.log));
+            state = step.state;
+        }
+        out
+    }),
+    ("trace::name", |r| ACTIONS[r.below(ACTIONS.len() as u64) as usize].name().to_string()),
+    ("trace::spec", |r| ACTIONS[r.below(ACTIONS.len() as u64) as usize].spec().to_string()),
     ("fragment::fragment_ok", |r| {
         let commands: Vec<ProofCommand> = (0..r.below(8)).map(|_| proof_command(r)).collect();
         format!("{:?}", fragment::fragment_ok(proof_format(r), &commands))
@@ -959,6 +1008,54 @@ fn admission_case(r: &mut Rng) -> gen::provenance::Case {
     }
     let which = r.below(256) as usize;
     CASES.with(|cases| cases[which].clone())
+}
+
+fn pool_registration(r: &mut Rng) -> forward::Registration {
+    forward::Registration {
+        job: r.below(5),
+        session: r.below(2),
+        goal_version: r.below(2),
+        base_task_hash: r.below(2),
+        driver: r.below(2),
+        pipeline: r.below(2),
+        group: if r.flag() { Some(r.below(2)) } else { None },
+        import_mark: r.below(4) != 0,
+    }
+}
+
+fn pool_received(r: &mut Rng) -> pool::Received {
+    pool::Received {
+        id: r.below(8),
+        kind: if r.flag() { pool::Kind::Lemma } else { pool::Kind::Hint },
+        job: r.below(5),
+        text_size: r.below(24),
+        size: r.below(60),
+        parsed: r.below(8) != 0,
+        id_matches: r.below(8) != 0,
+        content: r.below(4),
+    }
+}
+
+fn pool_input(r: &mut Rng) -> pool::Input {
+    match r.below(12) {
+        0..=2 => pool::Input::Register(pool_registration(r)),
+        3 => pool::Input::JobEnd { job: r.below(5) },
+        4 => pool::Input::SessionEnd { session: r.below(2) },
+        5 => pool::Input::SessionDrop { session: r.below(2) },
+        6 => pool::Input::Read { session: r.below(2), id: r.below(8) },
+        7 if r.below(4) == 0 => pool::Input::Restart,
+        _ => pool::Input::Item(pool_received(r)),
+    }
+}
+
+/// A Lemma_Pool that some inputs led to.
+fn pool_state(r: &mut Rng) -> pool::State {
+    let config = pool::Config { max_items: 3, max_lemma_bytes: 20, max_hint_bytes: 16, max_total_bytes: 150, max_jobs: 4 };
+    let mut state = pool::restart(&config);
+    for _ in 0..r.below(16) {
+        state = pool::step(state, pool_input(r)).state;
+    }
+    state
 }
 
 fn worker_state(r: &mut Rng) -> worker::State {

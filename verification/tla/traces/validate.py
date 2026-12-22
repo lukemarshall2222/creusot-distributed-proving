@@ -632,6 +632,7 @@ CONSTANTS
   MaxFaults = 1000000
   MaxCommands = 1000000
   Hostile = FALSE
+  SharingEnabled = FALSE
 INVARIANTS
   NotDone
   AtMostOneVerdict
@@ -659,6 +660,8 @@ def tlc(run, events, keep):
     work = tempfile.mkdtemp(prefix="trace-validation-")
     try:
         shutil.copy(os.path.join(SPECS, "Coordinator.tla"), work)
+        # Coordinator.tla includes the module of the Lemma traffic.
+        shutil.copy(os.path.join(SPECS, "Sharing.tla"), work)
         shutil.copy(os.path.join(HERE, "CoordinatorTrace.tla"), work)
         tla, cfg = data_module(run, events)
         open(os.path.join(work, "TraceData.tla"), "w").write(tla)

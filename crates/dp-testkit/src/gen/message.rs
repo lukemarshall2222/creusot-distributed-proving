@@ -80,6 +80,52 @@ pub fn envelope() -> impl Strategy<Value = Envelope> {
 }
 
 pub fn message() -> impl Strategy<Value = Message> {
+    prop_oneof![4 => cluster_message(), 1 => pool_message()]
+}
+
+/// A Lemma message with any bytes in every field: the codec of the
+/// protocol reads neither the text nor the record.
+pub fn lemma_message() -> impl Strategy<Value = dp_formats::provenance::LemmaMessage> {
+    (blob(), blob(), any::<[u8; 32]>(), any::<[u8; 32]>(), any::<[u8; 32]>()).prop_map(|(text, record, id, left, right)| {
+        let mut tag = [0u8; 64];
+        tag[..32].copy_from_slice(&left);
+        tag[32..].copy_from_slice(&right);
+        dp_formats::provenance::LemmaMessage { text, record, id: Hash(id), tag }
+    })
+}
+
+pub fn job_registration() -> impl Strategy<Value = JobRegistration> {
+    ((s(), s(), s()), (any::<[u8; 32]>(), any::<[u8; 32]>()), (blob(), blob()), proptest::option::of(s()), any::<bool>()).prop_map(
+        |((job_id, session, goal), (goal_hash, base), (driver_hash, pipeline_hash), group, import)| JobRegistration {
+            job_id,
+            session,
+            goal,
+            goal_hash: Hash(goal_hash),
+            base_task_hash: Hash(base),
+            driver_hash,
+            pipeline_hash,
+            group,
+            import,
+        },
+    )
+}
+
+/// The messages of the Lemma_Pool.
+pub fn pool_message() -> impl Strategy<Value = Message> {
+    prop_oneof![
+        job_registration().prop_map(Message::PoolRegister),
+        s().prop_map(|job_id| Message::PoolJobEnd { job_id }),
+        s().prop_map(|session| Message::SessionEnd { session }),
+        s().prop_map(|session| Message::SessionDrop { session }),
+        lemma_message().prop_map(Message::PoolLemma),
+        (s(), lemma_message()).prop_map(|(job_id, lemma)| Message::PoolForward { job_id, lemma }),
+        (s(), any::<[u8; 32]>()).prop_map(|(session, id)| Message::PoolRead { session, id: Hash(id) }),
+        lemma_message().prop_map(Message::PoolFound),
+        any::<[u8; 32]>().prop_map(|id| Message::PoolMissing { id: Hash(id) }),
+    ]
+}
+
+fn cluster_message() -> impl Strategy<Value = Message> {
     prop_oneof![
         s().prop_map(|session| Message::FrontEndHello { session }),
         any::<[u8; 32]>().prop_map(|nonce| Message::Challenge { nonce: Hash(nonce) }),

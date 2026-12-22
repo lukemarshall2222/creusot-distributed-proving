@@ -1,0 +1,14 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_elim_ForgetSession": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_elim_Forward": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_elim_Keep": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_elim_Registered": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_elim_Reply": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_elim_Unregistered": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_eq_Effect": { "prover": "z3", "time": 0.019 }
+    }
+  }
+}

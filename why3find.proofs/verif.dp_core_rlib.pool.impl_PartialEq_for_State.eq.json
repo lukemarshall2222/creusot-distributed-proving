@@ -1,0 +1,15 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_eq_Config": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_eq_State": { "prover": "alt-ergo", "time": 0.039 },
+      "vc_eq_Vec_Item_Global": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_eq_Vec_Registration_Global": {
+        "prover": "alt-ergo",
+        "time": 0.013
+      },
+      "vc_eq_Vec_u64_Global": { "prover": "alt-ergo", "time": 0.017 }
+    }
+  }
+}

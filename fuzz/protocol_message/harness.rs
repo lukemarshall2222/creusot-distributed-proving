@@ -10,9 +10,11 @@
 
 use dp_formats::{
     cluster::{
-        Envelope, Job, JobKind, Message, Offer, Operation, Registry, Revocation, SignedCommand, TaskBlob, WorkerHello,
+        Envelope, Job, JobKind, JobRegistration, Message, Offer, Operation, Registry, Revocation, SignedCommand, TaskBlob,
+        WorkerHello,
     },
     hash::{task_hash, Hash},
+    provenance::LemmaMessage,
     sexp,
 };
 use ed25519_dalek::SigningKey;
@@ -56,6 +58,7 @@ fn messages() -> Vec<Message> {
     let job_id = || "s1/7/0".to_string();
     let offers = vec![Offer { prover: "z3@4.13".into(), binary: Hash([2; 32]), velocity: 1_000_000 }];
     let registry = Registry { version: 2, workers: vec![("w1".into(), [7; 32])] };
+    let lemma = LemmaMessage { text: b"(= x y)".to_vec(), record: b"(provenance-record)".to_vec(), id: Hash([8; 32]), tag: [9; 64] };
     vec![
         Message::FrontEndHello { session: "s1".into() },
         Message::Challenge { nonce: Hash([8; 32]) },
@@ -79,6 +82,26 @@ fn messages() -> Vec<Message> {
         Message::OperatorResult { taken: false, reason: "no".into() },
         Message::Registry(registry.signed(&key())),
         Message::Revocation(Revocation::sign("w1", [7; 32], &key())),
+        // The messages of the Lemma_Pool.
+        Message::PoolRegister(JobRegistration {
+            job_id: "s1/7/0".into(),
+            session: "s1".into(),
+            goal: "a.mlw/T/g".into(),
+            goal_hash: Hash([6; 32]),
+            base_task_hash: Hash([1; 32]),
+            driver_hash: vec![2; 32],
+            pipeline_hash: vec![3; 32],
+            group: Some("a.mlw/T".into()),
+            import: true,
+        }),
+        Message::PoolJobEnd { job_id: "s1/7/0".into() },
+        Message::SessionEnd { session: "s1".into() },
+        Message::SessionDrop { session: "s1".into() },
+        Message::PoolLemma(lemma.clone()),
+        Message::PoolForward { job_id: "s1/7/1".into(), lemma: lemma.clone() },
+        Message::PoolRead { session: "s1".into(), id: lemma.id },
+        Message::PoolMissing { id: lemma.id },
+        Message::PoolFound(lemma),
     ]
 }
 

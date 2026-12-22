@@ -15,6 +15,7 @@ dp-frontend = { path = "../crates/dp-frontend" }
 dp-cert.workspace = true
 dp-canon.workspace = true
 dp-shell.workspace = true
+dp-pool = { path = "../crates/dp-pool" }
 ed25519-dalek = "2"
 
 [[test]]
