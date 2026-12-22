@@ -467,6 +467,12 @@ pub struct Session<E: Env, W: Why3find> {
     spent: BTreeMap<&'static str, Duration>,
     counts: BTreeMap<String, u64>,
     cache_hits: u64,
+    /// The calls whose Result_Cache entry was a miss in certify-all mode
+    /// (R5.5 criterion 6): they are run, and not looked up again.
+    missed: BTreeSet<CallId>,
+    /// The identities of the pinned Certificate_Checkers, which are lookup
+    /// fields of the run descriptions that may need certification.
+    checkers: Vec<Vec<u8>>,
     remote_proofs: u64,
     /// When the machine last got a tick, and how often it gets one.
     last_tick: u64,
@@ -824,6 +830,13 @@ impl<E: Env, W: Why3find> Session<E, W> {
         ]));
         let p = self.prover(&prover)?;
         let name = p.info.prover.split_once('@').map_or(p.info.prover.as_str(), |(n, _)| n);
+        // Whether the Lock_File lists an Unpatched_Solver for the prover
+        // and its version; no run description of this build has the mark.
+        let unpatched = self.lock.tool.iter().any(|t| {
+            t.kind == Kind::UnpatchedSolver && t.prover.as_deref() == Some(name) && t.version == p.version
+        });
+        let checkers =
+            if cache_key::may_need_certification(false, unpatched) { self.checkers.clone() } else { Vec::new() };
         Ok(Some(LookupFields {
             goal_path,
             task_hash: core_hash(task_hash),
@@ -840,6 +853,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 .chain(&planned.config.options)
                 .map(|o| o.clone().into_bytes())
                 .collect(),
+            checkers,
         }))
     }
 
@@ -1259,12 +1273,13 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 };
                 self.prover(&prover)?;
                 let (printed, _) = self.print_local(&gid, &prover)?;
-                if printed.tasks == 1 {
+                // A call whose entry was a miss is run.
+                if printed.tasks == 1 && !self.missed.contains(&rid) {
                     if let Some((input, finished)) = self.cache_lookup(rid)? {
                         self.inputs.push_front((input, Some(finished)));
                         return Ok(());
                     }
-                } else {
+                } else if printed.tasks != 1 {
                     eprintln!(
                         "dp-frontend: goal {gid} with {prover}: the pipeline yields {} tasks; not run",
                         printed.tasks
@@ -2076,6 +2091,22 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 self.uncertified(call, run, why, late);
                 return Ok(());
             }
+            // R5.5 criterion 6: nothing is recorded from the entry, and the
+            // call is run as if the Result_Cache had none.
+            LogEntry::Missed { call } => {
+                *self.counts.entry("cache miss, not certified".to_string()).or_insert(0) += 1;
+                self.stored.remove(&cert_key(call, Run::Own));
+                let _ = self.certified_run(call, Run::Own);
+                self.missed.insert(call);
+                if let Some(c) = self.call(call) {
+                    eprintln!(
+                        "dp-frontend: goal {}: the Result_Cache entry of {} is a miss: it reports a proof that is \
+                         not certified in certify-all mode",
+                        c.gid, c.prover
+                    );
+                }
+                return Ok(());
+            }
             LogEntry::Proved { call } => (call, Some(Label::ProvedStandalone), "proved-standalone".to_string()),
             LogEntry::Certified { call } => (call, Some(Label::Certified), "certified".to_string()),
             LogEntry::Lost { call, outcome } => (call, Some(Label::NonProof(outcome)), outcome_name(outcome).to_string()),
@@ -2150,7 +2181,13 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 }
             }
             Some(Label::NonProof(outcome)) => {
-                if matches!(finished.source, Source::Cache { .. }) {
+                // In certify-all mode a stored proof is a hit only once it
+                // is certified (R5.5 criterion 6): until then it gives the
+                // Goal no outcome.
+                let pending = self.state().config.certify_all
+                    && outcome == Outcome::Unchecked
+                    && matches!((&finished.source, input), (Source::Cache { .. }, Input::CacheHit { .. }));
+                if matches!(finished.source, Source::Cache { .. }) && !pending {
                     self.cache_hits += 1;
                 }
                 let described = match outcome {
@@ -2160,7 +2197,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     _ => None,
                 };
                 if let Some(goal) = self.goals.get_mut(&gid) {
-                    if !late {
+                    if !late && !pending {
                         goal.outcomes.push(outcome);
                     }
                     if let (Some((_, run)), true) = (&described, outcome != Outcome::Unchecked) {
@@ -2175,10 +2212,12 @@ impl<E: Env, W: Why3find> Session<E, W> {
                         };
                         self.reported.insert((call, job), described);
                     }
-                    eprintln!(
-                        "dp-frontend: {prover} reports a proof of goal {gid}, labelled unchecked \
-                         (its binary is not an Unpatched_Solver of the Lock_File)"
-                    );
+                    if !pending {
+                        eprintln!(
+                            "dp-frontend: {prover} reports a proof of goal {gid}, labelled unchecked \
+                             (its binary is not an Unpatched_Solver of the Lock_File)"
+                        );
+                    }
                 }
                 if outcome == Outcome::Failed {
                     eprintln!(
@@ -2803,6 +2842,11 @@ impl<E: Env, W: Why3find> Session<E, W> {
             started: false,
             portfolio: config.portfolio.clone(),
             certification: config.certification.clone(),
+            missed: BTreeSet::new(),
+            checkers: result_cache::checker_identities(
+                &config.lock,
+                &dp_formats::tcb::checkers(dp_cert::TCB_DOCUMENT.as_bytes(), dp_formats::tcb::LIMIT).unwrap_or_default(),
+            ),
             certs: Vec::new(),
             cert_runs: 0,
             cert_sources: BTreeMap::new(),

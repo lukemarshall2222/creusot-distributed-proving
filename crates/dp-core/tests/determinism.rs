@@ -261,6 +261,7 @@ fn lookup(r: &mut Rng) -> LookupFields {
         micros: r.number(),
         import_mark: r.flag(),
         options: (0..r.below(3)).map(|_| r.bytes()).collect(),
+        checkers: (0..r.below(3)).map(|_| r.bytes()).collect(),
     }
 }
 
@@ -457,6 +458,7 @@ fn session(r: &mut Rng) -> frontend::State {
                             run: if n == 0 { frontend::Run::Job(0) } else { frontend::Run::Own },
                             by: certification::deadlines(start, cert_limits(r)),
                             proved: r.flag(),
+                            entry: false,
                         })
                     }
                     _ => None,
@@ -481,7 +483,7 @@ type Call = fn(&mut Rng) -> String;
 const CALLS: u64 = 300;
 
 /// Every function of the registry, by its path there.
-const FUNCTIONS: [(&str, Call); 79] = [
+const FUNCTIONS: [(&str, Call); 80] = [
     ("verdict::ends_job", |r| format!("{:?}", verdict::ends_job(remote(r)))),
     ("verdict::registry_in_use", |r| {
         let held: Vec<verdict::HeldRegistry> =
@@ -549,6 +551,10 @@ const FUNCTIONS: [(&str, Call); 79] = [
     }),
     ("labels::rank_u8", |r| format!("{:?}", outcome(r).rank_u8())),
     ("cache_key::encode_key", |r| format!("{:?}", cache_key::encode_key(&lookup(r)))),
+    ("cache_key::may_need_certification", |r| {
+        let (mark, listed) = (r.flag(), r.flag());
+        format!("{:?}", cache_key::may_need_certification(mark, listed))
+    }),
     ("cache_key::lookup_ok", |r| {
         let stored = atoms(r);
         let wanted = if r.flag() { stored.clone() } else { atoms(r) };

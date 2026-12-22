@@ -59,4 +59,8 @@ pub enum LogEntry {
     Uncertified { call: u64, run: Run, why: Overdue, late: bool },
     /// The Goal was escalated and classified (R2.2 criterion 1).
     Classified { goal: u64, hard: bool },
+    /// In certify-all mode, the Result_Cache entry that was read for the
+    /// call reports a proof and did not get the label certified: the lookup
+    /// is a miss, and the call is run (R5.5 criterion 6).
+    Missed { call: u64 },
 }

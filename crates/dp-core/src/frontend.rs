@@ -127,6 +127,9 @@ pub struct Certification {
     pub by: Deadlines,
     /// Every proof that it needs was obtained by the proof deadline.
     pub proved: bool,
+    /// It is for an entry of the Result_Cache that reports a proof, and
+    /// not for a run of this Session (R7.1 criterion 6).
+    pub entry: bool,
 }
 
 /// The local member of a Race: the call's own prover on this machine. It is
@@ -1163,7 +1166,7 @@ fn win(mut s: State, k: usize, label: Label, effects: &mut Vec<Effect>) -> State
 #[ensures((^s).goals == s.goals && (^s).verdicts == s.verdicts && (^s).phase == s.phase
     && (^s).local_running == s.local_running)]
 #[ensures((^s).calls@.len() >= s.calls@.len())]
-fn answer_or_certify(s: &mut State, call: Call, outcome: Outcome, now: Time, effects: &mut Vec<Effect>) {
+fn answer_or_certify(s: &mut State, call: Call, outcome: Outcome, now: Time, entry: bool, effects: &mut Vec<Effect>) {
     let unchecked = match outcome {
         Outcome::Unchecked => true,
         _ => false,
@@ -1175,7 +1178,7 @@ fn answer_or_certify(s: &mut State, call: Call, outcome: Outcome, now: Time, eff
         // It starts at this step: the acceptance of the Result, or the read
         // of the Result_Cache entry.
         let by = deadlines(cert_start(now, None), s.config.cert_limits);
-        call.cert = Some(Certification { run: Run::Own, by, proved: false });
+        call.cert = Some(Certification { run: Run::Own, by, proved: false, entry });
         let local = !holds(&s.routes.escalated, call.goal);
         s.calls.push(call);
         effects.push(Effect::Certify { rid, run: Run::Own, local });
@@ -1261,7 +1264,7 @@ fn conclude_local(mut s: State, k: usize, evidence: Evidence, now: Time) -> Step
                 Outcome::Timeout if call.pass == Pass::Fast && s.config.portfolio > 0 => s.timeouts.push(call.goal),
                 _ => {}
             }
-            answer_or_certify(&mut s, call, outcome, now, &mut effects);
+            answer_or_certify(&mut s, call, outcome, now, false, &mut effects);
         }
     }
     Step { state: s, effects, action: TlaAction::LocalExit, log: logged(rid, decision) }
@@ -1317,7 +1320,7 @@ fn start_certificate(s: &mut State, k: usize, run: Run, by: Deadlines, effects: 
     match s.calls[k].cert {
         Some(_) => {}
         None => {
-            s.calls[k].cert = Some(Certification { run, by, proved: false });
+            s.calls[k].cert = Some(Certification { run, by, proved: false, entry: false });
             let local = !holds(&s.routes.escalated, s.calls[k].goal);
             effects.push(Effect::Certify { rid: s.calls[k].rid, run, local });
         }
@@ -1432,13 +1435,32 @@ fn without_proof(label: Label) -> Outcome {
     }
 }
 
+/// The certification that goes on for the call is for an entry of the
+/// Result_Cache, in certify-all mode: if it does not give the label
+/// certified, the lookup is a miss (R5.5 criterion 6, P5.5.7).
+#[ensures(result ==> call.cert != None && certify_all)]
+fn misses(call: &Call, certify_all: bool) -> bool {
+    match call.cert {
+        Some(cert) => certify_all && cert.entry,
+        None => false,
+    }
+}
+
 /// The certification of a call ended with a non-proof outcome. With a Race,
 /// it is the outcome of every Result of the Race, and of the local member,
 /// that awaited one, and the Race goes on; otherwise why3find gets its
-/// answer.
+/// answer. A Result_Cache entry that misses gives no outcome: the call is
+/// as it was before the entry was read, and the shell prints it again.
 #[requires(k@ < s.calls@.len())]
 #[ensures((^s).goals == s.goals && (^s).verdicts == s.verdicts && (^s).phase == s.phase)]
 fn not_certified(s: &mut State, k: usize, outcome: Outcome, now: Time, effects: &mut Vec<Effect>) {
+    if misses(&s.calls[k], s.config.certify_all) {
+        let rid = s.calls[k].rid;
+        s.calls[k].cert = None;
+        s.calls[k].place = Place::Printing;
+        effects.push(Effect::Print { rid });
+        return;
+    }
     if s.calls[k].place != Place::Remote {
         let call = s.calls.remove(k);
         effects.push(Effect::Answer { rid: call.rid, reply: reply_of(outcome) });
@@ -1471,7 +1493,11 @@ fn certified(mut s: State, k: usize, label: Label, now: Time) -> Step<State, Eff
         }
         other => {
             let outcome = without_proof(other);
-            log.push(LogEntry::Lost { call: rid, outcome });
+            if misses(&s.calls[k], s.config.certify_all) {
+                log.push(LogEntry::Missed { call: rid });
+            } else {
+                log.push(LogEntry::Lost { call: rid, outcome });
+            }
             not_certified(&mut s, k, outcome, now, &mut effects);
         }
     }
@@ -1560,7 +1586,11 @@ fn end_certifications(s: &mut State, now: Time, effects: &mut Vec<Effect>, log: 
             Some((run, why)) => {
                 let call = s.calls[k].rid;
                 effects.push(Effect::CancelCertificate { rid: call, run });
-                log.push(LogEntry::Uncertified { call, run, why, late: false });
+                if misses(&s.calls[k], s.config.certify_all) {
+                    log.push(LogEntry::Missed { call });
+                } else {
+                    log.push(LogEntry::Uncertified { call, run, why, late: false });
+                }
                 let before = s.calls.len();
                 not_certified(s, k, Outcome::Unchecked, now, effects);
                 // It stays for what its Race still has.
@@ -1889,7 +1919,7 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
                             None => {}
                         }
                     }
-                    answer_or_certify(&mut s, call, outcome, now, &mut effects);
+                    answer_or_certify(&mut s, call, outcome, now, true, &mut effects);
                     log.push(LogEntry::Lost { call: rid, outcome });
                     Step { state: s, effects, action: TlaAction::CacheHit, log }
                 }

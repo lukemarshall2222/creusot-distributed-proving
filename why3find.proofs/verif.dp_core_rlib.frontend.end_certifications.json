@@ -7,6 +7,7 @@
       "vc_end_past": { "prover": "alt-ergo", "time": 0.017 },
       "vc_index_Vec_Call_Global": { "prover": "alt-ergo", "time": 0.013 },
       "vc_len_Call": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_misses": { "prover": "alt-ergo", "time": 0.017 },
       "vc_not_certified": { "prover": "alt-ergo", "time": 0.018 },
       "vc_overdue_of": { "prover": "alt-ergo", "time": 0.014 },
       "vc_push_Effect": { "prover": "alt-ergo", "time": 0.016 },

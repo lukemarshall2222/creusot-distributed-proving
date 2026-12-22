@@ -278,12 +278,12 @@ fn turn(session: &mut Session<SimEnv, Scripted>, dir: &std::path::Path) {
 }
 
 /// A Lock_File that pins the simulated solver binaries.
-fn lock(certify: bool) -> (LockFile, hash::Hash) {
+fn lock(certify: bool, checker: bool) -> (LockFile, hash::Hash) {
     let mut text = String::new();
     // With certification the solvers are pinned, but not as
     // Unpatched_Solvers, and the checker and its signature are pinned.
     let kind = if certify { "sharing-solver" } else { "unpatched-solver" };
-    if certify {
+    if checker {
         for (name, kind) in [("ethos", "checker"), ("cpc-signature", "checker-signature")] {
             text.push_str(&format!(
                 "[[tool]]\nname = \"{name}\"\nversion = \"1\"\nkind = \"{kind}\"\n\n\
@@ -350,6 +350,9 @@ pub struct Setup {
     /// Certification is on, and no solver is an Unpatched_Solver: every
     /// reported proof needs a certificate.
     pub certify: bool,
+    /// Certify-all mode (R5.5): certification is on, and every reported
+    /// proof needs a certificate, also that of an Unpatched_Solver.
+    pub certify_all: bool,
     /// The time from the start of a certification to its proof deadline, and
     /// from there to its certification deadline; zero: no such deadline.
     pub cert_limits: (u64, u64),
@@ -391,6 +394,7 @@ impl Setup {
             other_prints: BTreeMap::new(),
             offered: vec![PROVER.into(), OTHER_PROVER.into()],
             certify: false,
+            certify_all: false,
             cert_limits: (0, 0),
             local_member: false,
             cache: false,
@@ -578,7 +582,7 @@ impl Cluster {
     /// The machines, before any of them took a turn.
     fn build(seed: u64, faults: Faults, workers: u32, strangers: u32, script: Vec<Call>, setup: Setup) -> Cluster {
         let Setup {
-            seeds, speeds, portfolio, hard_after, max_open, race_limit, first_pass_on_cluster, fast, other_prints, offered, certify, cert_limits, local_member, cache,
+            seeds, speeds, portfolio, hard_after, max_open, race_limit, first_pass_on_cluster, fast, other_prints, offered, certify, certify_all, cert_limits, local_member, cache,
             fallback_unresolved, stop_on_invalid, fast_budget, goal_limit, traced, kept, second,
         } = setup;
         // P1.6.15, for the configuration of this run.
@@ -605,7 +609,7 @@ impl Cluster {
         let mut traces = traces::Run::begin(traced, kept);
         let coordinator =
             Some(coordinator_shell(&world, &registry, Some(dir.join("coordinator.state")), traces.as_mut()));
-        let (lock, lock_hash) = lock(certify);
+        let (lock, lock_hash) = lock(certify, certify || certify_all);
         // Every member has options of its own, and every second one a
         // pipeline: the Jobs have to carry them.
         let members: Vec<session::Member> = portfolio
@@ -656,7 +660,7 @@ impl Cluster {
             stop_on_invalid,
             fast_budget: fast_budget.map(Duration::from_micros),
             local_racer: local_member,
-            certification: certify.then(|| session::Certification {
+            certification: (certify || certify_all).then(|| session::Certification {
                 ethos: "ethos".into(),
                 entry: {
                     let document = include_bytes!("../../docs/tcb.toml");
@@ -669,7 +673,7 @@ impl Cluster {
                 proof_limit: 1 << 20,
                 rules: std::sync::Arc::new([dp_testkit::sim::SCRIPTED_RULE.to_string()].into()),
             }),
-            certify_all: false,
+            certify_all,
             cert_limits: (Duration::from_micros(cert_limits.0), Duration::from_micros(cert_limits.1)),
             export: None,
             export_index: None,

@@ -248,6 +248,169 @@ fn a_changed_or_missing_certificate_is_not_confirmed() {
     fs::remove_dir_all(dir).unwrap();
 }
 
+/// Puts `certificate` into the store as an entry of its own, whole and
+/// with its own content hash, and names it in the entry of `Arith.Easy`.
+fn restore_as(dir: &std::path::Path, certificate: &dp_cert::Certificate) {
+    let content = certificate
+        .store(&dir.join(".dp-certs"), &mut |entry, files| {
+            fs::create_dir_all(entry)?;
+            files.iter().try_for_each(|(name, bytes)| fs::write(entry.join(name), bytes))
+        })
+        .unwrap();
+    edit(dir, |file| {
+        let mut entry = member(&file["proofs"]["Arith"]["Easy"]);
+        entry.certificate = Some(content);
+        file["proofs"]["Arith"]["Easy"]["dp"] = entry.to_member().into();
+    });
+}
+
+/// Property 31, certified part (R7.6 criterion 4, R5.4 criteria 8 and 9):
+/// a certified Verdict is confirmed from the entry that its content hash
+/// names, and from nothing else. Every file of the entry changed or gone
+/// is a hash mismatch; a content hash that names no entry is a failure;
+/// and an entry that is whole under its own content hash, and is not the
+/// one that the Session stored, is checked for what it is: another
+/// option list, a run that is no acceptance, another checker, and the
+/// proof of another Goal confirm nothing.
+// P-ID: P7.6.4, P5.4.8, P5.4.3
+#[test]
+fn every_change_to_a_certified_entry_or_its_certificate_is_found() {
+    let Some(e) = env() else { return };
+    let Some((dir, lock)) = certified_session(&e, "tampered-entry") else { return };
+    let store = dir.join(".dp-certs");
+    let untouched = fs::read(proof_path(&dir)).unwrap();
+    let file: Value = serde_json::from_slice(&untouched).unwrap();
+    let content = member(&file["proofs"]["Arith"]["Easy"]).certificate.expect("Easy is certified");
+    let entry = store.join(content.to_hex());
+    let stored = dp_cert::Certificate::load(&store, content).unwrap();
+    let not_confirmed = |what: &str, word: &str, reason: &str| {
+        let (status, report) = replay(&e, &dir, &lock);
+        assert_eq!(status, Some(1), "{what}: {report}");
+        let line = format!("{word} arith.mlw Arith.Easy []: {reason}");
+        assert!(report.contains(&line), "{what}: {report}");
+        assert!(!report.contains("confirmed arith.mlw Arith.Easy [] certificate"), "{what}: {report}");
+    };
+    let confirmed = |what: &str| {
+        let (status, report) = replay(&e, &dir, &lock);
+        assert_eq!(status, Some(0), "{what}: {report}");
+        assert!(report.contains("confirmed arith.mlw Arith.Easy [] certificate"), "{what}: {report}");
+    };
+    confirmed("the Session's own files");
+
+    // Each file of the entry: one more byte, one byte less, and gone.
+    for name in ["goal", "proof", "check", "manifest"] {
+        let saved = fs::read(entry.join(name)).unwrap();
+        let mut longer = saved.clone();
+        longer.push(b'\n');
+        for (what, bytes) in [("longer", Some(longer)), ("shorter", Some(saved[..saved.len() - 1].to_vec())), ("gone", None)] {
+            match bytes {
+                Some(bytes) => fs::write(entry.join(name), bytes).unwrap(),
+                None => fs::remove_file(entry.join(name)).unwrap(),
+            }
+            not_confirmed(&format!("{name} {what}"), "hash-mismatch", "the certificate entry is damaged");
+            fs::write(entry.join(name), &saved).unwrap();
+        }
+    }
+    confirmed("every file as it was");
+
+    // The files of the entry of another Goal, whole, in the place of this
+    // one: the manifest there does not have this content hash.
+    let other = certificates(&file["proofs"]["Arith"]["Mixed"]).into_iter().find(|c| *c != content).expect("a part of Mixed has a certificate of its own");
+    let other = dp_cert::Certificate::load(&store, other).unwrap();
+    for (name, bytes) in other.files() {
+        fs::write(entry.join(name), bytes).unwrap();
+    }
+    not_confirmed("the files of another entry", "hash-mismatch", "the certificate entry is damaged");
+    for (name, bytes) in stored.files() {
+        fs::write(entry.join(name), bytes).unwrap();
+    }
+    confirmed("the entry as it was");
+
+    // A changed content hash in the proof file names no entry: every
+    // single byte of it, changed.
+    for byte in [0, 13, 31] {
+        edit(&dir, |file| {
+            let mut entry = member(&file["proofs"]["Arith"]["Easy"]);
+            let mut changed = content;
+            changed.0[byte] ^= 1;
+            entry.certificate = Some(changed);
+            file["proofs"]["Arith"]["Easy"]["dp"] = entry.to_member().into();
+        });
+        not_confirmed("a changed content hash", "failed", "the certificate entry is missing from the Certificate_Store");
+    }
+    // A certified entry that names none.
+    edit(&dir, |file| {
+        let mut entry = member(&file["proofs"]["Arith"]["Easy"]);
+        entry.certificate = None;
+        // The member may refuse to print such an entry; the text is changed.
+        let text = file["proofs"]["Arith"]["Easy"]["dp"].as_str().unwrap().to_string();
+        let without = entry.to_member();
+        file["proofs"]["Arith"]["Easy"]["dp"] = if without == text { text.into() } else { without.into() };
+    });
+    let (status, report) = replay(&e, &dir, &lock);
+    assert_eq!(status, Some(1), "no certificate named: {report}");
+    assert!(!report.contains("confirmed arith.mlw Arith.Easy []"), "{report}");
+    fs::write(proof_path(&dir), &untouched).unwrap();
+
+    // The entry alone is gone, and the others are still there.
+    let kept: Vec<(&str, Vec<u8>)> = stored.files().into_iter().collect();
+    for (name, _) in &kept {
+        fs::remove_file(entry.join(name)).unwrap();
+    }
+    fs::remove_dir(&entry).unwrap();
+    not_confirmed("the entry is gone", "failed", "the certificate entry is missing from the Certificate_Store");
+    restore_as(&dir, &stored);
+    confirmed("the entry stored again");
+
+    // Entries that are whole under their own content hashes.
+    let mut options = stored.clone();
+    options.check.options.pop();
+    restore_as(&dir, &options);
+    not_confirmed("an option less", "failed", "option mismatch");
+    let mut options = stored.clone();
+    options.check.options.push("--no-reference".into());
+    restore_as(&dir, &options);
+    not_confirmed("an option more", "failed", "option mismatch");
+    let mut trusting = stored.clone();
+    trusting.check.outcome = dp_cert::CheckerOutcome::AcceptWithTrustSteps;
+    restore_as(&dir, &trusting);
+    not_confirmed("trust steps", "failed", "the stored checker run is no acceptance");
+    let mut rejected = stored.clone();
+    rejected.check.outcome = dp_cert::CheckerOutcome::Reject;
+    restore_as(&dir, &rejected);
+    not_confirmed("a rejection", "failed", "the stored checker run is no acceptance");
+    let mut binary = stored.clone();
+    binary.check.binary_hash.0[0] ^= 1;
+    restore_as(&dir, &binary);
+    not_confirmed("another checker", "binary-mismatch", "the certificate was checked with another checker");
+    let mut signature = stored.clone();
+    signature.check.signature_hash.0[31] ^= 1;
+    restore_as(&dir, &signature);
+    not_confirmed("another signature", "binary-mismatch", "the certificate was checked with another checker");
+    // The proof of another Goal with the record of an acceptance: the
+    // checker runs again here and has the say.
+    let mut proof = stored.clone();
+    proof.proof = other.proof.clone();
+    restore_as(&dir, &proof);
+    let (status, report) = replay(&e, &dir, &lock);
+    assert_eq!(status, Some(1), "{report}");
+    assert!(report.contains("failed arith.mlw Arith.Easy []: "), "{report}");
+    // The Goal of another entry: not the Goal as printed here.
+    let mut goal = stored.clone();
+    goal.goal = other.goal.clone();
+    restore_as(&dir, &goal);
+    not_confirmed("another goal", "hash-mismatch", "the certificate is not for the Goal as printed here");
+    let mut task = stored.clone();
+    task.task_hash.0[5] ^= 1;
+    restore_as(&dir, &task);
+    not_confirmed("another Task_Hash", "hash-mismatch", "the certificate is not for the Goal as printed here");
+
+    // With the Session's own entry named again, the Verdict is confirmed.
+    restore_as(&dir, &stored);
+    confirmed("the stored entry named again");
+    fs::remove_dir_all(dir).unwrap();
+}
+
 /// R7.6 criterion 5: a proved-standalone Verdict rests on no import. An
 /// entry that records another import set is not confirmed, although the
 /// solver would prove the Goal.

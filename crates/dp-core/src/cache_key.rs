@@ -1,7 +1,8 @@
 //! The Result_Cache key and the checks of a cache entry (R7.5).
 //!
 //! The lookup fields of a run description are encoded as a list of atoms:
-//! every field at a fixed position, and the option list after its length.
+//! every field at a fixed position, the option list after its length, and
+//! the list of checker identities after its own.
 //! The shell prints that list as a canonical S-expression, whose atoms are
 //! length-prefixed, and hashes it; it also stores the list with the entry,
 //! so that a lookup compares the stored fields themselves and not only the
@@ -18,9 +19,7 @@ pub enum Atom {
     Num(u64),
 }
 
-/// The lookup fields of a run description (R7.5 criterion 1). Checker
-/// identities are not here yet: no run description of this build may need
-/// certification and be proof-labelled.
+/// The lookup fields of a run description (R7.5 criterion 1).
 #[derive(Clone, Debug, PartialEq, Eq, DeepModel)]
 pub struct LookupFields {
     /// The why3find goal path, in canonical form.
@@ -37,6 +36,20 @@ pub struct LookupFields {
     pub micros: u64,
     pub import_mark: bool,
     pub options: Vec<Vec<u8>>,
+    /// The identities of the pinned Certificate_Checkers, one for each
+    /// Checkable_Proof_Format, for a run description that may need
+    /// certification ([`may_need_certification`]); empty for every other.
+    /// One identity is the canonical form of the checker's name, version,
+    /// binary hash and option list, which the shell prints.
+    pub checkers: Vec<Vec<u8>>,
+}
+
+/// A run description may need certification when it has the import mark,
+/// or names a prover and version for which the Lock_File lists no
+/// Unpatched_Solver (R7.5). The certify-all setting has no say (P7.5.9).
+#[ensures(result == (import_mark || !unpatched_listed))]
+pub fn may_need_certification(import_mark: bool, unpatched_listed: bool) -> bool {
+    import_mark || !unpatched_listed
 }
 
 /// Number of atoms before the option list.
@@ -46,7 +59,7 @@ pub const FIXED: usize = 14;
 #[logic(open)]
 pub fn encodes(e: Seq<Atom>, f: LookupFields) -> bool {
     pearlite! {
-        e.len() == 14 + f.options@.len()
+        e.len() == 15 + f.options@.len() + f.checkers@.len()
         && (match e[0] { Atom::Bytes(b) => b@ == f.goal_path@, _ => false })
         && e[1] == Atom::Num(f.task_hash.w0)
         && e[2] == Atom::Num(f.task_hash.w1)
@@ -65,6 +78,9 @@ pub fn encodes(e: Seq<Atom>, f: LookupFields) -> bool {
         && (match e[13] { Atom::Num(n) => n@ == f.options@.len(), _ => false })
         && (forall<i> 0 <= i && i < f.options@.len() ==>
             match e[14 + i] { Atom::Bytes(b) => b@ == f.options[i]@, _ => false })
+        && (match e[14 + f.options@.len()] { Atom::Num(n) => n@ == f.checkers@.len(), _ => false })
+        && (forall<i> 0 <= i && i < f.checkers@.len() ==>
+            match e[15 + f.options@.len() + i] { Atom::Bytes(b) => b@ == f.checkers[i]@, _ => false })
     }
 }
 
@@ -83,6 +99,8 @@ pub fn same_fields(a: LookupFields, b: LookupFields) -> bool {
         && a.import_mark == b.import_mark
         && a.options@.len() == b.options@.len()
         && (forall<i> 0 <= i && i < a.options@.len() ==> a.options[i]@ == b.options[i]@)
+        && a.checkers@.len() == b.checkers@.len()
+        && (forall<i> 0 <= i && i < a.checkers@.len() ==> a.checkers[i]@ == b.checkers[i]@)
     }
 }
 
@@ -119,6 +137,7 @@ fn copy(v: &Vec<u8>) -> Vec<u8> {
 
 /// Encodes the lookup fields of a run description.
 #[requires(f.options@.len() < 1_000_000)]
+#[requires(f.checkers@.len() < 1_000_000)]
 #[ensures(encodes(result@, *f))]
 pub fn encode_key(f: &LookupFields) -> Vec<Atom> {
     let mut e = Vec::new();
@@ -153,6 +172,18 @@ pub fn encode_key(f: &LookupFields) -> Vec<Atom> {
         match e[14 + j] { Atom::Bytes(b) => b@ == f.options[j]@, _ => false })]
     while i < f.options.len() {
         e.push(Atom::Bytes(copy(&f.options[i])));
+        i += 1;
+    }
+    e.push(Atom::Num(f.checkers.len() as u64));
+    let _options = snapshot! { e };
+    let mut i = 0;
+    #[invariant(i@ <= f.checkers@.len())]
+    #[invariant(e@.len() == 15 + f.options@.len() + i@)]
+    #[invariant(forall<j> 0 <= j && j < 15 + f.options@.len() ==> e[j] == _options[j])]
+    #[invariant(forall<j> 0 <= j && j < i@ ==>
+        match e[15 + f.options@.len() + j] { Atom::Bytes(b) => b@ == f.checkers[j]@, _ => false })]
+    while i < f.checkers.len() {
+        e.push(Atom::Bytes(copy(&f.checkers[i])));
         i += 1;
     }
     e

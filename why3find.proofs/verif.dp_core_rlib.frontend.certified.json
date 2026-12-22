@@ -17,6 +17,7 @@
       "vc_index_Vec_Call_Global": { "prover": "alt-ergo", "time": 0.014 },
       "vc_index_mut_Vec_Call_Global": { "prover": "alt-ergo", "time": 0.017 },
       "vc_label_awaiting": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_misses": { "prover": "alt-ergo", "time": 0.016 },
       "vc_new_Effect": { "prover": "alt-ergo", "time": 0.012 },
       "vc_new_LogEntry": { "prover": "alt-ergo", "time": 0.016 },
       "vc_not_certified": { "prover": "alt-ergo", "time": 0.017 },

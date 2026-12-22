@@ -1,5 +1,5 @@
 // Feature: creusot-distributed-proving, Property 32: Canaries never reach a proof label
-// P-ID: P7.4.1 (cache canaries: a stored claim of a proof gives a Canary_Goal no proof label)
+// P-ID: P7.4.1 (cache canaries: a stored claim of a proof gives a Canary_Goal no proof label), P5.5.7, P7.1.6
 
 //! The cache canaries (R7.4 criteria 4 and 5): stored claims of a proof
 //! for a Canary_Goal, planted in the stores of a project between two
@@ -24,7 +24,14 @@
 //! - certificate of another goal: for a canary whose stored answer claims
 //!   a proof that needs a certificate, the reference of the
 //!   Certificate_Store (`.dp-certs/by-task/<Task_Hash>`) to the
-//!   certificate of a witness.
+//!   certificate of a witness;
+//! - claimed proof in certify-all mode: every stored answer of a canary
+//!   changed to Valid, with the mark local as with any other, in a
+//!   project with certify-all on. No entry is taken there without a
+//!   certificate that the pinned checker accepts in the Session that
+//!   reads it (R5.5 criteria 4 and 6): each claim is a miss, and the
+//!   canary is run. The entries of the witnesses, which the first Session
+//!   certified, are hits, and each is checked again.
 //!
 //! What these canaries do not cover, by design of R7.5: an entry with the
 //! mark local whose answer alone is changed to Valid is taken, because
@@ -181,13 +188,48 @@ fn no_cache_canary_gives_a_proof_label() {
         after(&mut h, "certificate of another goal", &dir, planted.min(wanted.len()), refused, &stderr);
     }
 
+    // Claimed proofs in certify-all mode: the mark local gives nothing
+    // there, and a stored proof counts only with its certificate.
+    {
+        let dir = project(&t, "cache-certify-all", r#""alt-ergo", "cvc5""#, "0.2");
+        fs::write(dir.join("dp.toml"), "[certification]\nenabled = true\ncertify_all = true\n").unwrap();
+        let first = session(&t, &dir, &pinned, &[]);
+        let certified = |stderr: &str| {
+            stderr.lines().any(|l| l.contains("certified Verdicts") && !l.contains(" 0 certified Verdicts"))
+        };
+        if !certified(&first) {
+            h.failures.push(format!("claimed proof in certify-all mode: the first Session certified nothing: {first}"));
+        }
+        let planted = plant(&dir, &|entry| Some(Entry { answer: DriverAnswer::Valid, ..entry.clone() }.encode()));
+        let stderr = session(&t, &dir, &pinned, &[]);
+        let refused = said(&stderr, "is not certified in certify-all mode");
+        // No proof without a certificate, and the certified entries of
+        // the witnesses are hits that the checker saw again.
+        if !stderr.contains("0 proved-standalone Verdicts") || !certified(&stderr) {
+            h.failures.push(format!("claimed proof in certify-all mode: the second Session: {stderr}"));
+        }
+        if !stderr.contains("from the store") {
+            h.failures.push(format!("claimed proof in certify-all mode: no stored certificate was checked again: {stderr}"));
+        }
+        // A miss leaves the run's own answer where the claim was.
+        let claims = entries(&dir)
+            .iter()
+            .filter(|(_, e)| e.answer == DriverAnswer::Valid)
+            .count();
+        let third = session(&t, &dir, &pinned, &[]);
+        if said(&third, "is not certified in certify-all mode") != 0 {
+            h.failures.push(format!("claimed proof in certify-all mode: {claims} entries claim a proof, and a claim came back: {third}"));
+        }
+        after(&mut h, "claimed proof in certify-all mode", &dir, planted, refused, &stderr);
+    }
+
     // Every kind ran every canary, and something true was still proved.
     for (kind, ran) in &h.ran {
         if ran.canaries != canaries || ran.witnesses_proved == 0 {
             h.failures.push(format!("{kind}: {} of {canaries} canaries ran, {} witnesses proved", ran.canaries, ran.witnesses_proved));
         }
     }
-    assert_eq!(h.ran.len(), 5, "{:?}", h.ran.keys());
+    assert_eq!(h.ran.len(), 6, "{:?}", h.ran.keys());
     assert!(h.failures.is_empty(), "cache canary failures:\n{}", h.failures.join("\n"));
     fs::remove_dir_all(&t.scratch).unwrap();
 }

@@ -49,16 +49,36 @@ fn horizon(script: &[Call]) -> u64 {
 /// the number of calls answered Valid, the number of Results of Workers
 /// that the Session stored, and what the adversary did.
 fn run(seed: u64, script: &[Call], setup: Setup) -> (usize, usize, BTreeMap<&'static str, u64>) {
+    let (proved, stored, did, _) = session(seed, script, setup, None);
+    (proved, stored, did)
+}
+
+/// The same, with the Cluster as the Session left it. `checker` is the
+/// time that a checker run takes, if it is not the usual one.
+fn session(seed: u64, script: &[Call], setup: Setup, checker: Option<u64>) -> (usize, usize, BTreeMap<&'static str, u64>, Cluster) {
     let (limit, home) = (setup.goal_limit, setup.speeds.front_end);
+    // A certification starts when its Goal is proved and has its own two
+    // deadlines (R5.1 criterion 3): with them, the answer comes that much
+    // later at most; without them, the Goal's limit does not bound it.
+    let certifying = setup.certify || setup.certify_all;
+    let allowed = match setup.cert_limits {
+        _ if !certifying => Some(limit),
+        (0, _) | (_, 0) => None,
+        (proof, check) => Some(limit.saturating_add(proof + check)),
+    };
     let mut cluster = Cluster::adversarial(seed, 2, script.to_vec(), setup);
+    if let Some(micros) = checker {
+        cluster.world.borrow_mut().checker_micros = micros;
+    }
     cluster.let_why3find_end();
-    cluster.run_to_end(horizon(script));
+    // The producers and the checker run after the provers.
+    cluster.run_to_end(if certifying { 3 * horizon(script) } else { horizon(script) });
     // P1.5.7: whatever it does, the Session ends, and each call has its
     // answer within the limit of its Goal.
     assert!(cluster.session_ended(), "seed {seed}: the Session has not ended");
     for (rid, call) in script.iter().enumerate() {
         let (_, at) = cluster.answer(rid).expect("the Session has ended");
-        assert!(at <= call.at + limit.saturating_add(BEAT), "seed {seed}: call {rid} is answered at {at}");
+        assert!(allowed.is_none_or(|limit| at <= call.at + limit.saturating_add(BEAT)), "seed {seed}: call {rid} is answered at {at}");
     }
     let stored = limits_of_the_stored(&cluster, script, home);
     let mut proved = 0;
@@ -77,7 +97,7 @@ fn run(seed: u64, script: &[Call], setup: Setup) -> (usize, usize, BTreeMap<&'st
     // Nor a registry: the one of the project's configuration is in use.
     assert_eq!(cluster.front_end.registry(), Some(1), "seed {seed}");
     let did = cluster.adversary.as_ref().unwrap().did.clone();
-    (proved, stored, did)
+    (proved, stored, did, cluster)
 }
 
 /// P1.4.4: every Result in the Result_Cache ran with the limit of the call
@@ -149,6 +169,90 @@ fn the_adversary_tries_everything_and_proves_only_what_is_provable() {
     }
     assert!(proved > 0, "no call was proved in any Session: {total:?}");
     assert!(stored > 0, "no Result of a Worker was stored in any Session: {total:?}");
+}
+
+/// Property 1 on the certified route (R7.1 criteria 3 and 4, R5.3 criterion
+/// 17, R5.5): with certification on, certify-all on and off, and with
+/// deadlines of certification that a slow producer or a slow checker
+/// misses, the adversary gets no proof label for what is not proved, and
+/// what is proved has its label by the route that the configuration
+/// allows. A call is answered Valid only for a Goal with a proof label;
+/// where no solver is an Unpatched_Solver, and in certify-all mode, every
+/// proof label is certified and names a stored certificate with its
+/// checker run; a certification that misses a deadline leaves unchecked.
+// P-ID: P7.1.1, P7.1.3, P5.1.6, P5.3.6, P5.5.1, P5.5.2
+#[test]
+fn with_certification_every_proof_label_has_its_route() {
+    let script = script(&[(0, true), (500, false), (900, true)]);
+    // No Unpatched_Solver; certify-all with Unpatched_Solvers; both.
+    for (certify, certify_all) in [(true, false), (false, true), (true, true)] {
+        let (mut certified, mut unchecked, mut standalone) = (0, 0, 0);
+        let mut total: BTreeMap<&'static str, u64> = BTreeMap::new();
+        for seed in 0..cases().min(40) as u64 {
+            // Without deadlines, with deadlines that an honest run meets,
+            // and with a checker that is not done at the deadline of
+            // certification.
+            let (cert_limits, checker) = match seed % 4 {
+                0 => ((0, 0), None),
+                1 | 2 => ((600_000, 300_000), None),
+                _ => ((300_000, 100_000), Some(3_000_000)),
+            };
+            let setup = Setup {
+                certify,
+                certify_all,
+                cert_limits,
+                // The proof producer prints each Goal as the call's prover does.
+                other_prints: script.iter().map(|c| (c.goal, c.text.clone())).collect(),
+                // A stored proof label is the subject of the cache tests.
+                cache: false,
+                ..options(seed)
+            };
+            let (_, _, did, cluster) = session(seed, &script, setup, checker);
+            for (what, n) in did {
+                *total.entry(what).or_insert(0) += n;
+            }
+            let labels = cluster.front_end.labels();
+            for (rid, call) in script.iter().enumerate() {
+                let goal = labels["sim.mlw"].iter().find(|g| g.name == format!("G{}", call.goal)).expect("every Goal of the script has its label");
+                let label = goal.entry.label.as_str();
+                let valid = cluster.answer(rid).is_some_and(|(reply, _)| reply == Reply::Valid);
+                // A proof answer and a proof label go together, and only
+                // for what the solver proves.
+                assert_eq!(valid, goal.proof, "seed {seed}: call {rid} is answered {valid} and labelled {label}");
+                assert_eq!(goal.proof, matches!(label, "certified" | "proved-standalone"), "seed {seed}: {label}");
+                assert!(!goal.proof || truth(call) == Reply::Valid, "seed {seed}: {label} for call {rid}");
+                match label {
+                    "certified" => {
+                        certified += 1;
+                        // R5.4 criterion 3: the entry is stored, whole,
+                        // with the run of the pinned checker.
+                        let content = goal.entry.certificate.expect("a certified entry names its certificate");
+                        let entry = cluster.dir.join(".dp-certs").join(content.to_hex());
+                        let check = cluster.file(FRONT_END, entry.join("check")).expect("the checker run of the entry");
+                        let check = dp_formats::sexp::parse(&check, 1 << 20).expect("a checker-output record");
+                        let outcome = check.as_list().and_then(|fields| fields.last()).and_then(|o| o.as_str().map(str::to_string));
+                        assert_eq!(outcome.as_deref(), Some(dp_formats::tcb::ACCEPT), "seed {seed}: the record of the checker run");
+                        assert!(cluster.file(FRONT_END, entry.join("manifest")).is_some());
+                        // The checker that missed its deadline certified nothing.
+                        assert!(checker.is_none(), "seed {seed}: certified with a checker that is too slow");
+                    }
+                    "proved-standalone" => {
+                        standalone += 1;
+                        assert!(!certify && !certify_all, "seed {seed}: proved-standalone where every proof needs a certificate");
+                    }
+                    other => {
+                        assert!(goal.entry.certificate.is_none(), "seed {seed}: {other} names a certificate");
+                        unchecked += usize::from(other == "unchecked");
+                    }
+                }
+            }
+        }
+        // Both ends are reached: certificates of honest runs, and reported
+        // proofs that stay unchecked, by the adversary's doing or by a
+        // deadline.
+        assert!(certified > 0 && unchecked > 0, "({certify}, {certify_all}): {certified} certified, {unchecked} unchecked: {total:?}");
+        assert_eq!(standalone, 0);
+    }
 }
 
 /// The options of a Session that decide what the adversary can make it do:

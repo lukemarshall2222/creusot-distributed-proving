@@ -82,6 +82,11 @@ kind = "decision"
 decides = "the Cache_Key of a run (R7.5)"
 
 [[function]]
+path = "cache_key::may_need_certification"
+kind = "decision"
+decides = "whether the pinned checker identities are lookup fields of a run (R7.5)"
+
+[[function]]
 path = "cache_key::lookup_ok"
 kind = "decision"
 decides = "whether a stored entry is for the wanted run (R7.5)"

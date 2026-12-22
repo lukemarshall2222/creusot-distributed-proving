@@ -517,13 +517,20 @@ fn certifying(f: &CheckFacts) -> bool {
         && f.no_hole
 }
 
-fn session_config(certify: bool, certify_all: bool, local_jobs: u64, seeds: u64, policies: (bool, bool)) -> frontend::Config {
+fn session_config(
+    certify: bool,
+    certify_all: bool,
+    local_jobs: u64,
+    seeds: u64,
+    policies: (bool, bool),
+    limits: (u64, u64),
+) -> frontend::Config {
     frontend::Config {
         local_jobs,
         seeds, portfolio: 0, hardness: dp_core::race::HardnessRule::EveryEscalated, max_open: usize::MAX, race_limit: 0,
         fast_remote: false,
         certify,
-        cert_limits: dp_core::certification::Limits { proof: 0, check: 0 },
+        cert_limits: dp_core::certification::Limits { proof: limits.0, check: limits.1 },
         local_racer: false,
         job_margin: 10,
         goal_limit: 0,
@@ -560,6 +567,9 @@ struct Routes {
     sent_to_certify: u64,
     /// A checker run that certified nothing.
     not_certified: u64,
+    /// A certification that the machine gave up at one of its deadlines
+    /// (R5.1 criteria 3 and 6, R5.3 criterion 6).
+    late: u64,
 }
 
 /// Runs a Session and checks, at every step, that a proof label has one of
@@ -572,8 +582,12 @@ fn check_session(
     seeds: u64,
     // The fallback `unresolved` and the invalid-answer policy `stop`.
     policies: (bool, bool),
+    // The time limits of a certification (R5.1): from its start to the
+    // proof deadline, and from there to the certification deadline; zero
+    // is no limit.
+    limits: (u64, u64),
 ) -> Result<Routes, TestCaseError> {
-    let cfg = session_config(certify, certify_all, local_jobs, seeds, policies);
+    let cfg = session_config(certify, certify_all, local_jobs, seeds, policies, limits);
     let mut state = FrontEnd::init(&cfg);
     let mut routes = Routes::default();
     for input in inputs {
@@ -638,10 +652,12 @@ fn check_session(
                 // on a call that was waiting for its certificate.
                 Label::Certified => {
                     prop_assert!(certify, "certified with certification off");
-                    let Input::Certificate { rid, run, facts, .. } = input else {
+                    let Input::Certificate { now, rid, run, facts } = input else {
                         return Err(TestCaseError::fail(format!("certified recorded on {input:?}")));
                     };
                     prop_assert!(certifying(facts), "certified without every fact of the check: {:?}", facts);
+                    // R5.3 criterion 17: by the certification deadline.
+                    prop_assert!(cert(*rid).is_some_and(|c| *now <= c.by.label), "certified after the certification deadline");
                     prop_assert!(matches!(place(*rid), Some(Place::Certifying | Place::Remote)));
                     prop_assert!(cert(*rid).is_some_and(|c| c.run == *run && c.proved));
                     prop_assert_eq!(goal(*rid), Some(verdict.goal));
@@ -663,7 +679,7 @@ fn check_session(
         // A Result that needs certification gets nothing but certified,
         // checked-incomplete or unchecked (R7.1 criterion 4): the checker
         // run that does not certify answers with no proof.
-        if let Input::Certificate { rid, run, facts, .. } = input {
+        if let Input::Certificate { now, rid, run, facts } = input {
             // (A Session that has ended discards everything, a checker
             // run that was still under way included.)
             let late = matches!(out.log[..], [dp_core::machine::LogEntry::Late { .. }]);
@@ -674,8 +690,10 @@ fn check_session(
             } else if out.action == dp_core::trace::TlaAction::Certificate {
                 let cert = cert(*rid).expect("a certification that went on");
                 prop_assert_eq!(cert.run, *run);
-                // Only with proofs that came in time.
-                let certifies = certifying(facts) && cert.proved;
+                // Only with proofs that came in time, and with the
+                // checker's outcome by the certification deadline.
+                let in_time = *now <= cert.by.label;
+                let certifies = certifying(facts) && cert.proved && in_time;
                 prop_assert_eq!(valid.contains(rid), certifies);
                 if !certifies {
                     prop_assert!(new.is_empty());
@@ -685,6 +703,13 @@ fn check_session(
                 prop_assert!(new.is_empty() && valid.is_empty(), "a checker run for a call that awaits none had an effect");
             }
         }
+        // A certification that is given up at a deadline gives no label
+        // and no proof answer in that step.
+        let overdue = out.log.iter().filter(|l| matches!(l, dp_core::machine::LogEntry::Uncertified { .. })).count() as u64;
+        if overdue > 0 {
+            prop_assert!(new.is_empty() && valid.is_empty(), "a deadline of certification gave a proof label");
+        }
+        routes.late += overdue;
         let asked = out.effects.iter().filter(|e| matches!(e, Effect::Certify { .. })).count() as u64;
         routes.sent_to_certify += asked;
         // Certification is asked for only where it is on.
@@ -721,6 +746,7 @@ proptest! {
         e in evidence(),
         facts in check_facts(),
         policies in any::<(bool, bool)>(),
+        limits in prop_oneof![Just((0u64, 0u64)), (0u64..6, 0u64..6), (0u64..40, 0u64..40)],
     ) {
         // The labelling functions, on any Result and any checker run.
         for all in [false, true] {
@@ -741,7 +767,7 @@ proptest! {
         ));
         // A Session. Certify-all needs certification to be on (validate_config).
         let certify = certify || certify_all;
-        check_session(&inputs, certify, certify_all, local_jobs, seeds, policies)?;
+        check_session(&inputs, certify, certify_all, local_jobs, seeds, policies, limits)?;
     }
 }
 
@@ -755,6 +781,7 @@ fn the_generated_sessions_take_every_route() {
     let mut legacy = Routes::default();
     let mut certifying_sessions = Routes::default();
     let mut all = Routes::default();
+    let mut delayed = Routes::default();
     let add = |total: &mut Routes, r: Routes| {
         total.standalone_local += r.standalone_local;
         total.standalone_remote += r.standalone_remote;
@@ -766,9 +793,19 @@ fn the_generated_sessions_take_every_route() {
     for i in 0..1500u64 {
         let inputs = full_session().new_tree(&mut runner).unwrap().current();
         let (local_jobs, seeds) = (1 + i % 2, 1 + i % 3);
-        add(&mut legacy, check_session(&inputs, false, false, local_jobs, seeds, (i % 5 == 0, i % 7 == 0)).unwrap());
-        add(&mut certifying_sessions, check_session(&inputs, true, false, local_jobs, seeds, (i % 5 == 0, i % 7 == 0)).unwrap());
-        add(&mut all, check_session(&inputs, true, true, local_jobs, seeds, (i % 5 == 0, i % 7 == 0)).unwrap());
+        let policies = (i % 5 == 0, i % 7 == 0);
+        add(&mut legacy, check_session(&inputs, false, false, local_jobs, seeds, policies, (0, 0)).unwrap());
+        add(&mut certifying_sessions, check_session(&inputs, true, false, local_jobs, seeds, policies, (0, 0)).unwrap());
+        add(&mut all, check_session(&inputs, true, true, local_jobs, seeds, policies, (0, 0)).unwrap());
+        // The same Sessions with deadlines of certification, certify-all
+        // off and on: delays take proof labels away and give none.
+        for (certify_all, limits) in [(false, (3 + i % 9, 2 + i % 5)), (true, (2 + i % 7, 1 + i % 4))] {
+            let with = check_session(&inputs, true, certify_all, local_jobs, seeds, policies, limits).unwrap();
+            delayed.certified += with.certified;
+            delayed.late += with.late;
+            delayed.not_certified += with.not_certified;
+            delayed.sent_to_certify += with.sent_to_certify;
+        }
     }
     if std::env::var_os("DP_SHOW_ROUTES").is_some() {
         eprintln!("legacy {legacy:?}\ncertifying {certifying_sessions:?}\ncertify-all {all:?}");
@@ -782,4 +819,9 @@ fn the_generated_sessions_take_every_route() {
     // Certify-all: the second route alone.
     assert_eq!((all.standalone_local, all.standalone_remote, all.standalone_cache), (0, 0, 0), "{all:?}");
     assert!(all.certified > 20 && all.not_certified > 0, "{all:?}");
+    // With deadlines: some certifications still end in time, some are
+    // given up at a deadline and give no label, and no more is certified
+    // than without deadlines.
+    assert!(delayed.certified > 5 && delayed.late > 0, "{delayed:?}");
+    assert!(delayed.certified < certifying_sessions.certified + all.certified, "{delayed:?}");
 }

@@ -439,7 +439,9 @@ fn the_format_registry_names_what_exists_for_every_format_that_is_owed() {
     use traceability_check::formats::{Registry, EXCHANGED};
     let inputs = repository();
     let registry: Registry = toml::from_str(&inputs.formats).unwrap();
-    assert!(registry.format.len() >= 4 && !registry.pending.is_empty());
+    // Nothing is pending since the checker-output and TCB checker-entry
+    // formats were registered (task 23.1).
+    assert!(registry.format.len() >= 4);
     for entry in &registry.format {
         for path in [&entry.grammar, &entry.codec, &entry.roundtrip, &entry.fuzz] {
             let problems = changed(|copy| {

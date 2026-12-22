@@ -6,7 +6,7 @@ use dp_core::{cache_key::LookupFields, verdict::Hash};
 use proptest::prelude::*;
 
 /// The number of ways in which `change` changes a description.
-pub const CHANGES: u8 = 15;
+pub const CHANGES: u8 = 19;
 
 pub fn bytes() -> impl Strategy<Value = Vec<u8>> {
     prop::collection::vec(any::<u8>(), 0..6)
@@ -24,10 +24,11 @@ pub fn lookup_fields() -> impl Strategy<Value = LookupFields> {
         0u64..3,
         any::<bool>(),
         prop::collection::vec(bytes(), 0..3),
+        prop::collection::vec(bytes(), 0..3),
     )
-        .prop_map(|(goal_path, task, driver, pipeline, prover, version, seed, micros, import_mark, options)| {
+        .prop_map(|(goal_path, task, driver, pipeline, prover, version, seed, micros, import_mark, options, checkers)| {
             let task_hash = Hash { w0: task, w1: 1, w2: 2, w3: 3 };
-            LookupFields { goal_path, task_hash, driver, pipeline, prover, version, seed, micros, import_mark, options }
+            LookupFields { goal_path, task_hash, driver, pipeline, prover, version, seed, micros, import_mark, options, checkers }
         })
 }
 
@@ -49,6 +50,23 @@ pub fn change(f: &LookupFields, which: u8) -> LookupFields {
         14 => match g.prover.last_mut() {
             Some(b) => *b = b.wrapping_add(1),
             None => g.prover.push(0),
+        },
+        // The checker identities (P7.5.6): one more, a byte of one, and
+        // an option that becomes an identity or the reverse, which keeps
+        // the atoms of the two lists and moves the boundary between them.
+        15 => g.checkers.push(Vec::new()),
+        16 => match g.checkers.first_mut() {
+            Some(checker) if !checker.is_empty() => checker[0] ^= 0x40,
+            Some(checker) => checker.push(9),
+            None => g.checkers.push(vec![9]),
+        },
+        17 => match g.options.pop() {
+            Some(option) => g.checkers.insert(0, option),
+            None => g.checkers.insert(0, vec![1]),
+        },
+        18 => match g.checkers.pop() {
+            Some(checker) => g.options.push(checker),
+            None => g.options.push(vec![2]),
         },
         0 => g.goal_path.push(0),
         1 => g.task_hash.w0 ^= 1,

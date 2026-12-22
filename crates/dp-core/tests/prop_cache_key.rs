@@ -1,5 +1,5 @@
 // Feature: creusot-distributed-proving, Property 29: Cache hits reuse only what nothing could have changed
-// P-ID: P7.5.1, P7.5.2, P7.5.3, P7.5.5, P7.5.8, P7.5.9
+// P-ID: P7.5.1, P7.5.2, P7.5.3, P7.5.5, P7.5.6, P7.5.8, P7.5.9, P7.1.6, P5.5.5, P5.5.7
 
 //! Tests of the Cache_Key encoding and of the validation of entries
 //! (`cache_key.rs`): two run descriptions have the same encoding only if
@@ -8,7 +8,7 @@
 //! recomputed import-set hash.
 
 use dp_core::{
-    cache_key::{encode_key, lookup_ok, validate_entry, LookupFields, Validation, ValidationFacts},
+    cache_key::{encode_key, lookup_ok, may_need_certification, validate_entry, LookupFields, Validation, ValidationFacts},
     calibration::scale,
     verdict::{Hash, UnpatchedSolver},
 };
@@ -34,6 +34,7 @@ fn fields_of_equal_length_and_other_contents_are_told_apart() {
         micros: 1_000_000,
         import_mark: false,
         options: vec![b"--seed".to_vec(), b"42".to_vec()],
+        checkers: vec![b"ethos".to_vec(), b"carcara".to_vec()],
     };
     let key = encode_key(&base);
     assert!(lookup_ok(&key, &key));
@@ -50,8 +51,18 @@ fn fields_of_equal_length_and_other_contents_are_told_apart() {
             variants.push(g);
         }
     }
+    for (c, checker) in base.checkers.iter().enumerate() {
+        for i in 0..checker.len() {
+            let mut g = base.clone();
+            g.checkers[c][i] ^= 1;
+            variants.push(g);
+        }
+    }
     let mut swapped = base.clone();
     swapped.options.swap(0, 1);
+    variants.push(swapped);
+    let mut swapped = base.clone();
+    swapped.checkers.swap(0, 1);
     variants.push(swapped);
     for g in variants {
         let other = encode_key(&g);
@@ -237,7 +248,7 @@ proptest! {
     #[test]
     fn the_import_mark_and_every_other_field_are_in_the_encoding(f in lookup_fields()) {
         let key = encode_key(&f);
-        prop_assert_eq!(key.len(), 14 + f.options.len());
+        prop_assert_eq!(key.len(), 15 + f.options.len() + f.checkers.len());
         let mut marked = f.clone();
         marked.import_mark = !f.import_mark;
         prop_assert_ne!(encode_key(&marked), key.clone());
@@ -299,8 +310,10 @@ fn the_lookup_fields_are_these_and_certify_all_is_none_of_them() {
         micros: 5,
         import_mark: true,
         options: vec![b"o".to_vec()],
+        checkers: vec![b"c".to_vec(), b"k".to_vec()],
     };
-    let LookupFields { goal_path, task_hash, driver, pipeline, prover, version, seed, micros, import_mark, options } = f.clone();
+    let LookupFields { goal_path, task_hash, driver, pipeline, prover, version, seed, micros, import_mark, options, checkers } =
+        f.clone();
     let key = encode_key(&f);
     // Each field once, in the order of the encoding.
     let expected = vec![
@@ -319,6 +332,319 @@ fn the_lookup_fields_are_these_and_certify_all_is_none_of_them() {
         Atom::Num(u64::from(import_mark)),
         Atom::Num(options.len() as u64),
         Atom::Bytes(options[0].clone()),
+        Atom::Num(checkers.len() as u64),
+        Atom::Bytes(checkers[0].clone()),
+        Atom::Bytes(checkers[1].clone()),
     ];
     assert_eq!(key, expected);
+}
+
+// ---- Checker identities (P7.5.6) --------------------------------------------
+
+/// The identity of a pinned checker as the Front_End prints it: the
+/// canonical form of name, version, binary hash and option list. Here it
+/// is a list with a length before every part, which is as injective.
+fn identity(name: &[u8], version: &[u8], binary: u8, options: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut part = |bytes: &[u8]| {
+        out.extend((bytes.len() as u32).to_be_bytes());
+        out.extend(bytes);
+    };
+    part(name);
+    part(version);
+    part(&[binary; 32]);
+    part(&(options.len() as u32).to_be_bytes());
+    options.iter().for_each(|o| part(o));
+    out
+}
+
+/// R7.5 criterion 1: which run descriptions may need certification. The
+/// rule has two inputs, and certify-all is neither (P7.5.9).
+#[test]
+fn a_run_description_may_need_certification_by_its_mark_or_its_solver() {
+    assert!(!may_need_certification(false, true));
+    assert!(may_need_certification(true, true));
+    assert!(may_need_certification(false, false));
+    assert!(may_need_certification(true, false));
+}
+
+/// P7.5.6: for a run description that may need certification, a change of
+/// the version, the binary hash or the option list of a pinned checker
+/// changes the encoding, and an entry stored before the change is not
+/// accepted after it. A run description that cannot need certification
+/// has no checker identity, so the same change leaves its key as it is.
+#[test]
+fn the_identity_of_a_pinned_checker_is_in_the_key_of_what_may_need_it() {
+    let options: [&[u8]; 3] = [b"--include=<signature>/Cpc.eo", b"--reference=<input>", b"--require-proof-of-false"];
+    let pinned = |ethos: Vec<u8>, carcara: Vec<u8>| vec![ethos, carcara];
+    let ethos = identity(b"ethos", b"0.2.2", 0xb1, &options);
+    let carcara = identity(b"carcara", b"1.1", 0xc2, &[b"check", b"--strict"]);
+    let description = |import_mark: bool, unpatched_listed: bool, checkers: &[Vec<u8>]| LookupFields {
+        goal_path: b"file/Theory/goal".to_vec(),
+        task_hash: h(1),
+        driver: b"driver".to_vec(),
+        pipeline: Vec::new(),
+        prover: b"cvc5".to_vec(),
+        version: b"1.3".to_vec(),
+        seed: None,
+        micros: 1_000_000,
+        import_mark,
+        options: vec![b"--seed".to_vec()],
+        checkers: if may_need_certification(import_mark, unpatched_listed) { checkers.to_vec() } else { Vec::new() },
+    };
+    let changes: Vec<(&str, Vec<Vec<u8>>)> = vec![
+        ("version", pinned(identity(b"ethos", b"0.2.3", 0xb1, &options), carcara.clone())),
+        ("binary hash", pinned(identity(b"ethos", b"0.2.2", 0xb2, &options), carcara.clone())),
+        ("an option less", pinned(identity(b"ethos", b"0.2.2", 0xb1, &options[..2]), carcara.clone())),
+        ("another option", pinned(identity(b"ethos", b"0.2.2", 0xb1, &[options[0], b"--reference=<other>", options[2]]), carcara.clone())),
+        ("the order of the options", pinned(identity(b"ethos", b"0.2.2", 0xb1, &[options[1], options[0], options[2]]), carcara.clone())),
+        ("name", pinned(identity(b"ethos2", b"0.2.2", 0xb1, &options), carcara.clone())),
+        ("the checker of the other format", pinned(ethos.clone(), identity(b"carcara", b"1.2", 0xc2, &[b"check", b"--strict"]))),
+        ("a checker less", vec![ethos.clone()]),
+        ("the checkers in another order", pinned(carcara.clone(), ethos.clone())),
+        ("no checker", Vec::new()),
+    ];
+    for (import_mark, unpatched_listed) in [(false, false), (true, true), (true, false)] {
+        let before = encode_key(&description(import_mark, unpatched_listed, &pinned(ethos.clone(), carcara.clone())));
+        for (what, checkers) in &changes {
+            let after = encode_key(&description(import_mark, unpatched_listed, checkers));
+            assert_ne!(after, before, "{what}");
+            assert!(!lookup_ok(&before, &after) && !lookup_ok(&after, &before), "{what}");
+        }
+        // With the same checkers it is the same key.
+        assert_eq!(encode_key(&description(import_mark, unpatched_listed, &pinned(ethos.clone(), carcara.clone()))), before);
+    }
+    // An Unpatched_Solver without imports: its proofs are proved-standalone
+    // with certify-all off, and the checkers have no part in its key.
+    let before = encode_key(&description(false, true, &pinned(ethos.clone(), carcara.clone())));
+    for (what, checkers) in &changes {
+        assert_eq!(encode_key(&description(false, true, checkers)), before, "{what}");
+    }
+    // With a pinned checker the two kinds of description share no entry:
+    // the list of identities has its length in the encoding.
+    let needing = encode_key(&description(false, false, &pinned(ethos.clone(), carcara.clone())));
+    assert!(!lookup_ok(&needing, &before) && !lookup_ok(&before, &needing));
+}
+
+// ---- Entries that report a proof and need a certificate (P7.1.6, P5.5.5, P5.5.7)
+
+use dp_core::{
+    certification::Limits,
+    frontend::{self, Config, Effect, FrontEnd, Input, Pass, Place, Reply, Run, State},
+    labels::{Outcome, ProverAnswer},
+    machine::{LogEntry, Machine},
+    race::HardnessRule,
+    verdict::{CheckFacts, Label, ResultFields},
+};
+
+/// A Session with certification, the proof limit 5 and the check limit 3,
+/// in which the prover 1 is an Unpatched_Solver and the prover 2 is none.
+fn certifying(certify_all: bool) -> Config {
+    Config {
+        local_jobs: 2,
+        seeds: 1,
+        portfolio: 0,
+        hardness: HardnessRule::EveryEscalated,
+        max_open: usize::MAX,
+        race_limit: 0,
+        fast_remote: false,
+        job_margin: 5,
+        goal_limit: 0,
+        local_racer: false,
+        certify: true,
+        cert_limits: Limits { proof: 5, check: 3 },
+        silence_limit: 0,
+        beat_period: u64::MAX,
+        certify_all,
+        fallback_unresolved: false,
+        stop_on_invalid: false,
+        unpatched: vec![UnpatchedSolver { prover: 1, version: 1, binary_hash: h(1) }],
+        empty_imports_hash: h(0),
+    }
+}
+
+/// What a valid entry of the prover stores: a proof of the Goal as it is
+/// printed in this Session.
+fn stored_proof(prover: u64) -> frontend::Evidence {
+    let fields = ResultFields {
+        answer: ProverAnswer::Valid,
+        task_hash: h(7),
+        partition: false,
+        imports: 0,
+        imports_hash: h(0),
+        prover,
+        version: 1,
+        binary_hash: h(1),
+    };
+    frontend::Evidence { fields, local_task_hash: h(7), task_count: 1, binary_mismatch: false }
+}
+
+/// The call 9 on the Goal 5, at the lookup of its run description, and
+/// the step that reads the entry at 10.
+fn read_entry(certify_all: bool, prover: u64) -> dp_core::machine::Step<State, Effect> {
+    let mut state = FrontEnd::init(&certifying(certify_all));
+    for input in [
+        Input::SessionStart { now: 0, cluster: false },
+        Input::GoalAnnounced { now: 0, goal: 5 },
+        Input::ProverCall { now: 0, rid: 9, goal: 5, prover, pass: Pass::Fast, micros: 4 },
+    ] {
+        state = frontend::step(state, input).state;
+    }
+    assert_eq!(state.calls[0].place, Place::Printing);
+    frontend::step(state, Input::CacheHit { now: 10, rid: 9, evidence: stored_proof(prover), remote: None })
+}
+
+const ACCEPTED: CheckFacts = CheckFacts {
+    produced: true,
+    checker_pinned: true,
+    signature_pinned: true,
+    bound_to_local_print: true,
+    accepted: true,
+    complete: true,
+    stored: true,
+    options_listed: true,
+    assumptions_asserted: true,
+    in_fragment: true,
+    no_hole: true,
+};
+
+/// The eleven ways in which one fact of a check fails.
+fn failing_checks() -> Vec<CheckFacts> {
+    (0..11)
+        .map(|k| {
+            let mut bits = [true; 11];
+            bits[k] = false;
+            let [produced, checker_pinned, signature_pinned, bound_to_local_print, accepted, complete, stored, options_listed, assumptions_asserted, in_fragment, no_hole] =
+                bits;
+            CheckFacts {
+                produced,
+                checker_pinned,
+                signature_pinned,
+                bound_to_local_print,
+                accepted,
+                complete,
+                stored,
+                options_listed,
+                assumptions_asserted,
+                in_fragment,
+                no_hole,
+            }
+        })
+        .collect()
+}
+
+/// R7.1 criterion 6, P7.1.6, P5.5.5: an entry that reports a proof gets
+/// the label of a Result that is received when it is read. Where that
+/// Result would need a certificate, the entry gives no answer and no
+/// Verdict by itself: a certification starts at the read, and the Verdict
+/// is certified only after a check of this Session with every fact. With
+/// certify-all off, the entry of an Unpatched_Solver is proved-standalone
+/// at once, as its Result would be.
+// P-ID: P7.1.6, P5.5.5
+#[test]
+fn a_stored_proof_is_certified_only_by_a_check_of_this_session() {
+    let standalone = read_entry(false, 1);
+    assert_eq!(standalone.effects, vec![Effect::Answer { rid: 9, reply: Reply::Valid }]);
+    assert_eq!(standalone.log, vec![LogEntry::Proved { call: 9 }]);
+    assert_eq!(standalone.state.verdicts.entries[0].label, Label::ProvedStandalone);
+    assert_eq!(standalone.state.routes.cached, vec![5]);
+    for (certify_all, prover) in [(false, 2), (true, 1), (true, 2)] {
+        let read = read_entry(certify_all, prover);
+        // No answer and no Verdict from the entry: only the request.
+        assert_eq!(read.effects, vec![Effect::Certify { rid: 9, run: Run::Own, local: true }], "{certify_all} {prover}");
+        assert_eq!(read.log, vec![LogEntry::Lost { call: 9, outcome: Outcome::Unchecked }]);
+        assert!(read.state.verdicts.entries.is_empty() && read.state.routes.cached.is_empty());
+        let cert = read.state.calls[0].cert.expect("the certification of the entry");
+        // It starts when the entry is read.
+        assert!(cert.entry && !cert.proved);
+        assert_eq!((cert.by.proof, cert.by.label), (15, 18));
+        assert_eq!(read.state.calls[0].place, Place::Certifying);
+        // A certificate without the proofs of this Session is none.
+        let early = frontend::step(read.state.clone(), Input::Certificate { now: 11, rid: 9, run: Run::Own, facts: ACCEPTED });
+        assert!(early.state.verdicts.entries.is_empty(), "{certify_all} {prover}");
+        let proved = frontend::step(read.state, Input::Proof { now: 11, rid: 9, run: Run::Own });
+        assert_eq!(proved.effects, vec![Effect::Check { rid: 9, run: Run::Own }]);
+        let checked = frontend::step(proved.state, Input::Certificate { now: 18, rid: 9, run: Run::Own, facts: ACCEPTED });
+        assert_eq!(checked.effects, vec![Effect::Answer { rid: 9, reply: Reply::Valid }]);
+        assert_eq!(checked.log, vec![LogEntry::Certified { call: 9 }]);
+        assert_eq!(checked.state.verdicts.entries.len(), 1);
+        assert_eq!((checked.state.verdicts.entries[0].goal, checked.state.verdicts.entries[0].label), (5, Label::Certified));
+    }
+}
+
+/// R5.5 criterion 6, P5.5.7: in certify-all mode an entry that reports a
+/// proof and does not get the label certified is a miss. Whichever fact of
+/// the check fails, and whichever deadline passes: there is no answer and
+/// no Verdict from the entry, the Goal is not excluded from the
+/// Local_Fast_Pass, and the call is printed and run as if the Result_Cache
+/// had nothing. The run that follows is labelled as any run.
+// P-ID: P5.5.7, P7.5.9
+#[test]
+fn in_certify_all_mode_a_stored_proof_without_its_certificate_is_a_miss() {
+    for prover in [1, 2] {
+        let read = read_entry(true, prover).state;
+        let proved = frontend::step(read.clone(), Input::Proof { now: 11, rid: 9, run: Run::Own }).state;
+        let mut misses = Vec::new();
+        for facts in failing_checks() {
+            misses.push((frontend::step(proved.clone(), Input::Certificate { now: 12, rid: 9, run: Run::Own, facts }), false));
+        }
+        // The check with every fact, after the certification deadline.
+        misses.push((frontend::step(proved.clone(), Input::Certificate { now: 19, rid: 9, run: Run::Own, facts: ACCEPTED }), false));
+        // The proof deadline without the proofs, and the certification
+        // deadline without the check.
+        misses.push((frontend::step(read.clone(), Input::Tick { now: 16 }), true));
+        misses.push((frontend::step(proved.clone(), Input::Tick { now: 19 }), true));
+        assert_eq!(misses.len(), 14);
+        for (k, (miss, at_deadline)) in misses.into_iter().enumerate() {
+            let print = Effect::Print { rid: 9 };
+            let expected =
+                if at_deadline { vec![Effect::CancelCertificate { rid: 9, run: Run::Own }, print] } else { vec![print] };
+            assert_eq!(miss.effects, expected, "miss {k} of prover {prover}");
+            assert_eq!(miss.log, vec![LogEntry::Missed { call: 9 }], "miss {k}");
+            let state = miss.state;
+            assert!(state.verdicts.entries.is_empty(), "miss {k}");
+            assert!(state.routes.cached.is_empty() && state.routes.kept.is_empty(), "miss {k}");
+            assert_eq!((state.calls.len(), state.calls[0].place, state.calls[0].cert), (1, Place::Printing, None), "miss {k}");
+            // What the certification still sends changes nothing.
+            let late = frontend::step(state.clone(), Input::Certificate { now: 13, rid: 9, run: Run::Own, facts: ACCEPTED });
+            assert!(late.effects.is_empty() && late.state == state, "miss {k}");
+            // The call runs on this machine: the Local_Fast_Pass.
+            let printed = frontend::step(state, Input::PrintFacts { now: 20, rid: 9, task_count: 1 });
+            assert_eq!(printed.effects, vec![Effect::StartLocal { rid: 9 }], "miss {k}");
+            // Its proof needs a certificate of its own, and without one the
+            // call is answered: a run is no entry.
+            let ran = frontend::step(printed.state, Input::LocalRun { now: 30, rid: 9, evidence: stored_proof(prover) });
+            assert_eq!(ran.effects, vec![Effect::Certify { rid: 9, run: Run::Own, local: true }], "miss {k}");
+            assert!(!ran.state.calls[0].cert.expect("the certification of the run").entry);
+            let unchecked = frontend::step(ran.state, Input::Tick { now: 36 });
+            assert_eq!(
+                unchecked.effects,
+                vec![Effect::CancelCertificate { rid: 9, run: Run::Own }, Effect::Answer { rid: 9, reply: Reply::Unknown }],
+                "miss {k}"
+            );
+            assert!(matches!(unchecked.log[..], [LogEntry::Uncertified { call: 9, late: false, .. }]), "miss {k}");
+            assert!(unchecked.state.verdicts.entries.is_empty());
+        }
+    }
+}
+
+/// With certify-all off the same entry is a hit with the label unchecked,
+/// as R7.1 criterion 6 gives it: the call has its answer from the entry,
+/// and nothing is run for it. The setting is no field of the key (P7.5.9),
+/// so it is the same entry that the two modes read.
+// P-ID: P7.1.6, P7.5.9
+#[test]
+fn with_certify_all_off_a_stored_proof_without_its_certificate_is_unchecked() {
+    let read = read_entry(false, 2).state;
+    let proved = frontend::step(read.clone(), Input::Proof { now: 11, rid: 9, run: Run::Own }).state;
+    let answer = Effect::Answer { rid: 9, reply: Reply::Unknown };
+    for facts in failing_checks() {
+        let out = frontend::step(proved.clone(), Input::Certificate { now: 12, rid: 9, run: Run::Own, facts });
+        assert_eq!(out.effects, vec![answer.clone()]);
+        assert!(matches!(out.log[..], [LogEntry::Lost { call: 9, .. }]), "{:?}", out.log);
+        assert!(out.state.verdicts.entries.is_empty() && out.state.calls.is_empty());
+    }
+    let out = frontend::step(read, Input::Tick { now: 16 });
+    assert_eq!(out.effects, vec![Effect::CancelCertificate { rid: 9, run: Run::Own }, answer]);
+    assert!(matches!(out.log[..], [LogEntry::Uncertified { call: 9, late: false, .. }]));
 }

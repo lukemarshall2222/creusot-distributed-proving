@@ -840,6 +840,128 @@ fn without_a_cluster_the_certificate_is_produced_at_home() {
     assert!(local.len() >= 2, "{local:?}");
 }
 
+/// The Goals of `mixed` in a Session with certification and the
+/// Result_Cache, without a Cluster, so that every run and every stored
+/// entry is of the Front_End's machine; and what a second Session on the
+/// same project does after `between` changed the stores. Returns the
+/// Cluster, and the prover inputs that the second Session started.
+fn second_session(certify_all: bool, between: impl FnOnce(&mut Cluster)) -> (Cluster, Vec<Vec<u8>>) {
+    let script = mixed();
+    let setup = Setup { cache: true, certify_all, ..certifying(&script) };
+    let mut cluster = Cluster::with(35, Faults::none(), 1, 0, script.clone(), setup);
+    cluster.crash(COORDINATOR, true);
+    cluster.run_until(horizon(&script) + 3 * SILENCE);
+    assert_eq!(label_of(&cluster, "G0"), "certified");
+    assert_eq!(label_of(&cluster, "G4"), "certified");
+    assert_eq!(label_of(&cluster, "G1"), "unknown");
+    let first = cluster.world.borrow().started.len();
+    cluster.crash_front_end(true);
+    between(&mut cluster);
+    cluster.restart_front_end();
+    cluster.run_until(2 * (horizon(&script) + 3 * SILENCE));
+    let started = cluster.world.borrow().started[first..].iter().map(|(_, _, input)| input.clone()).collect();
+    (cluster, started)
+}
+
+/// Changes the stored answer of the Result_Cache entries of the Goals
+/// that are not proved to Valid: claims of proofs, with the mark local.
+/// Returns how many.
+fn claim_proofs(cluster: &mut Cluster) -> usize {
+    use dp_formats::{cache::Entry, dispatch::DriverAnswer};
+    let mut world = cluster.world.borrow_mut();
+    let mut claimed = 0;
+    for bytes in world.files.values_mut() {
+        let Ok(entry) = Entry::decode(bytes, 1 << 20) else { continue };
+        if entry.answer != DriverAnswer::Valid {
+            *bytes = Entry { answer: DriverAnswer::Valid, ..entry }.encode();
+            claimed += 1;
+        }
+    }
+    claimed
+}
+
+/// How many of the stored entries of the Result_Cache report a proof.
+fn stored_proofs(cluster: &Cluster) -> usize {
+    use dp_formats::{cache::Entry, dispatch::DriverAnswer};
+    let world = cluster.world.borrow();
+    world.files.values().filter(|b| Entry::decode(b, 1 << 20).is_ok_and(|e| e.answer == DriverAnswer::Valid)).count()
+}
+
+// P-ID: P7.1.6, P5.5.5
+//
+// R7.1 criterion 6: a stored proof that needs a certificate is certified
+// in the Session that reads it only by a checker run of that Session, on
+// the stored certificate. Nothing is proved again and no proof is produced
+// again; the checker runs once for each hit, with certify-all on and off.
+#[test]
+fn a_certified_cache_hit_has_a_checker_run_of_its_own_session() {
+    for certify_all in [false, true] {
+        let (cluster, started) = second_session(certify_all, |_| {});
+        let script = mixed();
+        for (rid, call) in script.iter().enumerate() {
+            assert_eq!(cluster.answer(rid).unwrap().0, truth(call), "{certify_all}: call {rid}");
+        }
+        assert_eq!(label_of(&cluster, "G0"), "certified");
+        assert_eq!(label_of(&cluster, "G4"), "certified");
+        assert_eq!(label_of(&cluster, "G1"), "unknown");
+        // Two hits, two checks, and nothing else ran for them.
+        let checks = started.iter().filter(|input| input.starts_with(b"(step proof-of ")).count();
+        assert_eq!(checks, 2, "{certify_all}: {started:?}");
+        assert!(!started.iter().any(|input| input.starts_with(b"unsat ")), "{certify_all}: {started:?}");
+        // Each certified entry still names its stored certificate.
+        let labels = cluster.front_end.labels();
+        for goal in labels["sim.mlw"].iter().filter(|g| g.proof) {
+            let content = goal.entry.certificate.expect("a certified entry names its certificate");
+            let manifest = cluster.dir.join(".dp-certs").join(content.to_hex()).join("manifest");
+            assert!(cluster.file(dp_sim::FRONT_END, manifest).is_some());
+        }
+    }
+}
+
+// P-ID: P5.5.7, P7.1.6
+//
+// R5.5 criterion 6: in certify-all mode a stored claim of a proof that
+// gets no certificate is a miss. The Goal is run as if nothing were
+// stored, its label is that of the run, and the entry holds the run's
+// answer afterwards. With certify-all off the same claim is a hit with
+// the label unchecked (R7.1 criterion 6): no proof either, and no run.
+#[test]
+fn in_certify_all_mode_a_stored_claim_without_a_certificate_is_a_miss() {
+    let script = mixed();
+    for certify_all in [true, false] {
+        let mut claimed = 0;
+        let (cluster, started) = second_session(certify_all, |cluster| claimed = claim_proofs(cluster));
+        assert!(claimed >= 3, "{claimed} entries");
+        // A claim is a proof only with a certificate, in either mode. The
+        // Goal 2 has one: its prover ran out of time on it, the producer
+        // has more, and the checker accepts what it gives. So that claim
+        // is true, and it is certified as any stored proof is.
+        for (rid, call) in script.iter().enumerate() {
+            let reply = cluster.answer(rid).unwrap().0;
+            assert_eq!(reply == Reply::Valid, call.text.starts_with(b"unsat "), "{certify_all}: call {rid}: {reply:?}");
+        }
+        for goal in ["G0", "G2", "G4"] {
+            assert_eq!(label_of(&cluster, goal), "certified", "{certify_all}: {goal}");
+        }
+        // The producer was asked for a proof of each claim and had none.
+        let produced = |text: &[u8]| started.iter().filter(|input| input.as_slice() == text).count();
+        if certify_all {
+            // The claim gave the Goal nothing: it ran, and its label and
+            // its entry are those of the run.
+            assert_eq!(label_of(&cluster, "G1"), "unknown");
+            for goal in ["G3", "G5"] {
+                assert!(!["unchecked", "certified", "proved-standalone"].contains(&label_of(&cluster, goal).as_str()), "{goal}");
+            }
+            assert_eq!(produced(b"unknown 20000"), 2, "the producer and the run: {started:?}");
+            assert_eq!(stored_proofs(&cluster), 3, "the entries of the Goals with certificates");
+        } else {
+            assert_eq!(label_of(&cluster, "G1"), "unchecked");
+            assert_eq!(produced(b"unknown 20000"), 1, "the producer alone: {started:?}");
+            assert_eq!(stored_proofs(&cluster), 2 + claimed);
+        }
+    }
+}
+
 /// The start of the certification of the only Goal of `late_certificate`:
 /// its prover has answered by then.
 const PROVED_BY: u64 = 60_000;
