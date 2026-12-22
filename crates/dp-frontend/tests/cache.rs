@@ -237,8 +237,11 @@ fn a_hit_is_labelled_by_this_session_not_by_the_one_that_stored_it() {
     let Some((why3find, lock)) = env() else { return };
     let (dir, _) = cold("relabel", &why3find, &lock);
     // In the second Session Alt-Ergo is a Sharing_Solver: its binary is
-    // still pinned, so the entries are valid, but its proofs are no longer
-    // proved-standalone.
+    // still pinned, but its proofs are no longer proved-standalone. A run
+    // of it may need certification, so its Result_Cache key has the
+    // identity of the pinned checker (R7.5 criterion 2) and the entries of
+    // the first Session are not found: every label is of a run of this
+    // Session, and none is the stored one.
     let start = lock.find("name = \"alt-ergo\"").unwrap();
     let kind = start + lock[start..].find("unpatched-solver").unwrap();
     let demoted = format!("{}sharing-solver{}", &lock[..kind], &lock[kind + "unpatched-solver".len()..]);
@@ -246,8 +249,7 @@ fn a_hit_is_labelled_by_this_session_not_by_the_one_that_stored_it() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     let (proved, hits) = summary(&out);
-    assert_eq!(proved, 0, "{stderr}");
-    assert!(hits >= 2, "{stderr}");
+    assert_eq!((proved, hits), (0, 0), "{stderr}");
     assert!(stderr.contains("labelled unchecked"), "{stderr}");
     let proofs = proofs(&dir);
     assert!(!proofs.contains("\"prover\""));
