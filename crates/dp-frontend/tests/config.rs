@@ -41,7 +41,7 @@ fn prove(dir: &PathBuf, env: &[(&str, &str)]) -> Output {
         "DP_BEAT_SECONDS", "DP_JOB_MARGIN_SECONDS", "DP_CERTIFY_ALL", "DP_TRACE", "DP_TRACE_RETENTION", "DP_TRACE_KEEP",
         "DP_FIRST_PASS", "DP_CERTIFY", "DP_ETHOS", "DP_CPC_SIGNATURE", "DP_FAST_PASS_SECONDS", "DP_FALLBACK",
         "DP_INVALID_ANSWER", "DP_SHARING_WITHIN_GOAL", "DP_SHARING_CROSS_GOAL", "DP_CHECK_SECONDS", "DP_PROOF_MEGABYTES",
-        "DP_LOCAL_MEMBER", "DP_PORTFOLIO", "DP_PROOF_DEADLINE_SECONDS", "DP_LABEL_DEADLINE_SECONDS",
+        "DP_LOCAL_MEMBER", "DP_PORTFOLIO", "DP_PROOF_DEADLINE_SECONDS", "DP_LABEL_DEADLINE_SECONDS", "DP_PROOF_PRODUCERS",
     ] {
         command.env_remove(name);
     }
@@ -240,6 +240,11 @@ fn values_that_an_option_does_not_have_are_named_and_start_nothing() {
         ("[cluster]\nfallback = \"remote\"\n", "remote"),
         ("[portfolio]\ninvalid_answer = \"halt\"\n", "halt"),
         ("[certification]\ncertify_all = \"maybe\"\n", "certify_all"),
+        ("[certification]\nproof_producers = [\"z3:cpc\"]\n", "certification.proof_producers (dp.toml) = [\"z3:cpc\"]: \"z3:cpc\" is not a cvc5 with a proof format"),
+        ("[certification]\nproof_producers = [\"cvc5:lfsc\"]\n", "\"cvc5:lfsc\" is not a cvc5 with a proof format"),
+        ("[certification]\nproof_producers = [\"cvc5\"]\n", "\"cvc5\" is not a cvc5 with a proof format"),
+        ("[certification]\nproof_producers = [\"cvc5:cpc\", \"cvc5:cpc\"]\n", "\"cvc5:cpc\" is there twice"),
+        ("[certification]\nproof_producers = \"cvc5:cpc\"\n", "proof_producers"),
         ("[sharing]\ncross_goal = true\n", "sharing.cross_goal (dp.toml) = true with sharing.within_goal (default) = false: cross-goal sharing needs within-goal sharing"),
         ("[sharing]\nwithin_goal = true\n", "sharing.within_goal (dp.toml) = true: sharing is not part of this build"),
     ] {
@@ -254,6 +259,7 @@ fn values_that_an_option_does_not_have_are_named_and_start_nothing() {
         (("DP_FALLBACK", "remote"), "cluster.fallback (DP_FALLBACK) = \"remote\": not local or unresolved"),
         (("DP_INVALID_ANSWER", "halt"), "portfolio.invalid_answer (DP_INVALID_ANSWER) = \"halt\": not continue or stop"),
         (("DP_CERTIFY_ALL", "maybe"), "certification.certify_all (DP_CERTIFY_ALL) = \"maybe\""),
+        (("DP_PROOF_PRODUCERS", "cvc5:cpc,vampire:alethe"), "certification.proof_producers (DP_PROOF_PRODUCERS) = \"cvc5:cpc,vampire:alethe\": \"vampire:alethe\" is not a cvc5"),
         (("DP_SHARING_CROSS_GOAL", "true"), "cross-goal sharing needs within-goal sharing"),
     ] {
         rejected(&dir, &prove(&dir, &[env]), expected);
@@ -265,6 +271,9 @@ fn values_that_an_option_does_not_have_are_named_and_start_nothing() {
         vec![("DP_FALLBACK", "local"), ("DP_INVALID_ANSWER", "stop")],
         vec![("DP_INVALID_ANSWER", "continue"), ("DP_CERTIFY_ALL", "off")],
         vec![("DP_SHARING_WITHIN_GOAL", "false"), ("DP_SHARING_CROSS_GOAL", "false")],
+        // The proof-producer list may be empty (R5.1 criterion 11).
+        vec![("DP_PROOF_PRODUCERS", "")],
+        vec![("DP_PROOF_PRODUCERS", "cvc5:alethe, cvc5@1.4.1:cpc")],
     ] {
         accepted(&prove(&dir, &env));
     }
@@ -312,4 +321,30 @@ fn the_flag_goes_before_the_variable_and_the_variable_before_the_file() {
     fs::write(dir.join("dp.toml"), "").unwrap();
     rejected(&dir, &run(&["-f", "--cluster", "nowhere"], &[]), "cluster.address (--cluster) = \"nowhere\"");
     fs::remove_dir_all(dir).unwrap();
+}
+
+// P-ID: P5.1.12
+// The proof-producer list (R5.1 criterion 11): the entries for CPC, the
+// preferred format, come before those for Alethe, and otherwise the list
+// keeps its order; it may be empty.
+#[test]
+fn the_proof_producer_list_has_its_entries_for_cpc_first() {
+    use dp_core::fragment::Format;
+    use dp_frontend::{config::producers, session::Producer};
+    let list = |entries: &[&str]| producers(&entries.iter().map(|e| e.to_string()).collect::<Vec<_>>());
+    let entry = |prover: &str, format| Producer { prover: prover.to_string(), format };
+    assert_eq!(list(&[]), Ok(vec![]));
+    assert_eq!(
+        list(&["cvc5:alethe", "cvc5@1.4.1:alethe", "cvc5@1.4.1:cpc", "cvc5:cpc"]),
+        Ok(vec![
+            entry("cvc5@1.4.1", Format::Cpc),
+            entry("cvc5", Format::Cpc),
+            entry("cvc5", Format::Alethe),
+            entry("cvc5@1.4.1", Format::Alethe),
+        ])
+    );
+    for refused in ["", "cvc5", "cvc5:", ":cpc", "cvc5@:cpc", "cvc4:cpc", "cvc5:CPC", "alt-ergo:alethe"] {
+        assert!(list(&[refused]).is_err(), "{refused:?}");
+    }
+    assert!(list(&["cvc5:cpc", "cvc5:alethe", "cvc5:cpc"]).is_err());
 }

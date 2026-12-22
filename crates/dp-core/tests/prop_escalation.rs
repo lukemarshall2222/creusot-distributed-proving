@@ -413,3 +413,146 @@ fn a_project_without_a_local_fast_pass_escalates_at_once() {
 fn submit(rid: u64) -> Effect {
     Effect::Submit { rid, seed: 0, config: 0, hard: false }
 }
+
+// ---- The Local_Fast_Pass in certify-all mode (R1.2 criteria 8 and 9, P1.2.7)
+
+use dp_core::verdict::{CheckFacts, ResultFields};
+
+/// A proof of the Goal as printed here, by the Unpatched_Solver 1.
+fn fast_proof(answer: ProverAnswer) -> frontend::Evidence {
+    let fields = ResultFields {
+        answer,
+        task_hash: h(7),
+        partition: false,
+        imports: 0,
+        imports_hash: h(0),
+        prover: 1,
+        version: 1,
+        binary_hash: h(1),
+    };
+    frontend::Evidence { fields, local_task_hash: h(7), task_count: 1, binary_mismatch: false }
+}
+
+const CHECKED: CheckFacts = CheckFacts {
+    produced: true,
+    checker_pinned: true,
+    signature_pinned: true,
+    bound_to_local_print: true,
+    accepted: true,
+    complete: true,
+    stored: true,
+    options_listed: true,
+    assumptions_asserted: true,
+    in_fragment: true,
+    no_hole: true,
+};
+
+/// A certify-all Session with a Cluster in which the first pass ran the
+/// call 1 on the Goal 1 with this answer, and every effect up to there.
+fn after_the_fast_run(answer: ProverAnswer) -> (frontend::State, Vec<Effect>) {
+    let cfg = config(Options {
+        certify: true, certify_all: true, local_jobs: 1, seeds: 1, local_racer: false, fallback_unresolved: false,
+    });
+    let mut state = FrontEnd::init(&cfg);
+    let mut effects = Vec::new();
+    for input in [
+        Input::SessionStart { now: 0, cluster: true },
+        Input::GoalAnnounced { now: 0, goal: 1 },
+        Input::ProverCall { now: 0, rid: 1, goal: 1, prover: 1, pass: Pass::Fast, micros: 5 },
+        Input::PrintFacts { now: 0, rid: 1, task_count: 1 },
+        Input::LocalRun { now: 3, rid: 1, evidence: fast_proof(answer) },
+    ] {
+        let out = frontend::step(state, input);
+        state = out.state;
+        effects.extend(out.effects);
+    }
+    (state, effects)
+}
+
+/// What a call of a later pass on the Goal 1 does: the effects of its
+/// print.
+fn later_call(state: frontend::State) -> Vec<Effect> {
+    let called = frontend::step(state, Input::ProverCall { now: 20, rid: 2, goal: 1, prover: 1, pass: Pass::Later, micros: 5 });
+    frontend::step(called.state, Input::PrintFacts { now: 20, rid: 2, task_count: 1 }).effects
+}
+
+/// R1.2 criterion 8, P1.2.7: in certify-all mode a proof of the
+/// Local_Fast_Pass is certified on this machine before anything of its
+/// Goal is submitted, and with the label certified the Goal stays here:
+/// what a later pass asks for it runs here too, with a Cluster there.
+// P-ID: P1.2.7
+#[test]
+fn in_certify_all_mode_a_fast_pass_proof_that_is_certified_here_keeps_its_goal_local() {
+    let (state, effects) = after_the_fast_run(ProverAnswer::Valid);
+    // The certificate is asked for on this machine, and nothing is
+    // submitted and nothing answered meanwhile.
+    assert_eq!(effects, vec![Effect::Print { rid: 1 }, Effect::StartLocal { rid: 1 }, Effect::Certify { rid: 1, run: Run::Own, local: true }]);
+    assert!(state.verdicts.entries.is_empty() && state.routes.escalated.is_empty());
+    let proved = frontend::step(state, Input::Proof { now: 4, rid: 1, run: Run::Own });
+    assert_eq!(proved.effects, vec![Effect::Check { rid: 1, run: Run::Own }]);
+    let out = frontend::step(proved.state, Input::Certificate { now: 5, rid: 1, run: Run::Own, facts: CHECKED });
+    assert_eq!(out.effects, vec![Effect::Answer { rid: 1, reply: Reply::Valid }]);
+    assert_eq!(out.log, vec![LogEntry::Certified { call: 1 }]);
+    assert_eq!(out.state.verdicts.entries[0].label, Label::Certified);
+    assert_eq!((out.state.routes.kept.clone(), out.state.routes.escalated.clone()), (vec![1], vec![]));
+    // The Goal is never submitted in this Session.
+    let later = later_call(out.state);
+    assert!(!later.iter().any(|e| matches!(e, Effect::Submit { .. })), "{later:?}");
+}
+
+/// R1.2 criterion 9, P1.2.7: the Goal escalates only when every proof of
+/// its Local_Fast_Pass ended unchecked or checked-incomplete, and when
+/// there was none. Each way in which the certification gives no label
+/// certified: a fact of the check that fails (unchecked), an acceptance
+/// with steps taken on trust (checked-incomplete), and no proof from the
+/// producer. Nothing of the Goal is submitted before that label.
+// P-ID: P1.2.7, P1.2.2
+#[test]
+fn in_certify_all_mode_only_unchecked_and_checked_incomplete_fast_pass_proofs_escalate() {
+    let one_fails = |k: usize| {
+        let mut bits = [true; 11];
+        bits[k] = false;
+        let [produced, checker_pinned, signature_pinned, bound_to_local_print, accepted, complete, stored, options_listed, assumptions_asserted, in_fragment, no_hole] =
+            bits;
+        CheckFacts {
+            produced,
+            checker_pinned,
+            signature_pinned,
+            bound_to_local_print,
+            accepted,
+            complete,
+            stored,
+            options_listed,
+            assumptions_asserted,
+            in_fragment,
+            no_hole,
+        }
+    };
+    let mut outcomes = BTreeSet::new();
+    for k in 0..11 {
+        let (state, _) = after_the_fast_run(ProverAnswer::Valid);
+        let proved = frontend::step(state, Input::Proof { now: 4, rid: 1, run: Run::Own }).state;
+        let out = frontend::step(proved, Input::Certificate { now: 5, rid: 1, run: Run::Own, facts: one_fails(k) });
+        // No proof answer, no Verdict, and nothing submitted by this step.
+        assert_eq!(out.effects, vec![Effect::Answer { rid: 1, reply: Reply::Unknown }], "fact {k}");
+        let [LogEntry::Lost { call: 1, outcome }] = out.log[..] else { panic!("fact {k}: {:?}", out.log) };
+        assert!(matches!(outcome, Outcome::Unchecked | Outcome::CheckedIncomplete), "fact {k}: {outcome:?}");
+        outcomes.insert(format!("{outcome:?}"));
+        assert!(out.state.verdicts.entries.is_empty() && out.state.routes.kept.is_empty(), "fact {k}");
+        // The Goal is an Escalated_Goal from the next pass on.
+        assert_eq!(later_call(out.state), vec![submit(2)], "fact {k}");
+    }
+    assert_eq!(outcomes.len(), 2, "{outcomes:?}");
+    // The producer has no proof: the shell reports a check with no fact.
+    let (state, _) = after_the_fast_run(ProverAnswer::Valid);
+    let none = CheckFacts { produced: false, accepted: false, complete: false, stored: false, ..CHECKED };
+    let out = frontend::step(state, Input::Certificate { now: 4, rid: 1, run: Run::Own, facts: none });
+    assert_eq!(out.effects, vec![Effect::Answer { rid: 1, reply: Reply::Unknown }]);
+    assert_eq!(later_call(out.state), vec![submit(2)]);
+    // No proof in the first pass at all: escalated, whatever the outcome.
+    for (answer, reply) in [(ProverAnswer::Unknown, Reply::Unknown), (ProverAnswer::Timeout, Reply::Timeout)] {
+        let (state, effects) = after_the_fast_run(answer);
+        assert_eq!(effects, vec![Effect::Print { rid: 1 }, Effect::StartLocal { rid: 1 }, Effect::Answer { rid: 1, reply }]);
+        assert_eq!(later_call(state), vec![submit(2)], "{answer:?}");
+    }
+}

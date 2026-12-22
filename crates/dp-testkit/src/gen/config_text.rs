@@ -160,14 +160,16 @@ pub fn project_config() -> impl Strategy<Value = ProjectConfig> {
     )
         .prop_map(|(file, retention, keep)| TracingOptions { file, retention, keep });
     let limits = (prop::option::of(seconds()), prop::option::of(seconds()), prop::option::of(seconds()));
-    let certification = (opt_bool(), opt_bool(), limits, prop::option::of(0u64..10_000)).prop_map(
-        |(enabled, certify_all, (check_seconds, proof_deadline, label_deadline), proof_megabytes)| CertificationOptions {
+    let producers = prop::option::of(proptest::collection::vec(any_text(), 0..3));
+    let certification = (opt_bool(), opt_bool(), limits, prop::option::of(0u64..10_000), producers).prop_map(
+        |(enabled, certify_all, (check_seconds, proof_deadline, label_deadline), proof_megabytes, proof_producers)| CertificationOptions {
             enabled,
             certify_all,
             check_seconds,
             proof_deadline_seconds: proof_deadline,
             label_deadline_seconds: label_deadline,
             proof_megabytes,
+            proof_producers,
         },
     );
     let solver = proptest::collection::vec(

@@ -9,6 +9,7 @@
 
 use std::{path::Path, time::Duration};
 
+use dp_core::fragment::Format;
 use dp_core::race::HardnessRule;
 use dp_core::config::{validate_config, ConfigError, Settings, MAX_SEEDS};
 use dp_formats::{
@@ -19,7 +20,7 @@ use dp_formats::{
 };
 use dp_shell::{solver_config, trace::Retention};
 
-use crate::session::{Cluster, Member};
+use crate::session::{Cluster, Member, Producer};
 
 /// The options of a Session that the configuration decides.
 pub struct Options {
@@ -57,6 +58,9 @@ pub struct Options {
     /// and the largest certificate taken, in bytes.
     pub check_limit: Option<Duration>,
     pub proof_limit: usize,
+    /// The proof-producer list (R5.1 criterion 11), the entries for CPC
+    /// first; empty: no target proof is asked for.
+    pub proof_producers: Vec<Producer>,
     /// The time from the start of a certification to its proof deadline, and
     /// from there to its certification deadline; zero: no such deadline.
     pub cert_limits: (Duration, Duration),
@@ -108,6 +112,32 @@ fn pick<T: Copy + std::fmt::Display>(
 
 fn seconds(text: &str) -> Option<f64> {
     text.parse::<f64>().ok().filter(|s| s.is_finite() && (0.0..=86_400.0).contains(s))
+}
+
+/// The proof-producer list of its entries `prover:format`: each a cvc5
+/// (R5.1 criterion 11) with the format `cpc` or `alethe`, none twice. The
+/// answer has the entries for CPC first, which is the preferred format, and
+/// otherwise the order of the list.
+pub fn producers(entries: &[String]) -> Result<Vec<Producer>, String> {
+    let mut list: Vec<Producer> = Vec::new();
+    for entry in entries {
+        let parsed = entry.rsplit_once(':').and_then(|(prover, format)| {
+            let format = match format {
+                "cpc" => Format::Cpc,
+                "alethe" => Format::Alethe,
+                _ => return None,
+            };
+            let name = prover.split_once('@').map_or(prover, |(name, _)| name);
+            (name == "cvc5" && !prover.ends_with('@')).then(|| Producer { prover: prover.to_string(), format })
+        });
+        match parsed {
+            Some(producer) if !list.contains(&producer) => list.push(producer),
+            Some(_) => return Err(format!("{entry:?} is there twice")),
+            None => return Err(format!("{entry:?} is not a cvc5 with a proof format, as cvc5:cpc or cvc5:alethe")),
+        }
+    }
+    list.sort_by_key(|p| p.format != Format::Cpc);
+    Ok(list)
 }
 
 /// Loads and validates the configuration of the Session in `dir`.
@@ -209,6 +239,18 @@ pub fn load_with(
         file.certification.proof_megabytes,
         dp_cert::PROOF_LIMIT >> 20,
     )?;
+    let proof_producers = match (source("DP_PROOF_PRODUCERS")?, &file.certification.proof_producers) {
+        (Some(text), _) => {
+            let entries: Vec<String> =
+                text.split(',').map(str::trim).filter(|e| !e.is_empty()).map(str::to_string).collect();
+            producers(&entries).map_err(|e| format!("certification.proof_producers (DP_PROOF_PRODUCERS) = {text:?}: {e}"))?
+        }
+        (None, Some(entries)) => {
+            producers(entries).map_err(|e| format!("certification.proof_producers (dp.toml) = {entries:?}: {e}"))?
+        }
+        // Without the option: the project's cvc5, in CPC.
+        (None, None) => vec![Producer { prover: "cvc5".to_string(), format: Format::Cpc }],
+    };
     // The checker and its signature files come from the environment of the
     // pinned tools, not from the project.
     let ethos = source("DP_ETHOS")?.unwrap_or_else(|| "ethos".to_string());
@@ -453,6 +495,7 @@ pub fn load_with(
         ),
         check_limit: check_given.then(|| Duration::from_secs_f64(check.value)),
         proof_limit: (proof_megabytes.value as usize) << 20,
+        proof_producers,
         trace: trace_file.map(|f| {
             let retention = match retention {
                 RetentionOption::Complete => Retention::Complete,

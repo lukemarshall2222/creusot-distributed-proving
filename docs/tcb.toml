@@ -1,7 +1,8 @@
 # The TCB_Document (R7.8). The items are derived from requirements.md by
 # `cargo run -p tcb-check -- --write`; the tools, their reasons, the
 # checker entries, the checker-output and outcome-to-label tables and the
-# every_label marks are written by hand.
+# every_label marks and the recorded outcomes of assumptions are written by
+# hand.
 # `ci/tcb-check` checks both.
 
 information_order = [
@@ -247,6 +248,7 @@ kind = "assumption"
 status = "To check"
 requirements = ["R5.1"]
 summary = "cvc5 can emit CPC and Alethe proofs that cover quantifier instantiation, Skolemization and the theories Creusot goals use (uninterpreted functions, integers, algebraic datatypes, arrays, bit-vectors), without Trust_Steps for those theories."
+outcome = "Not decided. CPC, 2026-12-21, `tests/diff/certify_all_on_off/` over the CI corpus (16 files) with the pinned cvc5 and the proof options of dp-cert, trust steps off: 2436 proofs were certified by the pinned Ethos, none was checked-incomplete, and Ethos rejected none. 7082 of 9540 proof-producing runs gave no proof within their limits; the log does not separate a cvc5 that found no proof in its time from one that had no proof without a trust step, so the cover of the theories is not measured. Alethe: no test; by hand cvc5 wrote `hole` steps for an arithmetic problem (task 23.1)."
 
 [[item]]
 id = "AS-6"
@@ -259,6 +261,7 @@ requirements = [
     "R5.3",
 ]
 summary = "Ethos and Carcara can check a proof whose leaves are a subset of the input problem's assertions, can check a Composed_Certificate in which imported Lemmas appear first as assumptions and then as derived facts, and check every universal-inst"
+outcome = "Ethos: holds in the tests. A proof whose leaves are a subset of the assertions: `a_proof_is_accepted_for_its_own_reference_only` and `the_checker_alone_refuses_an_assumption_that_the_reference_does_not_assert` in `tests/certs/tamper/` (a reference with more assertions is accepted). A Composed_Certificate with a Lemma first refuted in a scope and then used, and an instance justified by an `instantiate` step that Ethos checks against the Assertion: `tests/certs/compose/` (an instance that the Assertion does not have is rejected). Carcara: no test; it has no checker entry."
 
 [[item]]
 id = "AS-7"
@@ -409,6 +412,7 @@ requirements = [
     "R5.3",
 ]
 summary = "Ethos and Carcara can check a sub-proof whose assumptions are discharged into an implication (CPC `SCOPE`, Alethe subproofs), so that a Composed_Certificate can show that each imported Lemma follows from the open assumptions that R5.2 crite"
+outcome = "Ethos: holds in the tests. `a_certificate_with_a_lemma_sub_proof_is_accepted_for_the_goal` and `a_refutation_that_does_not_use_the_negated_lemma_is_closed_all_the_same` in `tests/certs/compose/`: the pinned Ethos accepts a sub-proof closed by `scope`, and rejects the target proof alone and a Lemma that does not follow. Alethe subproofs with Carcara: no test."
 
 [[item]]
 id = "AS-24"
@@ -471,6 +475,7 @@ requirements = [
     "R7.6",
 ]
 summary = "The pinned Ethos and Carcara can check a proof against an SMT-LIB input problem supplied as a separate file, and accept only proofs whose assumptions are assertions of that file after parsing, or can report the assumptions a checked proof u"
+outcome = "Ethos: holds in the tests. `the_checker_alone_refuses_an_assumption_that_the_reference_does_not_assert` in `tests/certs/tamper/` runs the pinned Ethos alone with the option list of the TCB_Document: it accepts the proof for its problem and for a reference with one more assertion, and refuses a reference with a missing, a weaker and another assertion. It also refuses a proof that declares the constants of the reference again, which is why the Session takes the declarations out of a proof. Carcara: no test."
 
 [[item]]
 id = "AS-31"
@@ -502,6 +507,7 @@ requirements = [
     "R5.2",
 ]
 summary = "In every proof that the pinned cvc5 produces, and that a Sharing_Solver patch produces for a Job with mid-run imports, each imported Lemma and each instance of an imported Instantiation_Hint appears as an `assume` step whose formula matches"
+outcome = "Not tested: no Session has imported Lemmas or Instantiation_Hints before sharing exists (tasks 27 and 28). The check that every `assume` of a proof is an assertion of the print runs on every certificate (`assumptions_asserted`), and found no mismatch in the 2436 certified proofs of the CI corpus on 2026-12-21."
 
 [[item]]
 id = "AS-35"
@@ -519,6 +525,7 @@ requirements = [
     "R5.2",
 ]
 summary = "The pinned cvc5, run with the proof options in the project configuration (global DAG definitions and trust steps off), prints CPC and Alethe proofs whose commands are within the supported fragment of R5.2 (R5.1 criterion 11)."
+outcome = "CPC: holds but for one proof that was not identified. 2026-12-21, `tests/diff/certify_all_on_off/` over the CI corpus: of the proofs that the pinned cvc5 printed with the proof options of dp-cert (`--no-proof-dag-global`, `--no-proof-allow-trust`, `--dag-thresh=0`), 2436 were in the supported fragment and certified, and one, in `bdd.coma`, was refused for a banned command; a second run of that file had 768 certified and none refused. The log names the refused command since then. Also `certifying_prints_and_proofs_are_what_the_checker_reads` in `tests/integration/certs/real_tools.rs`. Alethe: no test."
 
 [[item]]
 id = "AS-37"
@@ -537,6 +544,7 @@ kind = "assumption"
 status = "To check"
 requirements = ["R5.3"]
 summary = "The Printed_Goals that certifying Drivers produce contain no `define-fun-rec`, `define-funs-rec`, `push` or `pop`, which Ethos does not accept in a reference file (R5.3 criterion 1, AS-30)."
+outcome = "Holds in the tests for the prints of the certifying pipeline (`eliminate_recursion`, `eliminate_match`): `certifying_prints_and_proofs_are_what_the_checker_reads` in `tests/integration/certs/real_tools.rs` reads the stored prints of Goals over a recursive function, a recursive predicate and `match`: no `define-fun-rec`, `define-funs-rec`, `push`, `pop` or `match`. On the CI corpus on 2026-12-21 no certifying print failed and Ethos rejected no reference (2436 certified, none rejected). Without the pipeline a print has `match`, which Ethos does not read."
 
 [[item]]
 id = "AS-39"

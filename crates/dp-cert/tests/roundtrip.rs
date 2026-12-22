@@ -331,3 +331,36 @@ fn the_formats_have_their_limits() {
     assert_eq!(limits::of("composed-certificate"), Some(limits::COMPOSED_CERTIFICATE));
     assert!(limits::COMPOSED_CERTIFICATE > limits::CPC_PROOF);
 }
+
+/// R5.4 criterion 1: the same certificate checked twice is one entry of
+/// the Certificate_Store. The pinned checker names its reference file in
+/// warnings, and that file has another path in every run (found by the
+/// certificate canaries on 2026-12-21: the content hash of an entry
+/// changed with every check). The record keeps `<input>` for the path.
+// P-ID: P5.4.2
+#[test]
+fn the_record_of_a_run_does_not_depend_on_where_its_reference_file_was() {
+    use dp_cert::output_for_record;
+    let said = |path: &str| format!("{path}:132.70: Unprocessed attribute NONE\ncorrect\n").into_bytes();
+    let one = output_for_record(&said("/tmp/nix-shell.a/dp-frontend-4288/run2199023255560.reference.smt2"), ".reference.smt2");
+    let two = output_for_record(&said("/var/folders/x y/dp-frontend-5223/run7.reference.smt2"), ".reference.smt2");
+    assert_eq!(String::from_utf8(one.clone()).unwrap(), "<input>:132.70: Unprocessed attribute NONE\ncorrect\n");
+    // A directory with a space in its name: the words before the last one
+    // of the path stay, so the two records differ. No path that a
+    // Session uses has one: the directory is made by the Front_End.
+    assert_ne!(one, two);
+    let two = output_for_record(&said("/var/folders/xy/dp-frontend-5223/run7.reference.smt2"), ".reference.smt2");
+    assert_eq!(one, two);
+    // More than one path, a path in the middle of a line, and none.
+    let text = b"warning at a/b.reference.smt2 and c.reference.smt2\n\tin d/reference.smt2: x\ncorrect\n";
+    assert_eq!(
+        String::from_utf8(output_for_record(text, "reference.smt2")).unwrap(),
+        "warning at <input> and <input>\n\tin <input>: x\ncorrect\n"
+    );
+    assert_eq!(output_for_record(b"correct\n", ".reference.smt2"), b"correct\n");
+    assert_eq!(output_for_record(b"correct\n", ""), b"correct\n");
+    // What decides the outcome is not touched.
+    for output in [&b"correct\n"[..], b"incorrect\n", b"", b"Error: x\n"] {
+        assert_eq!(dp_cert::outcome(Some(0), &output_for_record(output, ".reference.smt2")), dp_cert::outcome(Some(0), output));
+    }
+}

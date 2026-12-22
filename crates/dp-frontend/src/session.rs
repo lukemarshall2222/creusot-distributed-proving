@@ -100,6 +100,19 @@ pub struct Certification {
     /// The rules that the signature files declare; a certificate with a
     /// step of another rule is not given to the checker (R5.3 criterion 19).
     pub rules: std::sync::Arc<BTreeSet<String>>,
+    /// The proof-producer list (R5.1 criterion 11), the entries for CPC
+    /// first. For the target proof of a Result the first entry is asked
+    /// whose prover the project has; with an empty list nothing is.
+    pub producers: Vec<Producer>,
+}
+
+/// An entry of the proof-producer list: a prover of the project, by its
+/// name or its name and version as `why3find.json` has it, and the
+/// Checkable_Proof_Format that it is asked for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Producer {
+    pub prover: String,
+    pub format: Format,
 }
 
 /// A member of the Portfolio: a Solver_Configuration as it was parsed.
@@ -502,7 +515,7 @@ pub struct Session<E: Env, W: Why3find> {
 const LOCAL: &str = "local";
 
 /// Identifiers of the runs of certification start here.
-const CERT_BASE: u64 = 1 << 41;
+pub const CERT_BASE: u64 = 1 << 41;
 
 /// Where a certification is.
 enum CertStage {
@@ -1409,15 +1422,38 @@ impl<E: Env, W: Why3find> Session<E, W> {
         let Some((gid, micros)) = self.calls.get(&call).map(|c| (c.gid.clone(), c.micros)) else {
             return refuse(self);
         };
-        // The proof producer is the project's cvc5; it is not trusted.
+        // The proof producer is the first entry of the proof-producer list
+        // whose prover the project has (R5.1 criterion 11); the list has
+        // its entries for CPC first. It is not trusted. With an empty list
+        // no proof is asked for, and the Result is unchecked (criterion 4).
+        let listed = self.certification.as_ref().map(|c| c.producers.clone()).unwrap_or_default();
+        if listed.is_empty() {
+            eprintln!("dp-frontend: goal {gid}: no certificate, the proof-producer list is empty");
+            return refuse(self);
+        }
         self.load_provers()?;
-        let producer = self.provers.as_ref().expect("loaded").values().find(|p| {
-            p.info.prover.split_once('@').map_or(p.info.prover.as_str(), |(n, _)| n) == "cvc5"
+        let provers = self.provers.as_ref().expect("loaded");
+        let chosen = listed.iter().find_map(|entry| {
+            let found = provers.values().find(|p| {
+                let prover = p.info.prover.as_str();
+                prover == entry.prover || prover.split_once('@').is_some_and(|(name, _)| name == entry.prover)
+            })?;
+            Some((entry.format, found))
         });
-        let Some(producer) = producer else {
-            eprintln!("dp-frontend: goal {gid}: no certificate, cvc5 is not a prover of the project");
+        let Some((format, producer)) = chosen else {
+            eprintln!("dp-frontend: goal {gid}: no certificate, no prover of the proof-producer list is a prover of the project");
             return refuse(self);
         };
+        // Alethe is the second format. No checker for it is pinned with an
+        // entry of the TCB_Document, so that its proof could not be
+        // checked: none is asked for.
+        if format != Format::Cpc {
+            eprintln!(
+                "dp-frontend: goal {gid}: no certificate, the proof producer {} writes Alethe, and no checker for it is in the TCB_Document",
+                producer.info.prover
+            );
+            return refuse(self);
+        }
         let (prover, exe, program, extension, driver) = (
             producer.info.prover.clone(),
             producer.exe.clone(),
@@ -1482,7 +1518,12 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 self.cert_proved(cert, stored.proof)
             }
             None => {
-                self.cert_produce(&mut cert, !local && self.coordinator().is_some())?;
+                // One request for each Result: a proof Job while the Session
+                // is connected and has not switched to the fallback, a run
+                // on this machine otherwise and for the local certification
+                // of R1.2 criterion 8 (R5.1 criterion 11).
+                let on_cluster = !local && self.coordinator().is_some() && !self.state().fell_back;
+                self.cert_produce(&mut cert, on_cluster)?;
                 self.certs.push(cert);
                 Ok(())
             }
@@ -1571,8 +1612,9 @@ impl<E: Env, W: Why3find> Session<E, W> {
         cert.facts.in_fragment = dp_cert::fragment::in_fragment(&proof, &certification.rules);
         if !cert.facts.in_fragment {
             eprintln!(
-                "dp-frontend: goal {}: the certificate has a banned command (it is not in the supported fragment); it is not checked",
-                cert.gid
+                "dp-frontend: goal {}: the certificate has a banned command (it is not in the supported fragment): {}; it is not checked",
+                cert.gid,
+                dp_cert::fragment::banned(Format::Cpc, &proof, &certification.rules).unwrap_or_default()
             );
             *self.cert_sources.entry("refused for a banned command").or_insert(0) += 1;
             self.cert_finish(cert);
@@ -1623,6 +1665,23 @@ impl<E: Env, W: Why3find> Session<E, W> {
         let pinned = |kind: Kind, hash: Hash| self.lock.pins(kind, &self.platform).any(|(_, pin)| pin == hash);
         cert.facts.checker_pinned = pinned(Kind::Checker, checker_hash);
         cert.facts.signature_pinned = pinned(Kind::CheckerSignature, certification.signature_hash);
+        // R7.7 criterion 4: a checker that is not the Lock_File's certifies
+        // nothing, whatever it answers, and the mismatch is logged.
+        if !cert.facts.checker_pinned {
+            eprintln!(
+                "dp-frontend: goal {}: checker mismatch: the binary of {} has the hash {}, which the Lock_File does not pin; its answer certifies nothing",
+                cert.gid,
+                certification.ethos,
+                checker_hash.to_hex()
+            );
+        }
+        if !cert.facts.signature_pinned {
+            eprintln!(
+                "dp-frontend: goal {}: checker mismatch: the signature files have the hash {}, which the Lock_File does not pin; the check certifies nothing",
+                cert.gid,
+                certification.signature_hash.to_hex()
+            );
+        }
         // Criteria 13 and 16: the options of this run are those of the
         // TCB_Document's entry, and none of them is banned.
         let signature = certification.signature.display().to_string();
@@ -1701,7 +1760,13 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     status: if done.timed_out { None } else { done.status },
                     // Of a run that was stopped, nothing is kept: what it
                     // had printed by then is no answer.
-                    output: if done.timed_out { Vec::new() } else { done.output.clone() },
+                    // The path of the reference file is another in every
+                    // run, and is no part of what the checker said.
+                    output: if done.timed_out {
+                        Vec::new()
+                    } else {
+                        dp_cert::output_for_record(&done.output, &format!("{}{}", dp_shell::solver::REFERENCE, cert.extension))
+                    },
                     outcome,
                 });
                 if let Some(record) = &record {
@@ -1751,29 +1816,35 @@ impl<E: Env, W: Why3find> Session<E, W> {
     }
 
     /// The Cluster answered a proof Job, or will not: `output` is what the
-    /// producer printed, if the Job ran. Without it the producer runs here.
+    /// producer printed, if the Job ran. Without it there is no proof: the
+    /// one request for this Result was made (R5.1 criterion 11), and the
+    /// Result is unchecked for its missing proof message (criterion 4).
     fn cert_job_ended(&mut self, job_id: &str, output: Option<Vec<u8>>) -> Result<bool, SessionError> {
         let Some(at) = self.certs.iter().position(
             |c| matches!(&c.stage, CertStage::Producing { job: Some(j), .. } if j == job_id),
         ) else {
             return Ok(false);
         };
-        let mut cert = self.certs.remove(at);
+        let cert = self.certs.remove(at);
         match output {
             Some(output) => {
                 *self.cert_sources.entry("from Workers").or_insert(0) += 1;
                 self.cert_produced(cert, Some(output))?
             }
             None => {
-                self.cert_produce(&mut cert, false)?;
-                self.certs.push(cert);
+                eprintln!(
+                    "dp-frontend: goal {}: no certificate, the Cluster did not answer the proof Job {job_id} (missing proof message)",
+                    cert.gid
+                );
+                *self.cert_sources.entry("not answered by the Cluster").or_insert(0) += 1;
+                self.cert_finish(cert);
             }
         }
         Ok(true)
     }
 
     /// Proof Jobs that the Cluster will not answer in time, or at all, are
-    /// run on this machine instead.
+    /// cancelled, and their Results get no certificate.
     fn cert_fallback(&mut self, all: bool) -> Result<(), SessionError> {
         let now = self.now();
         let late: Vec<String> = self
@@ -2662,7 +2733,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
         }
         self.cluster_events()?;
         self.reconnect();
-        // Proof Jobs that are late, or whose Cluster is gone, run here.
+        // Proof Jobs that are late, or whose Cluster is gone, end.
         let gone = self.cluster.is_none();
         self.cert_fallback(gone)?;
         self.reap()?;

@@ -5,7 +5,8 @@
 // dp-core Front_End machine, on a simulated network. Every test is
 // deterministic in its seed.
 
-use dp_formats::cluster::{Message, Operation, Registry};
+use dp_formats::cluster::{JobKind, Message, Operation, Registry};
+use dp_frontend::session::CERT_BASE;
 use dp_sim::{command_key, credential, operator_key, revocation, truth, Call, Cluster, Reply, Setup, Speeds, COORDINATOR, MARGIN, OTHER_PROVER, PROVER, SILENCE, WORKERS};
 use dp_testkit::sim::{Faults, Happened};
 use proptest::prelude::*;
@@ -823,21 +824,181 @@ fn a_forged_certificate_certifies_nothing() {
     assert!(cluster.front_end.labels()["sim.mlw"].iter().all(|g| !g.proof));
 }
 
-// P-ID: P5.2.3
+/// The requests of a proof-producing run in the log (P5.1.12): the Goals of
+/// the proof Jobs that the Front_End submitted, and the inputs of the
+/// producer runs that it started on its own machine, both in order.
+fn proof_requests(cluster: &Cluster) -> (Vec<String>, Vec<Vec<u8>>) {
+    let world = cluster.world.borrow();
+    let (mut jobs, mut local) = (Vec::new(), Vec::new());
+    for (_, what) in &world.log {
+        match what {
+            Happened::Sent { node, message: Message::Submit(job), .. }
+                if *node == dp_sim::FRONT_END && job.kind == JobKind::Certify =>
+            {
+                jobs.push(job.goal.clone())
+            }
+            // A run of certification that does not get a certificate to
+            // check is a proof producer.
+            Happened::Started { node, run, input, .. }
+                if *node == dp_sim::FRONT_END && *run >= CERT_BASE && !input.starts_with(b"(step proof-of ") =>
+            {
+                local.push(input.clone())
+            }
+            _ => {}
+        }
+    }
+    (jobs, local)
+}
+
+/// The checker runs on the Front_End's machine.
+fn checker_runs(cluster: &Cluster) -> usize {
+    let world = cluster.world.borrow();
+    world.started.iter().filter(|(node, _, input)| *node == dp_sim::FRONT_END && input.starts_with(b"(step proof-of ")).count()
+}
+
+/// Three Goals with a text each: two that are proved and one that is not.
+fn three() -> Vec<Call> {
+    numbered(vec![call(0, "unsat 30000", 100_000), call(1_000, "unknown 20000", 100_000), call(50_000, "unsat 5000", 100_000)])
+}
+
+// P-ID: P5.1.12
+// While the Session is connected and has not switched to the fallback, the
+// one request for the target proof of a Result is a proof Job.
 #[test]
-fn without_a_cluster_the_certificate_is_produced_at_home() {
+fn a_connected_session_asks_the_cluster_once_for_each_target_proof() {
+    let script = three();
+    let mut cluster = Cluster::with(33, Faults::none(), 2, 0, script.clone(), certifying(&script));
+    cluster.run_until(3 * horizon(&script));
+    let (jobs, local) = proof_requests(&cluster);
+    assert_eq!(jobs, ["sim.mlw:T.G0", "sim.mlw:T.G2"]);
+    assert!(local.is_empty(), "{local:?}");
+    assert_eq!(checker_runs(&cluster), 2);
+    assert_eq!(label_of(&cluster, "G0"), "certified");
+    assert_eq!(label_of(&cluster, "G2"), "certified");
+}
+
+// P-ID: P5.1.12
+// Without a connection the one request is a run on this machine.
+#[test]
+fn without_a_connection_each_target_proof_is_asked_for_at_home_once() {
+    let script = three();
+    let mut cluster = Cluster::with(34, Faults::none(), 1, 0, script.clone(), certifying(&script));
+    cluster.crash(COORDINATOR, true);
+    cluster.run_until(3 * horizon(&script));
+    let (jobs, local) = proof_requests(&cluster);
+    assert!(jobs.is_empty(), "{jobs:?}");
+    // In the order in which the runs of this machine ended.
+    let (mut local, mut expected) = (local, vec![b"unsat 30000".to_vec(), b"unsat 5000".to_vec()]);
+    local.sort();
+    expected.sort();
+    assert_eq!(local, expected);
+    assert_eq!(checker_runs(&cluster), 2);
+    assert_eq!(label_of(&cluster, "G0"), "certified");
+    assert_eq!(label_of(&cluster, "G2"), "certified");
+}
+
+// P-ID: P5.1.12
+// After the switch to the fallback the request is a run on this machine,
+// also when the Coordinator is there again.
+#[test]
+fn after_the_fallback_a_target_proof_is_asked_for_at_home() {
+    let script = numbered(vec![call(0, "unknown 20000", 100_000), call(2_000_000, "unsat 7000", 100_000)]);
+    let mut cluster = Cluster::with(35, Faults::none(), 1, 0, script.clone(), certifying(&script));
+    cluster.run_until(5_000);
+    cluster.crash(COORDINATOR, true);
+    cluster.run_until(1_000_000);
+    cluster.start_coordinator();
+    cluster.run_until(3 * horizon(&script));
+    assert_eq!(cluster.answer(1).unwrap().0, Reply::Valid);
+    let (jobs, local) = proof_requests(&cluster);
+    assert!(jobs.is_empty(), "{jobs:?}");
+    assert_eq!(local, [b"unsat 7000".to_vec()]);
+    assert_eq!(label_of(&cluster, "G1"), "certified");
+}
+
+// P-ID: P5.1.12, P5.1.2
+// A proof Job that the Cluster does not answer is the one request for its
+// Result: the proof is not asked for a second time, and that Result gets no
+// certificate (R5.1 criterion 4, a missing proof message).
+#[test]
+fn a_proof_job_that_is_not_answered_is_not_asked_for_again() {
     let script = numbered(vec![call(0, "unsat 30000", 100_000)]);
     let mut cluster = Cluster::with(32, Faults::none(), 1, 0, script.clone(), certifying(&script));
     // The Coordinator is gone before the proof Job can be answered.
     cluster.run_until(45_000);
     cluster.crash(COORDINATOR, true);
-    cluster.run_until(horizon(&script));
-    assert_eq!(cluster.answer(0).unwrap().0, Reply::Valid);
-    assert_eq!(label_of(&cluster, "G0"), "certified");
-    // The producer and the checker both ran on the Front_End's machine.
+    cluster.run_until(3 * horizon(&script));
+    let (jobs, local) = proof_requests(&cluster);
+    assert_eq!(jobs, ["sim.mlw:T.G0"]);
+    // What this machine was asked for belongs to Results of its own runs:
+    // the fallback runs the call here, and that run's proof is a Result of
+    // its own.
     let world = cluster.world.borrow();
-    let local: Vec<_> = world.started.iter().filter(|(node, _, _)| *node == dp_sim::FRONT_END).collect();
-    assert!(local.len() >= 2, "{local:?}");
+    let own = world.started.iter().filter(|(node, run, _)| *node == dp_sim::FRONT_END && *run < CERT_BASE).count();
+    assert!(local.len() <= own, "{local:?} after {own} runs of this machine");
+    assert_eq!(checker_runs(&cluster), local.len());
+}
+
+// P-ID: P5.1.12, P1.2.7
+// In certify-all mode the proof of the Local_Fast_Pass is certified from
+// runs on this machine although the Session is connected, and the proof of
+// an Escalated_Goal by a proof Job.
+#[test]
+fn in_certify_all_mode_a_first_pass_proof_is_asked_for_at_home_and_a_race_proof_on_the_cluster() {
+    let script = vec![
+        Call { at: 0, goal: 0, prover: PROVER.into(), text: b"unsat 5000".to_vec(), micros: 20_000 },
+        // Too slow for the first pass, and proved by a Worker afterwards.
+        Call { at: 0, goal: 1, prover: PROVER.into(), text: b"unsat 40000".to_vec(), micros: 20_000 },
+        Call { at: 30_000, goal: 1, prover: PROVER.into(), text: b"unsat 40000".to_vec(), micros: 100_000 },
+    ];
+    let setup = Setup {
+        certify_all: true,
+        fast: [0, 1].into(),
+        other_prints: [(0, b"unsat 5000".to_vec()), (1, b"unsat 40000".to_vec())].into(),
+        ..Setup::plain()
+    };
+    let mut cluster = Cluster::with(36, Faults::none(), 2, 0, script.clone(), setup);
+    cluster.run_until(3 * horizon(&script));
+    let (jobs, local) = proof_requests(&cluster);
+    assert_eq!(cluster.answer(0).unwrap().0, Reply::Valid);
+    assert_eq!(cluster.answer(2).unwrap().0, Reply::Valid);
+    assert_eq!(local, [b"unsat 5000".to_vec()]);
+    assert_eq!(jobs, ["sim.mlw:T.G1"]);
+    assert_eq!(label_of(&cluster, "G0"), "certified");
+    assert_eq!(label_of(&cluster, "G1"), "certified");
+    // G0 never went to the Cluster (P1.2.7).
+    let world = cluster.world.borrow();
+    let goals: Vec<&str> = world
+        .log
+        .iter()
+        .filter_map(|(_, what)| match what {
+            Happened::Sent { message: Message::Submit(job), .. } => Some(job.goal.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(goals, ["sim.mlw:T.G1", "sim.mlw:T.G1"]);
+}
+
+// P-ID: P5.1.12, P5.1.2
+// With an empty proof-producer list, or one whose only entries are for a
+// format without a checker, no proof is asked for and no checker runs: the
+// Results stay without a certificate (R5.1 criterion 4).
+#[test]
+fn with_an_empty_proof_producer_list_nothing_is_asked_for() {
+    use dp_core::fragment::Format;
+    for producers in [vec![], vec![dp_frontend::session::Producer { prover: "cvc5".into(), format: Format::Alethe }]] {
+        let script = three();
+        let mut cluster = Cluster::with(37, Faults::none(), 2, 0, script.clone(), Setup { producers, ..certifying(&script) });
+        cluster.run_until(3 * horizon(&script));
+        let (jobs, local) = proof_requests(&cluster);
+        assert!(jobs.is_empty() && local.is_empty(), "{jobs:?} {local:?}");
+        assert_eq!(checker_runs(&cluster), 0);
+        for rid in 0..script.len() {
+            assert!(cluster.answer(rid).is_some_and(|(reply, _)| reply != Reply::Valid), "call {rid}");
+        }
+        assert!(cluster.front_end.labels()["sim.mlw"].iter().all(|g| !g.proof));
+        assert_eq!(label_of(&cluster, "G0"), "unchecked");
+    }
 }
 
 /// The Goals of `mixed` in a Session with certification and the

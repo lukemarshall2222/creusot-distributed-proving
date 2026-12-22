@@ -24,7 +24,8 @@ pub mod proof;
 pub mod reference;
 
 pub use check::{
-    accepted, assumptions_asserted, check_command, checker_entry, has_trusted_step, no_hole, options_listed, outcome, tables,
+    accepted, assumptions_asserted, check_command, checker_entry, has_trusted_step, no_hole, options_listed, outcome,
+    output_for_record, tables,
     tree_hash, CheckRecord, Checked, Checker, CheckerOutcome, TCB_DOCUMENT,
 };
 

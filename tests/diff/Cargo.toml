@@ -43,5 +43,9 @@ path = "export_vs_why3find/main.rs"
 name = "dist_vs_local"
 path = "dist_vs_local/main.rs"
 
+[[test]]
+name = "certify_all_on_off"
+path = "certify_all_on_off/main.rs"
+
 [lints]
 workspace = true

@@ -329,3 +329,41 @@ fn a_changed_signature_file_is_found_by_its_hash() {
     assert_eq!(other.signature_hash().unwrap(), pinned);
     std::fs::remove_dir_all(&t.tmp).unwrap();
 }
+
+// AS-30, for Ethos: the pinned checker alone, with the option list of the
+// TCB_Document and without the assumption check that this program makes
+// before it, accepts the proof for the problem that it proves, also with
+// more assertions, and refuses it for a reference file that does not
+// assert what the proof assumes.
+#[test]
+fn the_checker_alone_refuses_an_assumption_that_the_reference_does_not_assert() {
+    let Some(t) = tools("alone") else { return };
+    let proof = proof(&t);
+    let entry = dp_cert::checker_entry().unwrap();
+    let run = |reference: &str| {
+        let (reference_file, proof_file) = (t.tmp.join("alone.smt2"), t.tmp.join("alone.cpc"));
+        std::fs::write(&reference_file, reference).unwrap();
+        std::fs::write(&proof_file, &proof).unwrap();
+        let out = std::process::Command::new(&t.checker.ethos)
+            .args(entry.arguments(&t.checker.signature.display().to_string(), &reference_file.display().to_string()))
+            .arg(&proof_file)
+            .output()
+            .unwrap();
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        (out.status.code() == Some(0) && String::from_utf8_lossy(&out.stdout).trim() == "correct", said)
+    };
+    let (accepted, said) = run(PROBLEM);
+    assert!(accepted, "{said}");
+    let (accepted, said) = run(&PROBLEM.replace("(check-sat)", "(assert (> x 7))\n(check-sat)"));
+    assert!(accepted, "{said}");
+    for (what, reference) in [
+        ("missing", PROBLEM.replace("(assert (> y x))\n", "")),
+        ("weaker", PROBLEM.replace("(assert (> y x))", "(assert (>= y x))")),
+        ("other", PROBLEM.replace("(assert (> x y))", "(assert (> x 0))")),
+    ] {
+        let (accepted, said) = run(&reference);
+        assert!(!accepted, "accepted for a reference with a {what} assertion: {said}");
+        assert!(said.contains("was not part of the referenced assertions"), "{what}: {said}");
+    }
+    std::fs::remove_dir_all(&t.tmp).unwrap();
+}

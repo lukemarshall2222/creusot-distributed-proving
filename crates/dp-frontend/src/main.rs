@@ -116,6 +116,7 @@ fn main() -> ExitCode {
                     },
                     check_micros: options.check_limit.map(|d| d.as_micros() as u64),
                     proof_limit: options.proof_limit,
+                    producers: options.proof_producers,
                     rules: std::sync::Arc::new(rules),
                 }),
                 Err(e) => return fail(format!("the signature files of the checker: {e}")),

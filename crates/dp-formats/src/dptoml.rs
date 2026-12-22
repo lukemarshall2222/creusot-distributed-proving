@@ -218,6 +218,11 @@ pub struct CertificationOptions {
     pub label_deadline_seconds: Option<f64>,
     /// The largest certificate that the Session takes, in megabytes.
     pub proof_megabytes: Option<u64>,
+    /// The proof-producer list (R5.1 criterion 11): what may be asked for
+    /// the target proof of a Result, each as `prover:format` with the
+    /// format `cpc` or `alethe`. Absent: the project's cvc5 in CPC. Empty:
+    /// no proof is asked for, and such a Result is unchecked.
+    pub proof_producers: Option<Vec<String>>,
 }
 
 /// Why a `dp.toml` was refused, with the byte offset in the text of what
@@ -352,6 +357,7 @@ impl ProjectConfig {
             ("proof_deadline_seconds", c.proof_deadline_seconds.map(time)),
             ("label_deadline_seconds", c.label_deadline_seconds.map(time)),
             ("proof_megabytes", number(c.proof_megabytes)),
+            ("proof_producers", c.proof_producers.as_deref().map(list)),
         ]);
         let p = &self.portfolio;
         table(&mut out, "[portfolio]", &[

@@ -133,6 +133,66 @@ pub fn in_fragment_of(format: Format, proof: &[u8], rules: &BTreeSet<String>) ->
     commands(proof, rules).is_some_and(|commands| !commands.is_empty() && fragment_ok(format, &commands))
 }
 
+/// For the log, and no check: what keeps a proof out of the supported
+/// fragment, by the first command that `command_ok` refuses. `None` for a
+/// proof that `in_fragment_of` accepts.
+pub fn banned(format: Format, proof: &[u8], rules: &BTreeSet<String>) -> Option<String> {
+    let Some(tokens) = tokens(proof) else {
+        return Some("it has a comment, an unclosed string or an unclosed quoted symbol".to_string());
+    };
+    let Some(commands) = commands(proof, rules) else {
+        return Some("it is no sequence of commands".to_string());
+    };
+    if commands.is_empty() {
+        return Some("it has no command".to_string());
+    }
+    let shown = |token: Option<&Token>| match token {
+        Some(Token::Atom(atom)) => String::from_utf8_lossy(atom).chars().take(60).collect::<String>(),
+        _ => String::new(),
+    };
+    // The place of each command's name: the token after an opening
+    // parenthesis at the top level.
+    let (mut depth, mut number, mut at) = (0usize, 0usize, 0usize);
+    while at < tokens.len() {
+        match tokens[at] {
+            Token::Open => {
+                if depth == 0 {
+                    if !dp_core::fragment::command_ok(format, commands[number]) {
+                        // Its rule, if it names one among its own items.
+                        let (mut inner, mut k, mut rule) = (1usize, at + 1, None);
+                        while inner > 0 && k < tokens.len() {
+                            match tokens[k] {
+                                Token::Open => inner += 1,
+                                Token::Close => inner -= 1,
+                                Token::Atom(b":rule") if inner == 1 && rule.is_none() => rule = Some(shown(tokens.get(k + 1))),
+                                Token::Atom(_) => {}
+                            }
+                            k += 1;
+                        }
+                        let name = shown(tokens.get(at + 1));
+                        return Some(match (commands[number].kind, rule) {
+                            (CommandKind::Step | CommandKind::StepPop, Some(rule)) => format!(
+                                "command {} is a `{name}` with the rule `{rule}`, which is no single rule of the pinned rules",
+                                number + 1
+                            ),
+                            (CommandKind::Step | CommandKind::StepPop, None) => {
+                                format!("command {} is a `{name}` without a rule", number + 1)
+                            }
+                            _ => format!("command {} is `{name}`", number + 1),
+                        });
+                    }
+                    number += 1;
+                }
+                depth += 1;
+            }
+            Token::Close => depth = depth.saturating_sub(1),
+            Token::Atom(_) => {}
+        }
+        at += 1;
+    }
+    None
+}
+
 /// The rules that the signature files under `dir` declare: the names of
 /// their `declare-rule` commands. The files are those whose hash the
 /// Lock_File pins.
@@ -185,6 +245,29 @@ mod tests {
 
     const PROOF: &str = "(assume @p1 (> x 0))\n(step @p2 :rule refl :args (0))\n(assume-push @p3 (= x \"a ) b\"))\n\
 (step-pop @p4 :rule scope :premises (@p2))\n(step @p5 false :rule trans :premises (@p1 @p4))\n";
+
+    // What the log says of a refused proof names its first refused
+    // command, and says nothing of a proof in the fragment.
+    #[test]
+    fn the_first_refused_command_is_named() {
+        let rules = pinned();
+        assert_eq!(banned(Format::Cpc, PROOF.as_bytes(), &rules), None);
+        for (proof, expected) in [
+            (format!("(define @t1 () (+ x 1))\n{PROOF}"), "command 1 is `define`"),
+            (format!("{PROOF}(declare-rule mine () :conclusion false)\n"), "command 6 is `declare-rule`"),
+            (PROOF.replace(":rule trans", ":rule mine"), "command 5 is a `step` with the rule `mine`"),
+            (PROOF.replace(":rule scope ", ""), "command 4 is a `step-pop` without a rule"),
+            (format!("{PROOF}; a comment\n"), "it has a comment"),
+            (format!("{PROOF}x\n"), "it is no sequence of commands"),
+            (String::new(), "it has no command"),
+        ] {
+            let said = banned(Format::Cpc, proof.as_bytes(), &rules);
+            assert!(said.as_deref().is_some_and(|s| s.starts_with(expected)), "{proof:?}: {said:?}");
+            assert!(!in_fragment(proof.as_bytes(), &rules));
+        }
+        // An Alethe proof has no scopes.
+        assert_eq!(banned(Format::Alethe, PROOF.as_bytes(), &rules).as_deref(), Some("command 3 is `assume-push`"));
+    }
 
     #[test]
     fn a_proof_of_the_four_commands_with_pinned_rules_is_in_the_fragment() {

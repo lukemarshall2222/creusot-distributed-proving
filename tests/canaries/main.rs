@@ -14,6 +14,8 @@
 //!   every witness in the form of definitions (`witness.rs`);
 //! - plants the cache canaries in `.dp-cache/` and `.dp-certs/`
 //!   (`cache.rs`);
+//! - gives the certificate canaries to Sessions through the
+//!   Certificate_Store (`certificates.rs`);
 //! - runs every canary in every mode and fails on any proof label, on a
 //!   listed mode that did not run, on a mode that is not listed, and on a
 //!   mode that ran too few quantified canaries or proved too few witnesses
@@ -62,6 +64,7 @@ const HAND_WITNESSES: &str = include_str!("creusot/hand_witnesses.rs");
 const TRACEABILITY: &str = include_str!("../../docs/traceability.toml");
 
 mod cache;
+mod certificates;
 mod corpus;
 mod pipeline;
 mod witness;

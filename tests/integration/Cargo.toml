@@ -29,6 +29,10 @@ name = "certs_store_faults"
 path = "certs/store_faults.rs"
 
 [[test]]
+name = "certs_real_tools"
+path = "certs/real_tools.rs"
+
+[[test]]
 name = "pins"
 path = "pins/main.rs"
 

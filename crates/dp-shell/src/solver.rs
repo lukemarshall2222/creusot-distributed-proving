@@ -206,6 +206,11 @@ pub fn configured_seed(command: &str) -> Option<u64> {
     })
 }
 
+/// What the name of the second input file of a run has between the name of
+/// the run and the extension. A component that keeps the output of such a
+/// run knows the paths of that file in it by this.
+pub const REFERENCE: &str = ".reference";
+
 /// A solver process that is running.
 pub struct Run {
     child: Child,
@@ -276,7 +281,7 @@ pub fn start_with(
     fs::write(&input_path, input)?;
     let reference = match extra.reference {
         Some((bytes, extension)) => {
-            let path = dir.join(format!("{tag}.reference{extension}"));
+            let path = dir.join(format!("{tag}{REFERENCE}{extension}"));
             fs::write(&path, bytes)?;
             Some(path)
         }

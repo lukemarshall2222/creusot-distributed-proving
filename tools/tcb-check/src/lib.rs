@@ -97,6 +97,11 @@ pub struct Item {
     pub every_label: bool,
     /// The start of the item's text in `requirements.md`.
     pub summary: String,
+    /// Written by hand, for an Assumption: what the tests of the repository
+    /// found about it, and which tests. It does not change the status,
+    /// which is that of `requirements.md`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub outcome: String,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -192,6 +197,7 @@ pub fn items_of(requirements: &str) -> (Vec<Item>, BTreeMap<String, BTreeSet<Str
                                 requirements: Vec::new(),
                                 every_label: false,
                                 summary: summary_of(&text[start..end]),
+                                outcome: String::new(),
                                 id,
                             });
                         }
@@ -211,6 +217,7 @@ pub fn items_of(requirements: &str) -> (Vec<Item>, BTreeMap<String, BTreeSet<Str
                 requirements: Vec::new(),
                 every_label: false,
                 summary: summary_of(&text),
+                outcome: String::new(),
                 id,
             });
         }
@@ -310,6 +317,9 @@ pub fn check(tcb: &Tcb, requirements: &str, lock_tools: &[(String, String)]) -> 
                 item.id, item.requirements, wanted.requirements
             ));
         }
+        if !item.outcome.is_empty() && item.kind != "assumption" {
+            problems.push(format!("{}: a recorded outcome, and the item is no assumption", item.id));
+        }
         if item.kind == "trusted" && item.requirements.is_empty() && !item.every_label {
             problems.push(format!("{}: a trusted item that no requirement cites and that is not marked every_label", item.id));
         }
@@ -403,6 +413,7 @@ pub fn regenerate(tcb: &Tcb, requirements: &str) -> Tcb {
     let (mut items, _) = items_of(requirements);
     for item in &mut items {
         item.every_label = tcb.item.iter().any(|old| old.id == item.id && old.every_label);
+        item.outcome = tcb.item.iter().find(|old| old.id == item.id).map(|old| old.outcome.clone()).unwrap_or_default();
     }
     Tcb {
         information_order: implemented_order(),
@@ -417,7 +428,8 @@ pub fn regenerate(tcb: &Tcb, requirements: &str) -> Tcb {
 const HEADER: &str = "# The TCB_Document (R7.8). The items are derived from requirements.md by\n\
 # `cargo run -p tcb-check -- --write`; the tools, their reasons, the\n\
 # checker entries, the checker-output and outcome-to-label tables and the\n\
-# every_label marks are written by hand.\n\
+# every_label marks and the recorded outcomes of assumptions are written by\n\
+# hand.\n\
 # `ci/tcb-check` checks both.\n\n";
 
 pub fn print(tcb: &Tcb) -> String {
@@ -465,6 +477,10 @@ pub fn render(tcb: &Tcb) -> String {
     for i in &tcb.item {
         let cited = if i.every_label && i.requirements.is_empty() { "every label".to_string() } else { i.requirements.join(", ") };
         out.push_str(&format!("| {} | {} | {} | {} | {} |\n", i.id, i.kind, i.status, cited, i.summary.replace('|', "\\|")));
+    }
+    out.push_str("\n## Recorded outcomes of assumptions\n\nWhat the tests of the repository found. The status of an assumption is that of the requirements.\n\n");
+    for i in tcb.item.iter().filter(|i| !i.outcome.is_empty()) {
+        out.push_str(&format!("- **{}**: {}\n", i.id, i.outcome));
     }
     out.push_str(&format!("\n## Information order of the non-proof outcomes\n\n{}\n", tcb.information_order.join(" > ")));
     out
@@ -610,6 +626,13 @@ mod tests {
         found(&|d| d.item[9].requirements.pop().map(|_| ()).unwrap(), REQUIREMENTS, &t, "TB-2: requirements");
         // A trusted item without a requirement and without the mark.
         found(&|d| d.item[8].every_label = false, REQUIREMENTS, &t, "TB-1: a trusted item that no requirement cites");
+        // An outcome is recorded for an assumption only, and writing the
+        // document again keeps it.
+        found(&|d| d.item[8].outcome = "holds".into(), REQUIREMENTS, &t, "TB-1: a recorded outcome, and the item is no assumption");
+        let mut recorded = document();
+        recorded.item[5].outcome = "The patch has 40 lines.".into();
+        assert!(check(&recorded, REQUIREMENTS, &t).is_empty());
+        assert_eq!(regenerate(&recorded, REQUIREMENTS), recorded);
         // A Trust subsection that cites an identifier defined nowhere.
         let dangling = REQUIREMENTS.replace("Solvers are trusted (NG-3)", "Solvers are trusted (NG-3, TB-77)");
         found(&|_| {}, &dangling, &t, "TB-77: cited by the Trust subsection");

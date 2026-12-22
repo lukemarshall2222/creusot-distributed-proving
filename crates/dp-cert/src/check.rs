@@ -150,6 +150,40 @@ pub fn assumptions_asserted(format: Format, proof: &[u8], print: &[u8], limit: u
     })
 }
 
+/// The output of a checker run as its record keeps it: with `<input>` for
+/// each path of the reference file. The checker names that file in its
+/// warnings, and the file is a temporary one whose path is another in
+/// every run; with the path in it, the record of the same certificate
+/// checked twice would be two records, and its entry of the
+/// Certificate_Store two entries. A path of the reference file is a word
+/// of the output up to and with `reference_name`, the end of the file's
+/// name.
+pub fn output_for_record(output: &[u8], reference_name: &str) -> Vec<u8> {
+    let name = reference_name.as_bytes();
+    if name.is_empty() {
+        return output.to_vec();
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(output.len());
+    // Where the word that is being copied starts in `out`.
+    let mut word = 0;
+    let mut at = 0;
+    while at < output.len() {
+        if output[at..].starts_with(name) {
+            out.truncate(word);
+            out.extend_from_slice(b"<input>");
+            at += name.len();
+            word = out.len();
+        } else {
+            out.push(output[at]);
+            if output[at].is_ascii_whitespace() {
+                word = out.len();
+            }
+            at += 1;
+        }
+    }
+    out
+}
+
 /// What is kept of a checker run (R5.3 criterion 12, R5.4 criterion 1):
 /// which checker ran, with which options and signature files, and what it
 /// answered. The record is a file of the Certificate_Store entry, in
@@ -370,7 +404,7 @@ impl Checker {
             signature_hash,
             status,
             outcome: outcome(status, &output),
-            output,
+            output: output_for_record(&output, &format!("reference{extension}")),
         };
         checked.run = Some((record, started.elapsed()));
         Ok(checked)

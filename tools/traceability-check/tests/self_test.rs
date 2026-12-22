@@ -590,6 +590,85 @@ fn the_functions_of_r7_2_stay_registered_and_targets() {
     }
 }
 
+// The same for the rows that stage 5 switched (plan task 23.15): R7.5
+// (23.1), R5.4, R7.7 and R7.8 (23.4), R5.3 (23.2).
+#[test]
+fn a_row_that_stage_5_switched_cannot_be_set_back_or_lose_an_artifact() {
+    cannot_be_set_back_or_lose_an_artifact(&["R7.5", "R5.4", "R7.7", "R7.8", "R5.3"], 25);
+}
+
+// R7.3 criterion 4 and R7.13 criterion 6 for the decision functions of the
+// rows that stage 5 switched (plan task 23.15): `encode_key` of R7.5, and
+// `label_from_checker_output`, `fragment_ok` and `label` of R5.3. Each is
+// a decision function of the registry and a target of mutation testing; a
+// registry without its entry fails the check of `ci/purity`, and a target
+// list without it fails that of `ci/traceability` (`mutants-gate --check`).
+#[test]
+fn the_functions_of_the_stage_5_rows_stay_registered_and_targets() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let rows = table(&repository()).row;
+    let functions = |req: &str| rows.iter().find(|r| r.req == req).unwrap_or_else(|| panic!("{req} has a row")).functions.clone();
+    assert_eq!(functions("R7.5"), ["encode_key"]);
+    assert_eq!(functions("R5.3"), ["label_from_checker_output", "fragment_ok", "label"]);
+    // The other rows of the stage name no function.
+    for req in ["R5.4", "R7.7", "R7.8"] {
+        assert_eq!(functions(req), Vec::<String>::new(), "{req}");
+    }
+
+    let registry = || purity_check::registry(&root).unwrap();
+    let mut public = Vec::new();
+    for module in ["cache_key", "verdict", "fragment"] {
+        let source = std::fs::read_to_string(root.join(format!("crates/dp-core/src/{module}.rs"))).unwrap();
+        public.extend(purity_check::public_functions(module, &source));
+    }
+    let named: Vec<(String, String)> =
+        ["R7.5", "R5.3"].iter().flat_map(|req| functions(req).into_iter().map(move |f| (req.to_string(), f))).collect();
+    let judge = |r: &purity_check::Registry| purity_check::check_scope(r, &public, &named);
+    assert_eq!(judge(&registry()), Vec::<String>::new());
+    for (req, path) in [
+        ("R7.5", "cache_key::encode_key"),
+        ("R5.3", "verdict::label_from_checker_output"),
+        ("R5.3", "fragment::fragment_ok"),
+        ("R5.3", "verdict::label"),
+    ] {
+        let mut without = registry();
+        let before = without.function.len();
+        without.function.retain(|e| e.path != path);
+        assert_eq!(without.function.len(), before - 1, "{path} is registered once");
+        let name = path.rsplit("::").next().unwrap();
+        assert_eq!(
+            judge(&without),
+            [format!("registry: {req} is in scope and names `{name}`, which is not registered as a decision function")]
+        );
+        fails(&purity_check::check_registry(&without, &public), &format!("the public function `{path}` of dp-core has no entry"));
+        // Registered as a helper, it is no decision function of the row.
+        let mut helper = registry();
+        helper.function.iter_mut().find(|e| e.path == path).unwrap().kind = "helper".into();
+        fails(&judge(&helper), &format!("registry: {req} is in scope and names `{name}`"));
+    }
+
+    let targets = || mutants_gate::read_targets(&root).unwrap().0;
+    assert_eq!(mutants_gate::check_targets(&root, &targets()).unwrap(), Vec::<String>::new());
+    for (req, file, functions) in [
+        ("R7.5", "crates/dp-core/src/cache_key.rs", &["encode_key"][..]),
+        ("R5.3", "crates/dp-core/src/verdict.rs", &["label_from_checker_output", "label"][..]),
+        ("R5.3", "crates/dp-core/src/fragment.rs", &["fragment_ok"][..]),
+    ] {
+        // The file is no target, or only for another function of it.
+        for other in [None, Some("lookup_ok".to_string())] {
+            let mut without = targets();
+            match &other {
+                None => without.target.retain(|t| t.file != file),
+                Some(_) => without.target.iter_mut().find(|t| t.file == file).expect("a target").function = other,
+            }
+            let problems = mutants_gate::check_targets(&root, &without).unwrap();
+            for f in functions {
+                fails(&problems, &format!("{req}: its function `{f}` ({file}) is no target"));
+            }
+        }
+    }
+}
+
 #[track_caller]
 fn cannot_be_set_back_or_lose_an_artifact(reqs: &[&str], at_least: usize) {
     let inputs = repository();

@@ -1,6 +1,8 @@
 //! Differential tests (design: Testing Strategy). The tests are the `[[test]]`
 //! targets of this package; this library holds what they share.
 
+pub mod found;
+
 use std::{
     collections::BTreeMap,
     fs,
