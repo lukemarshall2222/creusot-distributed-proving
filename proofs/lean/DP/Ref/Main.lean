@@ -25,14 +25,24 @@ arguments as atoms. A fact is the atom `0` or `1`.
                              list; E elements
                              `(id kind text (deps) (used) (names))`; L and A
                              assertions `(name text)`; D the declared names
+  (canon driver pipeline path task (items…) (partitions…))
+                             the reference `canon` (P4.1.16): the hashes,
+                             the goal path and the base Task_Hash in
+                             hexadecimal as atoms; an item `(c command)` or
+                             `(m comment)`, a command and a
+                             Partition_Assumption with a token as an atom
+                             and a list as a list
 
 The answer is an atom: a label name of `proof.json`, `accept` or
 `discard`, an outcome name of the TCB_Document or `proof`, the name of a
 validation result, the text of a plan or of the reason for which there is
-none, or `error` for a request that is not one of these.
+none, the names of a Printed_Goal as a text of several lines or `failure`
+for a canonicalization failure, or `error` for a request that is not one
+of these.
 -/
 import DP.Trace
 import DP.Ref.ComposePlan
+import DP.Ref.Canon
 
 open DP
 open DP.Ref
@@ -214,8 +224,30 @@ def composeAnswer : List Sexp → String
     | none => "error"
   | _ => "error"
 
+/-! ### The request of `canon` -/
+
+partial def termOf : Sexp → DP.Ref.Canon.T
+  | .atom a => .atom a
+  | .list items => .list (items.map termOf)
+
+def itemOf : Sexp → Option DP.Ref.Canon.Item
+  | .list [.atom "c", command] => some (.command (termOf command))
+  | .list [.atom "m", .atom text] => some (.comment text)
+  | _ => none
+
+def canonAnswer : List Sexp → String
+  | [.atom driver, .atom pipeline, .atom path, .atom task, .list items, .list partitions] =>
+    match items.mapM itemOf with
+    | some items =>
+      match DP.Ref.Canon.canonText driver pipeline path task items (partitions.map termOf) with
+      | .ok text => text
+      | .error _ => "failure"
+    | none => "error"
+  | _ => "error"
+
 def answer (line : String) : String :=
   match parseWhole line.toUTF8.toList with
+  | some (.list (.atom "canon" :: arguments)) => canonAnswer arguments
   | some (.list (.atom "compose-plan" :: arguments)) => composeAnswer arguments
   | some (.list items) => match atoms items with
     | some words => answerWords words
@@ -226,6 +258,8 @@ partial def loop (stdin : IO.FS.Stream) (stdout : IO.FS.Stream) : IO Unit := do
   let line ← stdin.getLine
   if line.isEmpty then return
   stdout.putStrLn (printAtom (answer ((line.splitOn "\n").headD "")))
+  -- A caller may wait for the answer before it sends the next request.
+  stdout.flush
   loop stdin stdout
 
 def main : IO Unit := do

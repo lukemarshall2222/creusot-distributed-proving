@@ -1,0 +1,24 @@
+; The Canonical_Name grammar (R4.1 criteria 5, 8 and 9; design C8, step
+; 7). A Canonical_Name has the letter of its kind and the 52 characters
+; of a SHA-256 digest in base 32 (the alphabet of RFC 4648, in lower
+; case, without padding). Maker and reader:
+; crates/dp-canon/src/canon.rs (`canonical_name`); as a regular
+; expression: crates/dp-canon/src/patterns.rs (`CANONICAL_NAME`).
+;
+; No reserved word of SMT-LIB, no theory symbol and no string that
+; matches a solver-introduced name pattern (docs/formats/solver-names.toml)
+; is a Canonical_Name (P4.1.7): tests/diff/solver_names/ compares the
+; languages. A Printed_Goal with a token of this form has a
+; canonicalization failure.
+
+canonical-name = %s"dp_" kind "_" 52base32
+kind           = %s"s"        ; a sort
+               / %s"f"        ; a function or constant
+               / %s"h"        ; a Hypothesis
+               / %s"g"        ; a Negated_Goal_Assertion
+               / %s"p"        ; a Partition_Assumption
+base32         = %x61-7A / %x32-37      ; a to z, 2 to 7
+
+; The name of a bound variable in a canonical formula is no
+; Canonical_Name; it is fixed by the place of its binder:
+bound-name     = %s"v" 1*DIGIT "_" 1*DIGIT      ; the number of binders around, the place in the binder

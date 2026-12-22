@@ -144,3 +144,27 @@ codec = "crates/dp-formats/src/tcb.rs"
 roundtrip = "crates/dp-formats/tests/prop_tcb.rs"
 fuzz = "fuzz/tcb_checkers/"
 size_limit = "1048576"
+
+[[format]]
+name = "smtlib-script"
+grammar = "docs/formats/smtlib-script.abnf"
+codec = "crates/dp-canon/src/script.rs"
+roundtrip = "crates/dp-canon/tests/roundtrip.rs"
+fuzz = "fuzz/canonicalizer/"
+size_limit = "268435456"
+
+[[format]]
+name = "canonical-name"
+grammar = "docs/formats/canonical-name.abnf"
+codec = "crates/dp-canon/src/canon.rs"
+roundtrip = "crates/dp-canon/tests/roundtrip.rs"
+fuzz = "fuzz/canonical_name/"
+size_limit = "57"
+
+[[format]]
+name = "solver-names"
+grammar = "docs/formats/solver-names.abnf"
+codec = "crates/dp-canon/src/patterns.rs"
+roundtrip = "crates/dp-canon/tests/roundtrip.rs"
+fuzz = "fuzz/solver_names/"
+size_limit = "65536"

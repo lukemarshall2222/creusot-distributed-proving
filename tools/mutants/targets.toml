@@ -51,7 +51,8 @@ function = "decide"
 # score cannot fall without the gate failing, and a mutant that a property
 # test catches on most runs and not on all does not fail the job. A crate
 # below a threshold that the project wants is work on its tests, not a
-# reason to lower the number. dp-canon has no code yet.
+# reason to lower the number. dp-canon has code since 2026-12-22 and no
+# mutation run yet.
 #
 # The run of 2026-12-11 (ci/jobs/mutants-weekly.sh, 3 h 54 min for 2281
 # mutants, six at a time), by a failing test and by the time limit:

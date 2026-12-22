@@ -13,6 +13,10 @@
 
 #[path = "cache_entry/harness.rs"]
 pub mod cache_entry;
+#[path = "canonical_name/harness.rs"]
+pub mod canonical_name;
+#[path = "canonicalizer/harness.rs"]
+pub mod canonicalizer;
 #[path = "cert_manifest/harness.rs"]
 pub mod cert_manifest;
 #[path = "checker_output/harness.rs"]
@@ -39,6 +43,8 @@ pub mod protocol_message;
 pub mod result_message;
 #[path = "sexp/harness.rs"]
 pub mod sexp;
+#[path = "solver_names/harness.rs"]
+pub mod solver_names;
 #[path = "status_report/harness.rs"]
 pub mod status_report;
 #[path = "tcb_checkers/harness.rs"]
@@ -54,7 +60,7 @@ pub const LIMIT: usize = 1 << 16;
 /// A harness and its seeds, by the name of its directory.
 pub type Target = (&'static str, fn(&[u8]), fn() -> Vec<Vec<u8>>);
 
-pub const TARGETS: [Target; 18] = [
+pub const TARGETS: [Target; 21] = [
     ("cjson", cjson::run, cjson::seeds),
     ("dispatch", dispatch::run, dispatch::seeds),
     ("trace_record", trace_record::run, trace_record::seeds),
@@ -73,4 +79,7 @@ pub const TARGETS: [Target; 18] = [
     ("cpc_proof", cpc_proof::run, cpc_proof::seeds),
     ("composed_certificate", composed_certificate::run, composed_certificate::seeds),
     ("tcb_checkers", tcb_checkers::run, tcb_checkers::seeds),
+    ("canonicalizer", canonicalizer::run, canonicalizer::seeds),
+    ("canonical_name", canonical_name::run, canonical_name::seeds),
+    ("solver_names", solver_names::run, solver_names::seeds),
 ];

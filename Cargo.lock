@@ -238,6 +238,10 @@ name = "dp-canon"
 version = "0.0.0"
 dependencies = [
  "dp-formats",
+ "dp-testkit",
+ "proptest",
+ "serde",
+ "toml",
 ]
 
 [[package]]
@@ -285,9 +289,11 @@ dependencies = [
 name = "dp-diff"
 version = "0.0.0"
 dependencies = [
+ "dp-canon",
  "dp-core",
  "dp-formats",
  "dp-testkit",
+ "proptest",
  "serde_json",
  "toml",
 ]
@@ -325,6 +331,7 @@ dependencies = [
 name = "dp-fuzz"
 version = "0.0.0"
 dependencies = [
+ "dp-canon",
  "dp-cert",
  "dp-core",
  "dp-formats",
@@ -412,11 +419,14 @@ dependencies = [
 name = "dp-worker"
 version = "0.0.0"
 dependencies = [
+ "dp-canon",
  "dp-cert",
  "dp-core",
  "dp-formats",
  "dp-shell",
+ "dp-testkit",
  "ed25519-dalek",
+ "proptest",
  "serde_json",
 ]
 

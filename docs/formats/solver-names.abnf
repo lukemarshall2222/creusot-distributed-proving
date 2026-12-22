@@ -1,0 +1,29 @@
+; The list of the solver-introduced name patterns (R4.1 criterion 9,
+; AS-27): docs/formats/solver-names.toml. Reader and printer:
+; crates/dp-canon/src/patterns.rs. The size limit is 2^16 bytes.
+;
+; The file is TOML. The canonical text, which the printer writes, has for
+; each pattern the three keys in this order and nothing else:
+
+list        = *( pattern [ LF ] )
+pattern     = %s"[[pattern]]" LF
+              %s"solver = " DQUOTE ( %s"z3" / %s"cvc5" ) DQUOTE LF
+              %s"what = " string LF
+              %s"regex = " string LF
+string      = <a basic string of TOML>
+
+; The value of `regex`, after the TOML escapes, is a regular expression
+; for whole names, over the bytes of ASCII from the space to the tilde:
+
+alternation = sequence *( "|" sequence )
+sequence    = *repeated
+repeated    = single *( "*" / "+" / "?" / "{" 1*2DIGIT "}" )
+single      = "(" alternation ")"          ; at most 32 deep
+            / "[" [ "^" ] 1*item "]"       ; with "^": the printable bytes that are not named
+            / "."                          ; any printable byte
+            / "\" byte                     ; the byte itself
+            / plain
+item        = member [ "-" member ]        ; a range runs upwards
+member      = "\" byte / byte
+plain       = <a byte that is none of ( ) [ ] { } * + ? | . \>
+byte        = %x20-7E

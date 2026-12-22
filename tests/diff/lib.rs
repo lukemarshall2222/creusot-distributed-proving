@@ -189,3 +189,50 @@ pub fn ci_corpus() -> CiCorpus {
         .unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
     CiCorpus { dir, metadata }
 }
+
+/// The pinned Z3 and cvc5 of the development shell.
+pub struct Solvers {
+    pub z3: PathBuf,
+    pub cvc5: PathBuf,
+}
+
+/// The pinned solvers, or `None` with a notice outside the development
+/// shell; with `DP_REQUIRE_TOOLS` that is a failure.
+pub fn solvers() -> Option<Solvers> {
+    let home = std::env::var_os("DP_CREUSOT_HOME").map(PathBuf::from);
+    match home.map(|home| (home.join("bin/z3"), home.join("bin/cvc5"))) {
+        Some((z3, cvc5)) if z3.exists() && cvc5.exists() => Some(Solvers { z3, cvc5 }),
+        _ => {
+            assert!(std::env::var_os("DP_REQUIRE_TOOLS").is_none(), "the pinned solvers are missing");
+            eprintln!("the pinned solvers are missing: test skipped");
+            None
+        }
+    }
+}
+
+/// What a solver prints for a script, on both streams. `name` is the
+/// name of the file that the script is written to.
+pub fn solve(program: &Path, arguments: &[&str], script: &[u8], name: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("dp-diff-{}-solve", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    // A file of its own for each run: the tests of a program run at once.
+    static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let file = dir.join(format!("{}-{name}", RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    fs::write(&file, script).unwrap();
+    let out = Command::new(program).args(arguments).arg(&file).output().expect("the solver starts");
+    let _ = fs::remove_file(&file);
+    format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+}
+
+/// The Printed_Goals of the CI corpus, by file name.
+pub fn corpus_prints() -> Vec<(String, Vec<u8>)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../eval/corpus/ci/goals");
+    let mut out: Vec<(String, Vec<u8>)> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "smt2"))
+        .map(|path| (path.file_name().unwrap().to_string_lossy().into_owned(), fs::read(&path).unwrap()))
+        .collect();
+    out.sort();
+    out
+}

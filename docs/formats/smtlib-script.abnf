@@ -1,0 +1,43 @@
+; The SMT-LIB script grammar of the Canonicalizer (R4.1 criterion 10): a
+; Printed_Goal as a sequence of commands and of the comments between
+; them. The tokens are those of SMT-LIB 2.6, section 3.1; a comment
+; between two commands is kept, because the goal marker is one (AS-24,
+; docs/formats/goal-marker.toml), and a comment inside a command is white
+; space. Reader and printer: crates/dp-canon/src/script.rs.
+;
+; A text over the size limit (2^28 bytes) is refused before it is read,
+; and so is a text whose parentheses are nested more than 256 deep.
+;
+; The canonical text, which the printer writes, has each item on a line
+; of its own and one space between two items of a list.
+
+script      = *( ws / comment / command )
+comment     = ";" *not-lf ( LF / end-of-text )      ; the text after ";" is kept, without the LF
+command     = list
+list        = "(" *( ws / inner-comment / list / token ) ")"
+inner-comment = comment                             ; not kept
+ws          = SP / HTAB / CR / LF
+
+token       = numeral / decimal / hexadecimal / binary / string / symbol / quoted / keyword
+numeral     = "0" / ( %x31-39 *DIGIT )
+decimal     = numeral "." 1*DIGIT
+hexadecimal = "#x" 1*HEXDIG
+binary      = "#b" 1*( "0" / "1" )
+string      = DQUOTE *( string-char / ( DQUOTE DQUOTE ) ) DQUOTE     ; UTF-8
+string-char = %x00-21 / %x23-FF
+symbol      = symbol-first *symbol-char              ; a token that begins with a digit is a numeral or a decimal
+symbol-first = ALPHA / special
+symbol-char = ALPHA / DIGIT / special
+special     = "~" / "!" / "@" / "$" / "%" / "^" / "&" / "*" / "_" / "-" / "+" / "=" / "<" / ">" / "." / "?" / "/"
+quoted      = "|" *quoted-char "|"                   ; UTF-8
+quoted-char = %x00-5B / %x5D-7B / %x7D-FF            ; any byte but "\" and "|"
+keyword     = ":" 1*symbol-char
+
+; A token ends at white space, a parenthesis, a semicolon, a double quote
+; or a bar. A token is kept as it is written: `|a|` and `a` are two
+; tokens. The commands that a Printed_Goal may have, and their forms, are
+; those that crates/dp-canon/src/canon.rs reads: set-logic, set-info,
+; set-option, declare-sort, define-sort, declare-fun, declare-const,
+; define-fun, define-fun-rec, define-funs-rec, declare-datatypes,
+; declare-datatype, assert, check-sat, get-info, get-model, get-proof,
+; get-unsat-core, get-assignment, get-option, exit and echo.

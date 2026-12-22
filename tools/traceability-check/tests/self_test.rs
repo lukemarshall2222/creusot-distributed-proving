@@ -135,7 +135,10 @@ fn removing_an_artifact_of_a_deferred_row_does_not_fail() {
             }
             // An artifact that the format registry names is held by the
             // registry check, whatever the scope of the rows that name it.
-            if inputs.formats.contains(&format!("\"{artifact}\"")) {
+            // So is a directory with a file that the registry names.
+            if inputs.formats.contains(&format!("\"{artifact}\""))
+                || (artifact.ends_with('/') && inputs.formats.contains(&format!("\"{artifact}")))
+            {
                 continue;
             }
             let problems = changed(|copy| remove(copy, artifact));
@@ -470,9 +473,13 @@ fn the_format_registry_names_what_exists_for_every_format_that_is_owed() {
         owed += 1;
     }
     assert!(owed >= 8, "{owed} formats are owed");
-    // A format that no requirement in scope is cited for is not owed.
-    let free = EXCHANGED.iter().find(|(_, cited)| !cited.iter().any(|r| scope.contains(*r))).unwrap();
-    assert!(!inputs.formats.contains(&format!("name = \"{}\"", free.0)), "{} is not owed and not registered", free.0);
+    // A format that no requirement in scope is cited for is not owed: the
+    // registry may have it early (the three formats of R4.1 are there
+    // since task 25) and need not have it.
+    let free: Vec<&str> =
+        EXCHANGED.iter().filter(|(_, cited)| !cited.iter().any(|r| scope.contains(*r))).map(|(format, _)| *format).collect();
+    assert!(free.iter().any(|format| !inputs.formats.contains(&format!("name = \"{format}\""))), "no format is left that is not owed");
+    assert!(free.iter().any(|format| inputs.formats.contains(&format!("name = \"{format}\""))), "no format is registered before it is owed");
 }
 
 // R7.11 criteria 1 and 7: the trust items and the level, artifact and job

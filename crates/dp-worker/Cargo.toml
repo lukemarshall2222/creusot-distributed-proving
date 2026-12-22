@@ -10,8 +10,13 @@ ed25519-dalek = "2"
 dp-core = { workspace = true }
 dp-formats = { workspace = true }
 dp-cert = { workspace = true }
+dp-canon = { workspace = true }
 dp-shell = { workspace = true, features = ["cluster"] }
 serde_json = "1"
+
+[dev-dependencies]
+dp-testkit = { workspace = true }
+proptest = "1"
 
 [lints]
 workspace = true

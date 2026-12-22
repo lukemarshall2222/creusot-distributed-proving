@@ -1,3 +1,4 @@
+import DP.Canon
 import DP.Certifiable
 import DP.Compose
 import DP.Model

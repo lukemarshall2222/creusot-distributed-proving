@@ -144,3 +144,24 @@ path = "../tcb_checkers/fuzz_target.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "canonicalizer"
+path = "../canonicalizer/fuzz_target.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "canonical_name"
+path = "../canonical_name/fuzz_target.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "solver_names"
+path = "../solver_names/fuzz_target.rs"
+test = false
+doc = false
+bench = false

@@ -51,8 +51,15 @@ pub const CHECKER_OUTPUT: usize = 1 << 20;
 /// The checker entries and tables of the TCB_Document: the document.
 pub const TCB_CHECKER_ENTRIES: usize = TCB_DOCUMENT;
 
+/// A Printed_Goal that the Canonicalizer reads (R4.1 criterion 10).
+pub const SMTLIB_SCRIPT: usize = 1 << 28;
+/// A Canonical_Name: `dp_`, the letter of the kind, `_` and 52 characters.
+pub const CANONICAL_NAME: usize = 57;
+/// The list of the solver-introduced name patterns.
+pub const SOLVER_NAMES: usize = 1 << 16;
+
 /// The formats of the registry by name, with their limits.
-pub const REGISTERED: [(&str, usize); 17] = [
+pub const REGISTERED: [(&str, usize); 20] = [
     ("result-message", RESULT_MESSAGE),
     ("cache-entry", CACHE_ENTRY),
     ("proofjson-extension", PROOFJSON_EXTENSION),
@@ -70,6 +77,9 @@ pub const REGISTERED: [(&str, usize); 17] = [
     ("composed-certificate", COMPOSED_CERTIFICATE),
     ("checker-output", CHECKER_OUTPUT),
     ("tcb-checker-entries", TCB_CHECKER_ENTRIES),
+    ("smtlib-script", SMTLIB_SCRIPT),
+    ("canonical-name", CANONICAL_NAME),
+    ("solver-names", SOLVER_NAMES),
 ];
 
 // Formats that the registry lists as pending, and files that only the

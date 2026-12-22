@@ -11,7 +11,9 @@ path = "lib.rs"
 [dependencies]
 dp-core.workspace = true
 dp-formats.workspace = true
+dp-canon.workspace = true
 dp-testkit = { path = "../../crates/dp-testkit" }
+proptest = "1"
 serde_json = "1"
 toml = "0.8"
 
@@ -46,6 +48,22 @@ path = "dist_vs_local/main.rs"
 [[test]]
 name = "certify_all_on_off"
 path = "certify_all_on_off/main.rs"
+
+[[test]]
+name = "canon_lean_vs_rust"
+path = "canon_lean_vs_rust/main.rs"
+
+[[test]]
+name = "canon_determinism"
+path = "canon_determinism/main.rs"
+
+[[test]]
+name = "canon_equisat"
+path = "canon_equisat/main.rs"
+
+[[test]]
+name = "solver_names"
+path = "solver_names/main.rs"
 
 [lints]
 workspace = true

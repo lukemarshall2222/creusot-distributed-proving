@@ -417,6 +417,7 @@ requirements = [
     "R4.1",
 ]
 summary = "The Canonicalizer can identify the Negated_Goal_Assertion in a Printed_Goal from the Driver output (for example, because the Driver prints the negated goal as the last assertion in a fixed form), so that a Provenance_Record can name it (R3."
+outcome = "Holds on the CI corpus. 2026-12-22, `crates/dp-canon/tests/corpus.rs`: in each of the 84 `.smt2` prints of `eval/corpus/ci/goals/`, of the Z3 Driver and of the Driver for CVC4 and its successors, exactly one Assertion follows a comment that begins `;; Goal `, with only further comments between the two, and it is the last Assertion. The form is recorded in `docs/formats/goal-marker.toml`. Not looked at: the `.psmt2` prints of the Alt-Ergo Driver, which the Canonicalizer does not read."
 
 [[item]]
 id = "AS-25"
@@ -441,6 +442,7 @@ requirements = [
     "R4.3",
 ]
 summary = "Every symbol that the pinned Z3 and cvc5 introduce during a run (Skolem symbols, fresh constants, purification and other internal symbols) and print in exported Lemmas, instantiation reports, models or proofs matches one of a finite list of"
+outcome = "Holds for what was scanned. 2026-12-22, `tests/diff/solver_names/` with the pinned Z3 5.3.2 and cvc5 1.4.1: models, proofs, Skolem reports and instantiation reports on generated Printed_Goals and on the 84 prints of the CI corpus, two seconds for each. About 25,000 distinct names that a solver made up, all matching one of the eight patterns of `docs/formats/solver-names.toml`; three of the patterns were added because the scan found names outside the first list (`BOUND_VARIABLE_n` and `_arg_n` of cvc5, and its quoted names that begin with an at sign). No pattern has a string in common with the Canonical_Name grammar, and no source name of the corpus matches one. Not scanned: exported Lemmas, which no code exports yet, and the corpus prints that a solver did not answer in two seconds (21 of the 56 for cvc5, 11 of the 28 for Z3)."
 
 [[item]]
 id = "AS-28"

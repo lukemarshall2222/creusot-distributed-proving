@@ -1,0 +1,15 @@
+# The goal marker (R4.1 criterion 6, AS-24): the form in which the Drivers
+# print the Negated_Goal_Assertion.
+#
+# The SMT-LIB printer of the pinned Why3 writes, for the goal of a task and
+# for nothing else, a comment line `;; Goal "<name>"` and a comment line
+# with the place of the goal in the source, and then the Assertion. A
+# Hypothesis has a comment `;; "<name>"`, with the quote straight after the
+# two semicolons, so no name of a Hypothesis makes its comment begin like
+# this one.
+#
+# An Assertion is in the goal marker form when, between the command before
+# it and the Assertion, a comment stands whose text after the first `;`
+# begins with `comment`. The same form holds for every SMT-LIB Driver of
+# the pinned Why3 (cvc5, CVC4, Z3): they share the printer.
+comment = "; Goal "

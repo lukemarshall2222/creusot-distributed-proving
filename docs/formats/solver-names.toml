@@ -1,0 +1,50 @@
+# The solver-introduced name patterns (R4.1 criterion 9, AS-27): the forms
+# of the names that the pinned Z3 and cvc5 make up during a run and print
+# in models, proofs, instantiation reports and exported Lemmas. Each is a
+# regular expression for whole names, in the dialect that
+# `docs/formats/solver-names.abnf` gives.
+#
+# No Canonical_Name matches one of them, and no source name of the CI
+# corpus does (P4.1.7, P4.1.19); `tests/diff/solver_names/` checks both,
+# and that every name which the pinned solvers make up on the CI corpus
+# matches one of them.
+
+[[pattern]]
+solver = "z3"
+what = "Skolem constants and functions, fresh constants, values of a model, names of a proof: a name with an exclamation mark"
+regex = "[A-Za-z0-9~@$%^&*_+=<>.?/\\-]*![A-Za-z0-9~!@$%^&*_+=<>.?/\\-]*"
+
+[[pattern]]
+solver = "cvc5"
+what = "Skolem and purification symbols, values of uninterpreted sorts, names of proof steps and of proof terms: a name that begins with an at sign"
+regex = "@[A-Za-z0-9~!@$%^&*_+=<>.?/\\-]*"
+
+[[pattern]]
+solver = "cvc5"
+what = "names of shared subterms in printed terms"
+regex = "_let_[0-9]+"
+
+[[pattern]]
+solver = "z3"
+what = "names of shared subterms and of proof steps in a printed proof"
+regex = "[$?@]x[0-9]+"
+
+[[pattern]]
+solver = "cvc5"
+what = "bound variables that the solver renamed, in instantiation reports and Skolem reports"
+regex = "BOUND_VARIABLE_[0-9]+"
+
+[[pattern]]
+solver = "cvc5"
+what = "arguments of the function definitions of a model"
+regex = "_arg_[0-9]+"
+
+[[pattern]]
+solver = "cvc5"
+what = "values of a sort whose name has other characters than a simple symbol: a quoted name that begins with an at sign"
+regex = "\\|@[^|]*\\|"
+
+[[pattern]]
+solver = "z3"
+what = "the same names for a symbol or a sort whose name is quoted: a quoted name with an exclamation mark"
+regex = "\\|[^|]*![^|]*\\|"
