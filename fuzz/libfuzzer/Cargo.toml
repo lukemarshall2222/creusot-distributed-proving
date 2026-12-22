@@ -165,3 +165,17 @@ path = "../solver_names/fuzz_target.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "lemma_parser"
+path = "../lemma_parser/fuzz_target.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "provenance"
+path = "../provenance/fuzz_target.rs"
+test = false
+doc = false
+bench = false

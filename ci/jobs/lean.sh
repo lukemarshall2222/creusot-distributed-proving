@@ -3,7 +3,10 @@
 # `certified_sound`, `final_label_sound`, `verdict_stable`, `compose_sound`
 # (P5.2.1), `certifiable` (P7.1.8), `pass_sound`, `canon_injective`
 # (P4.1.1, with its forms for Assertions and for the names of the
-# reference) and `canon_equisat` (P4.1.4) are proved without `sorry` and
+# reference), `canon_equisat` (P4.1.4), `admission_sound`,
+# `admission_sound_seq`, `partition_local` (P3.4.1, P3.4.8, P3.4.9) and
+# the model sanity checks `model_defined_symbols` and
+# `model_div_zero_unspecified` are proved without `sorry` and
 # without axioms beyond those of Lean's logic, `Verdict.lean` depends on
 # the model and the trace alone, and the Rust decision functions and the
 # Canonicalizer agree with the executable Lean references.
@@ -22,7 +25,7 @@ fi
 
 # The theorems rest on nothing but Lean's own axioms.
 audit=$(mktemp)
-theorems="verdict_sound certified_sound final_label_sound verdict_stable compose_sound certifiable pass_sound Canon.canon_injective Canon.canon_injective_assertions Canon.assign_injective Canon.canon_equisat"
+theorems="verdict_sound certified_sound final_label_sound verdict_stable compose_sound certifiable pass_sound Canon.canon_injective Canon.canon_injective_assertions Canon.assign_injective Canon.canon_equisat Admission.admission_sound Admission.admission_sound_seq Admission.partition_local Sanity.model_defined_symbols Sanity.model_div_zero_unspecified"
 {
   echo 'import DP'
   for theorem in $theorems; do echo "#print axioms DP.$theorem"; done
@@ -33,7 +36,7 @@ for theorem in $theorems; do
   grep -q "DP.$theorem" "$audit" || { echo "ci/lean: no axiom report for $theorem" >&2; exit 1; }
 done
 if tr -d '[],\n' < "$audit" | tr ' ' '\n' | grep -E '^[A-Za-z_.]+$' \
-    | grep -vE "^(DP\.(verdict_sound|certified_sound|final_label_sound|verdict_stable|compose_sound|certifiable|pass_sound|Canon\.canon_injective|Canon\.canon_injective_assertions|Canon\.assign_injective|Canon\.canon_equisat)|depends|does|not|depend|on|any|axioms|axioms:|'DP\.(verdict_sound|certified_sound|final_label_sound|verdict_stable|compose_sound|certifiable|pass_sound|Canon\.canon_injective|Canon\.canon_injective_assertions|Canon\.assign_injective|Canon\.canon_equisat)'|propext|Classical\.choice|Quot\.sound)$"; then
+    | grep -vE "^(DP\.(verdict_sound|certified_sound|final_label_sound|verdict_stable|compose_sound|certifiable|pass_sound|Canon\.canon_injective|Canon\.canon_injective_assertions|Canon\.assign_injective|Canon\.canon_equisat|Admission\.admission_sound|Admission\.admission_sound_seq|Admission\.partition_local|Sanity\.model_defined_symbols|Sanity\.model_div_zero_unspecified)|depends|does|not|depend|on|any|axioms|axioms:|'DP\.(verdict_sound|certified_sound|final_label_sound|verdict_stable|compose_sound|certifiable|pass_sound|Canon\.canon_injective|Canon\.canon_injective_assertions|Canon\.assign_injective|Canon\.canon_equisat|Admission\.admission_sound|Admission\.admission_sound_seq|Admission\.partition_local|Sanity\.model_defined_symbols|Sanity\.model_div_zero_unspecified)'|propext|Classical\.choice|Quot\.sound)$"; then
   echo "ci/lean: an axiom outside propext, Classical.choice and Quot.sound" >&2
   exit 1
 fi
@@ -80,4 +83,4 @@ fi
 
 # The differential test of the Rust functions against the references.
 cd ../..
-DP_LEAN_REF="$PWD/proofs/lean/.lake/build/bin/dp-lean-ref" cargo test -p dp-diff --test label_lean_vs_rust --test compose_lean_vs_rust --test canon_lean_vs_rust
+DP_LEAN_REF="$PWD/proofs/lean/.lake/build/bin/dp-lean-ref" cargo test -p dp-diff --test label_lean_vs_rust --test compose_lean_vs_rust --test canon_lean_vs_rust --test admission_lean_vs_rust

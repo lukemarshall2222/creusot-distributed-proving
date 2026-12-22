@@ -9,7 +9,9 @@
 //! Worker registry and the revocations, the Result_Cache entry, the
 //! `proof.json` extension, the two directions of `dispatch`, the event
 //! trace record, the Lock_File, and the metadata and the exclusion list
-//! of a corpus release (P6.1.3). The project configuration `dp.toml`, which
+//! of a corpus release (P6.1.3), the Provenance_Record and the Lemma
+//! message (P3.2.6). The Lemma term (P3.3.4), whose text a solver writes,
+//! and the project configuration `dp.toml`, which
 //! people write, has laws of its own below.
 //!
 //! For any value v and any input t of a format:
@@ -33,8 +35,10 @@ use dp_formats::{
     corpus::{Exclusions, Metadata},
     dispatch::{FromWhy3find, ToWhy3find},
     dptoml::ProjectConfig,
+    lemma,
     lockfile::LockFile,
     proofjson::DpEntry,
+    provenance::{LemmaMessage, ProvenanceRecord},
     sexp::{self, Sexp},
     status::StatusReport,
     trace::{MessageRef, Record},
@@ -137,6 +141,25 @@ const CJSON: Format<Json> = Format {
     name: "canonical-json",
     print: |v| cjson::print(v).into_bytes(),
     parse: |b, l| cjson::parse_canonical(b, l).map_err(|e| e.to_string()),
+    limited: true,
+};
+
+const PROVENANCE: Format<ProvenanceRecord> = Format {
+    name: "provenance-record",
+    print: |v| v.print(),
+    parse: |b, l| ProvenanceRecord::parse(b, l).map_err(|e| e.to_string()),
+    limited: true,
+};
+const LEMMA_MESSAGE: Format<LemmaMessage> = Format {
+    name: "lemma-message",
+    print: |v| v.print(),
+    parse: |b, l| LemmaMessage::parse(b, l).map_err(|e| e.to_string()),
+    limited: true,
+};
+const LEMMA_TERM: Format<lemma::Term> = Format {
+    name: "lemma-term",
+    print: |v| v.print().into_bytes(),
+    parse: |b, l| lemma::parse(b, l).map_err(|e| e.to_string()),
     limited: true,
 };
 
@@ -608,6 +631,125 @@ proptest! {
         }
         laws(&LOCK, v, c, &j)?;
     }
+
+    #[test]
+    fn provenance_record(v in gen::provenance::arb_record(), c in change(), j in junk()) {
+        an_error_is_at_the_value(&PROVENANCE, &v, &c.0)?;
+        duplicated(&PROVENANCE, &v)?;
+        // Names of a list in another order, and a name that is there twice.
+        for names in [&v.deps, &v.partitions] {
+            if names.len() >= 2 {
+                let mut other = v.clone();
+                let list = if std::ptr::eq(names, &v.deps) { &mut other.deps } else { &mut other.partitions };
+                list.swap(0, 1);
+                refused(&PROVENANCE, &other.print(), "names that are not in ascending order")?;
+            }
+            if let Some(first) = names.first() {
+                let mut other = v.clone();
+                let list = if std::ptr::eq(names, &v.deps) { &mut other.deps } else { &mut other.partitions };
+                list.insert(0, first.clone());
+                refused(&PROVENANCE, &other.print(), "a name that is there twice")?;
+            }
+        }
+        // Neither of the two is read as the other.
+        refused(&LEMMA_MESSAGE, &v.print(), "a Provenance_Record")?;
+        laws(&PROVENANCE, v, c, &j)?;
+    }
+
+    #[test]
+    fn lemma_message(
+        text in gen::lemma::arb_lemma(&gen::lemma::Pool::new()),
+        record in gen::provenance::arb_record(),
+        key in gen::result::key(),
+        c in change(),
+        j in junk(),
+    ) {
+        let v = LemmaMessage::sign(text.text().into_bytes(), &record, &key);
+        // The message carries the bytes of the text and of the record as
+        // they are, and the record is read from them (P3.2.6).
+        prop_assert_eq!(v.provenance(LIMIT), Ok(record.clone()));
+        prop_assert_eq!(v.computed_id(), v.id);
+        an_error_is_at_the_value(&LEMMA_MESSAGE, &v, &c.0)?;
+        duplicated(&LEMMA_MESSAGE, &v)?;
+        refused(&PROVENANCE, &v.print(), "a Lemma message")?;
+        // The codec reads a message whose text or record is no text or
+        // record: what they are is for the Admission_Checker.
+        let other = LemmaMessage { text: j.clone(), record: j.clone(), ..v.clone() };
+        prop_assert_eq!(LemmaMessage::parse(&other.print(), LIMIT), Ok(other.clone()));
+        laws(&LEMMA_MESSAGE, v, c, &j)?;
+    }
+
+    // The Lemma term is the one format here whose texts a solver writes:
+    // between two items of a list it is read with any white space, and
+    // it prints with one space (P3.3.4, P7.10.1 to P7.10.4, P7.10.6,
+    // P7.10.7). It is not among the formats of P7.10.9.
+    #[test]
+    fn lemma_term(
+        v in gen::lemma::arb_lemma(&gen::lemma::Pool::new()),
+        c in change(),
+        j in junk(),
+        spaces in proptest::collection::vec(prop::sample::select(vec![" ", "  ", "\n", "\t", " \r\n "]), 1..6),
+    ) {
+        let format = &LEMMA_TERM;
+        let value = v.term.clone();
+        prop_assert!(value.well_formed());
+        let printed = (format.print)(&value);
+        let read = (format.parse)(&printed, LIMIT);
+        prop_assert_eq!(read.as_ref(), Ok(&value), "parse(print(v))");
+        prop_assert_eq!((format.print)(&read.unwrap()), printed.clone(), "print(parse(print(v)))");
+
+        // Other white space between the items: the same term.
+        let mut turn = 0;
+        let mut spaced = Vec::new();
+        let mut quoted = None;
+        for b in &printed {
+            match (quoted, *b) {
+                (None, b' ') => {
+                    spaced.extend_from_slice(spaces[turn % spaces.len()].as_bytes());
+                    turn += 1;
+                    continue;
+                }
+                (None, b'"' | b'|') => quoted = Some(*b),
+                (Some(q), b) if b == q => quoted = None,
+                _ => {}
+            }
+            spaced.push(*b);
+        }
+        prop_assert_eq!((format.parse)(&spaced, LIMIT), Ok(value.clone()), "another spacing");
+
+        // One byte changed, and any bytes: what is read prints to a text
+        // that reads as the same term, and an error is within the input.
+        for input in [changed(&printed, &c.0, c.1, c.2), j.clone()] {
+            match (format.parse)(&input, LIMIT) {
+                Ok(other) => {
+                    prop_assert!(other.well_formed());
+                    let again = (format.print)(&other);
+                    prop_assert_eq!((format.parse)(&again, LIMIT), Ok(other.clone()), "parse(print(parse(t)))");
+                }
+                Err(error) => {
+                    let offset = offset(&error).ok_or_else(|| TestCaseError::fail(format!("{error:?} names no offset")))?;
+                    prop_assert!(offset <= input.len(), "offset {} of {:?} is outside {} bytes", offset, error, input.len());
+                }
+            }
+        }
+
+        // The size limit, before anything is read.
+        prop_assert!((format.parse)(&printed, printed.len()).is_ok());
+        let over = lemma::parse(&printed, printed.len() - 1);
+        prop_assert_eq!(over.map_err(|e| e.what), Err(lemma::TOO_LONG));
+        if !j.is_empty() {
+            prop_assert_eq!(lemma::parse(&j, 0).map_err(|e| e.what), Err(lemma::TOO_LONG));
+        }
+
+        // Bytes after the term, and white space around it.
+        // A token directly after a token is one longer token, so the
+        // term again is a tail only after a parenthesis.
+        let again: &[u8] = if printed.ends_with(b")") { &printed } else { b"(" };
+        for tail in [&b"()"[..], b"\n", b" ", b")", b" x", b";", again] {
+            refused(format, &[&printed[..], tail].concat(), "a term with bytes after it")?;
+        }
+        refused(format, &[&b" "[..], &printed[..]].concat(), "a term after white space")?;
+    }
 }
 
 /// The text with comments, empty lines and other spacing, and its keys in
@@ -796,6 +938,8 @@ fn the_grammars_spell_their_atoms_with_the_right_lengths() {
     assert!(grammars["cache-entry"].contains(&tag(entry.encode())));
     let dp = gen::proofjson::entry().new_tree(&mut runner).unwrap().current();
     assert!(grammars["proofjson-extension"].contains(&tag(dp.encode())));
+    let lemma = LemmaMessage::sign(b"true".to_vec(), &gen::provenance::arb_record().new_tree(&mut runner).unwrap().current(), &ed25519_dalek::SigningKey::from_bytes(&[1; 32]));
+    assert!(grammars["lemma-message"].contains(&tag(lemma.print())));
     let record = Record { component: "c".into(), seq: 1, action: "A".into(), now: 0, input: String::new(), effects: String::new(), received: None, sent: Vec::new() };
     assert!(grammars["event-trace"].contains(&tag(record.encode())));
 }
@@ -887,4 +1031,26 @@ fn an_error_in_a_lock_file_names_a_byte() {
     let spaced = printed.replacen("name = ", "name  = ", 1);
     let error = LockFile::parse(&spaced).unwrap_err();
     assert_eq!(error.offset, printed.find("name = ").unwrap() + 5, "{error}");
+}
+
+// The reserved words of the Lemma grammar: the function that the parser
+// asks says of every word what the list says, and no reserved word is
+// read as a term or as a name in one.
+#[test]
+fn the_reserved_words_of_the_lemma_grammar() {
+    for word in lemma::RESERVED {
+        assert!(lemma::reserved(word), "{word}");
+        assert!(lemma::parse(word.as_bytes(), LIMIT).is_err(), "{word}");
+        assert!(lemma::parse(format!("(f {word})").as_bytes(), LIMIT).is_err(), "{word}");
+        for other in [format!("{word}x"), format!("x{word}"), word.to_lowercase() + "_", format!("|{word}|")] {
+            assert!(!lemma::reserved(&other), "{other}");
+            assert!(lemma::parse(other.as_bytes(), LIMIT).is_ok(), "{other}");
+        }
+    }
+    let mut count = 0;
+    for word in ["true", "and", "ite", "Int", "x", "AS", "Let", "", "exist", "foralls", "binary"] {
+        assert!(!lemma::reserved(word), "{word}");
+        count += 1;
+    }
+    assert_eq!((lemma::RESERVED.len(), count), (14, 11));
 }

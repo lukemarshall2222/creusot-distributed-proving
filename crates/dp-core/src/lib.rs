@@ -7,6 +7,7 @@
 //! global mutable state interface (R7.3 criterion 2). The I/O shells compute
 //! facts and carry out the effects that this crate returns.
 
+pub mod admission;
 pub mod cache_key;
 pub mod calibration;
 pub mod certification;
@@ -18,6 +19,7 @@ pub mod escalation;
 pub mod fragment;
 pub mod frontend;
 pub mod labels;
+pub mod provenance;
 pub mod race;
 pub mod machine;
 pub mod trace;

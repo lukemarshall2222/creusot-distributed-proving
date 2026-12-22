@@ -168,3 +168,27 @@ codec = "crates/dp-canon/src/patterns.rs"
 roundtrip = "crates/dp-canon/tests/roundtrip.rs"
 fuzz = "fuzz/solver_names/"
 size_limit = "65536"
+
+[[format]]
+name = "lemma-term"
+grammar = "docs/formats/lemma-term.abnf"
+codec = "crates/dp-formats/src/lemma.rs"
+roundtrip = "crates/dp-formats/tests/roundtrip.rs"
+fuzz = "fuzz/lemma_parser/"
+size_limit = "1048576"
+
+[[format]]
+name = "provenance-record"
+grammar = "docs/formats/provenance-record.abnf"
+codec = "crates/dp-formats/src/provenance.rs"
+roundtrip = "crates/dp-formats/tests/roundtrip.rs"
+fuzz = "fuzz/provenance/"
+size_limit = "1048576"
+
+[[format]]
+name = "lemma-message"
+grammar = "docs/formats/lemma-message.abnf"
+codec = "crates/dp-formats/src/provenance.rs"
+roundtrip = "crates/dp-formats/tests/roundtrip.rs"
+fuzz = "fuzz/provenance/"
+size_limit = "4194304"

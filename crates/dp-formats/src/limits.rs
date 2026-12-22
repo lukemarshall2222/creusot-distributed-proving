@@ -58,8 +58,17 @@ pub const CANONICAL_NAME: usize = 57;
 /// The list of the solver-introduced name patterns.
 pub const SOLVER_NAMES: usize = 1 << 16;
 
+/// One Lemma text. Not smaller than `<TBD-12>`, the configured limit of
+/// the Admission_Checker and the Lemma_Pool (R3.3 criterion 6).
+pub const LEMMA_TERM: usize = 1 << 20;
+/// One Provenance_Record.
+pub const PROVENANCE_RECORD: usize = 1 << 20;
+/// One Lemma message: a Lemma text, a Provenance_Record, an identifier
+/// and a tag.
+pub const LEMMA_MESSAGE: usize = 1 << 22;
+
 /// The formats of the registry by name, with their limits.
-pub const REGISTERED: [(&str, usize); 20] = [
+pub const REGISTERED: [(&str, usize); 23] = [
     ("result-message", RESULT_MESSAGE),
     ("cache-entry", CACHE_ENTRY),
     ("proofjson-extension", PROOFJSON_EXTENSION),
@@ -80,6 +89,9 @@ pub const REGISTERED: [(&str, usize); 20] = [
     ("smtlib-script", SMTLIB_SCRIPT),
     ("canonical-name", CANONICAL_NAME),
     ("solver-names", SOLVER_NAMES),
+    ("lemma-term", LEMMA_TERM),
+    ("provenance-record", PROVENANCE_RECORD),
+    ("lemma-message", LEMMA_MESSAGE),
 ];
 
 // Formats that the registry lists as pending, and files that only the

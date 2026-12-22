@@ -3,6 +3,7 @@
 //! client of the why3find bridge (design: "How the shells drive dp-core").
 #[cfg(feature = "cluster")]
 pub mod env;
+pub mod admission;
 pub mod why3find;
 pub mod solver;
 pub mod solver_config;

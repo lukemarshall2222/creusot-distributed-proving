@@ -18,3 +18,11 @@ pub mod dptoml;
 pub mod trace;
 pub mod tcb;
 pub mod why3names;
+pub mod lemma;
+pub mod provenance;
+
+// The Kani harness of the Lemma term parser is a module of the crate, so
+// that it reaches what is private to it; compiled only by `cargo kani`.
+#[cfg(kani)]
+#[path = "../../../verification/kani/parsers.rs"]
+mod kani_parsers;

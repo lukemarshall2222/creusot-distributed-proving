@@ -280,6 +280,7 @@ dependencies = [
  "creusot-std",
  "dp-formats",
  "dp-frontend",
+ "dp-shell",
  "dp-testkit",
  "ed25519-dalek",
  "proptest",

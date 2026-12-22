@@ -46,6 +46,8 @@ dp-cert = { path = "crates/dp-cert" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# The Kani harnesses of verification/kani/ are modules under this cfg.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 
 # Hashing solver binaries is on the proving path; keep it fast in dev builds.
 [profile.dev.package.sha2]

@@ -33,10 +33,14 @@ pub mod corpus_metadata;
 pub mod cpc_proof;
 #[path = "dispatch/harness.rs"]
 pub mod dispatch;
+#[path = "lemma_parser/harness.rs"]
+pub mod lemma_parser;
 #[path = "lock_file/harness.rs"]
 pub mod lock_file;
 #[path = "proofjson/harness.rs"]
 pub mod proofjson;
+#[path = "provenance/harness.rs"]
+pub mod provenance;
 #[path = "protocol_message/harness.rs"]
 pub mod protocol_message;
 #[path = "result_message/harness.rs"]
@@ -60,7 +64,7 @@ pub const LIMIT: usize = 1 << 16;
 /// A harness and its seeds, by the name of its directory.
 pub type Target = (&'static str, fn(&[u8]), fn() -> Vec<Vec<u8>>);
 
-pub const TARGETS: [Target; 21] = [
+pub const TARGETS: [Target; 23] = [
     ("cjson", cjson::run, cjson::seeds),
     ("dispatch", dispatch::run, dispatch::seeds),
     ("trace_record", trace_record::run, trace_record::seeds),
@@ -82,4 +86,6 @@ pub const TARGETS: [Target; 21] = [
     ("canonicalizer", canonicalizer::run, canonicalizer::seeds),
     ("canonical_name", canonical_name::run, canonical_name::seeds),
     ("solver_names", solver_names::run, solver_names::seeds),
+    ("lemma_parser", lemma_parser::run, lemma_parser::seeds),
+    ("provenance", provenance::run, provenance::seeds),
 ];

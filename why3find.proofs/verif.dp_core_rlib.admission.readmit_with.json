@@ -1,0 +1,16 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_admit": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_deref_Vec_u64_Global": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_elim_Rejected": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_elim_Some": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_find": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_len_u64": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_new_u64": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_push_u64": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_readmit_with": { "prover": "alt-ergo", "time": 0.146 }
+    }
+  }
+}

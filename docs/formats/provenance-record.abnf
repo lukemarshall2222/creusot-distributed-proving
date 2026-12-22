@@ -1,0 +1,52 @@
+; The Provenance_Record of a Lemma (R3.2 criterion 1): where the Lemma
+; comes from and what it depends on. Codec:
+; crates/dp-formats/src/provenance.rs. A Worker prints the record and
+; sends its bytes in a Lemma message (lemma-message.abnf); the Lemma
+; identifier and the authentication tag are over these bytes as they are.
+; An input is taken only if it is the canonical print of what it says.
+
+provenance-record = "(" text            ; the goal path of the source Goal_Version
+                        hash            ; its Goal_Hash
+                        text            ; the source Job
+                        hash            ; the base Task_Hash of the source Job
+                        "(" *name ")"   ; the Partition_Assumptions of the source Job (names of kind p)
+                        text            ; the SMT-LIB logic of the source Printed_Goal
+                        text            ; the prover of the Solver_Configuration
+                        optional-number ; its seed
+                        configuration   ; the rest of the Solver_Configuration
+                        bytes           ; the hash of the Driver that it names
+                        hash            ; the hash of the solver binary
+                        text            ; the Worker identity
+                        "(" *name ")"   ; the Dependency_Set
+                        "(" *hash ")"   ; the identifiers of the used Lemmas, in delivery order
+                        name            ; the Negated_Goal_Assertion of the source (a name of kind g)
+                        flag            ; the Dependency_Set has that name
+                    ")"
+
+; A list of names is in ascending order of the octets, without repeats.
+; A record whose flag says otherwise than its Dependency_Set is read: the
+; Admission_Checker rejects its Lemma as malformed (R3.2 criterion 6).
+name            = %s"57:" 57OCTET       ; a Canonical_Name (canonical-name.abnf)
+flag            = %s"1:0" / %s"1:1"
+
+; What a Solver_Configuration says beyond its prover and its seed (R2.1).
+configuration   = "(" text            ; its name
+                      text            ; the pinned version of the prover
+                      "(" *text ")"   ; the option list
+                      "(" [text] ")"  ; the name of a Why3 driver; none: that of the prover configuration
+                      "(" *text ")"   ; the Transformation_Pipeline
+                  ")"
+optional-number = "(" [number] ")"
+
+; Shared rules. Every value is a canonical S-expression
+; (canonical-sexp.abnf): an atom is its length in decimal, a colon and
+; that many octets; a list has no whitespace between its items.
+
+hash    = %s"32:" 32OCTET
+number  = atom                        ; its octets are a decimal number below 2^64 without leading zeros
+text    = atom                        ; its octets are UTF-8
+bytes   = atom
+atom    = length ":" *OCTET           ; exactly <length> octets follow the colon
+length  = "0" / (%x31-39 *DIGIT)
+DIGIT   = %x30-39
+OCTET   = %x00-FF

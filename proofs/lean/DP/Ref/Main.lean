@@ -33,14 +33,32 @@ arguments as atoms. A fact is the atom `0` or `1`.
                              Partition_Assumption with a token as an atom
                              and a list as a list
 
+  (admit L T A E V)          the arguments of the reference `admit`
+                             (P3.4.3), numbers for hashes, names and
+                             identifiers: L a Lemma
+                             `(id size reading record hashed signature)`,
+                             a reading `((symbols) q b a f w s)` with a
+                             symbol `(name theory)`, a record
+                             `(path hash job base (partitions) logic
+                             config driver pipeline binary worker (deps)
+                             (used) goal flag)`, a name `(kind number)`
+                             with the letter of the kind, and `()` for a
+                             reading or a record that is not there; T a
+                             target `(path hash driver pipeline logic
+                             failed (vocabulary) (items) partitioning
+                             (partitions) limit)`; A the admitted
+                             sequence; E the exports; V the registry view
+                             `((registered) (revoked))`
 The answer is an atom: a label name of `proof.json`, `accept` or
 `discard`, an outcome name of the TCB_Document or `proof`, the name of a
 validation result, the text of a plan or of the reason for which there is
 none, the names of a Printed_Goal as a text of several lines or `failure`
-for a canonicalization failure, or `error` for a request that is not one
+for a canonicalization failure, `admitted` or `rejected` with the reason
+category for an admission, or `error` for a request that is not one
 of these.
 -/
 import DP.Trace
+import DP.Admission
 import DP.Ref.ComposePlan
 import DP.Ref.Canon
 
@@ -245,10 +263,86 @@ def canonAnswer : List Sexp → String
     | none => "error"
   | _ => "error"
 
+/-! ### The request of `admit` -/
+
+def nameOf : Sexp → Option Admission.Name
+  | .list [.atom k, .atom id] => do
+    let kind ← match k with
+      | "s" => some Admission.NameKind.srt | "f" => some Admission.NameKind.fn
+      | "h" => some Admission.NameKind.hyp | "g" => some Admission.NameKind.goal
+      | "p" => some Admission.NameKind.part
+      | _ => none
+    pure { kind := kind, id := (← id.toNat?) }
+  | _ => none
+
+def symbolOf : Sexp → Option Admission.Symbol
+  | .list [.atom name, .atom theory] => do pure { name := (← name.toNat?), theory := (← bit theory) }
+  | _ => none
+
+/-- A reading, or none for the empty list. -/
+def readingOf : Sexp → Option (Option Admission.Reading)
+  | .list [] => some none
+  | .list [symbols, .atom q, .atom b, .atom a, .atom f, .atom w, .atom s] => do
+    pure (some { symbols := (← listOf symbolOf symbols), quantifier := (← bit q), binder := (← bit b),
+                 annotation := (← bit a), freeVariable := (← bit f), wellSorted := (← bit w),
+                 boolean := (← bit s) })
+  | _ => none
+
+/-- A record, or none for the empty list. -/
+def provOf : Sexp → Option (Option Admission.Prov)
+  | .list [] => some none
+  | .list [.atom path, .atom hash, .atom job, .atom base, partitions, .atom logic, .atom config,
+           .atom driver, .atom pipeline, .atom binary, .atom worker, deps, used, goal, .atom flag] => do
+    pure (some { goalPath := (← path.toNat?), goalHash := (← hash.toNat?), job := (← job.toNat?),
+                 baseTaskHash := (← base.toNat?), partitions := (← listOf nameOf partitions),
+                 logic := (← logic.toNat?), config := (← config.toNat?), driver := (← driver.toNat?),
+                 pipeline := (← pipeline.toNat?), binary := (← binary.toNat?),
+                 worker := (← worker.toNat?), deps := (← listOf nameOf deps), used := (← numbers used),
+                 negGoal := (← nameOf goal), negGoalInDeps := (← bit flag) })
+  | _ => none
+
+def lemmaOf : Sexp → Option Admission.Lemma
+  | .list [.atom id, .atom size, reading, prov, .atom hashed, .atom signature] => do
+    pure { id := (← id.toNat?), size := (← size.toNat?), reading := (← readingOf reading),
+           prov := (← provOf prov), hashed := (← hashed.toNat?), signatureValid := (← bit signature) }
+  | _ => none
+
+def targetOf : Sexp → Option Admission.Target
+  | .list [.atom path, .atom hash, .atom driver, .atom pipeline, .atom logic, .atom failed, vocabulary,
+           items, .atom partitioning, partitions, .atom limit] => do
+    pure { goalPath := (← path.toNat?), goalHash := (← hash.toNat?), driver := (← driver.toNat?),
+           pipeline := (← pipeline.toNat?), logic := (← logic.toNat?), canonFailed := (← bit failed),
+           vocabulary := (← numbers vocabulary), items := (← listOf nameOf items),
+           partitioning := (← bit partitioning), partitions := (← listOf nameOf partitions),
+           limit := (← limit.toNat?) }
+  | _ => none
+
+def viewOf : Sexp → Option Admission.View
+  | .list [registered, revoked] => do
+    pure { registered := (← numbers registered), revoked := (← numbers revoked) }
+  | _ => none
+
+def reasonName : Admission.Reason → String
+  | .malformed => "malformed" | .authentication => "authentication" | .hygiene => "hygiene"
+  | .pipelineMismatch => "pipeline-mismatch" | .partition => "partition"
+  | .missingDependency => "missing-dependency" | .usedLemmaOrder => "used-lemma-order"
+
+def admitAnswer : List Sexp → String
+  | [l, t, admitted, exports, v] =>
+    let decision := do
+      pure (Admission.admit (← lemmaOf l) (← targetOf t) (← numbers admitted) (← numbers exports)
+        (← viewOf v))
+    match decision with
+    | some .admitted => "admitted"
+    | some (.rejected r) => s!"rejected {reasonName r}"
+    | none => "error"
+  | _ => "error"
+
 def answer (line : String) : String :=
   match parseWhole line.toUTF8.toList with
   | some (.list (.atom "canon" :: arguments)) => canonAnswer arguments
   | some (.list (.atom "compose-plan" :: arguments)) => composeAnswer arguments
+  | some (.list (.atom "admit" :: arguments)) => admitAnswer arguments
   | some (.list items) => match atoms items with
     | some words => answerWords words
     | none => "error"

@@ -65,5 +65,13 @@ path = "canon_equisat/main.rs"
 name = "solver_names"
 path = "solver_names/main.rs"
 
+[[test]]
+name = "admission_lean_vs_rust"
+path = "admission_lean_vs_rust/main.rs"
+
+[[test]]
+name = "smtlib_parser"
+path = "smtlib_parser/main.rs"
+
 [lints]
 workspace = true

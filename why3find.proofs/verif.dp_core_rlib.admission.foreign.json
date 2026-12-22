@@ -1,0 +1,13 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_contains": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_foreign": { "prover": "alt-ergo", "time": 0.101 },
+      "vc_index_Vec_Symbol_Global'0": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_len_Symbol": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_new_u64": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_push_u64": { "prover": "alt-ergo", "time": 0.011 }
+    }
+  }
+}

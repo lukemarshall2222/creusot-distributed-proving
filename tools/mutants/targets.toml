@@ -44,6 +44,17 @@ file = "crates/dp-core/src/compose_plan.rs"
 file = "crates/dp-core/src/frontend.rs"
 function = "decide"
 
+# Import hygiene (R3.3) and the admission procedure (R3.2, R3.4, R4.1,
+# R4.3): `hygiene_ok`, `is_ground_lemma`, `admit` and what they call.
+[[target]]
+file = "crates/dp-core/src/admission.rs"
+
+# The canonical check of R7.10 (`canonical_check` in the
+# Traceability_Table) is `check` of
+# crates/dp-formats/src/canonical_check.rs. It is no target of this list,
+# whose mutants the tests of dp-core judge: dp-formats is judged as a
+# whole crate below, by its own tests, and that file is part of it.
+
 # The crates that are judged as a whole (R7.13 criterion 2): the share of
 # a crate's mutants that the tests of the named packages catch may not
 # fall below its threshold. The thresholds are working values for

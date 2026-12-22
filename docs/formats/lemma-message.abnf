@@ -1,0 +1,34 @@
+; The Lemma message (R3.2 criteria 1, 3 and 7, R4.4): a Lemma with its
+; Provenance_Record, its identifier and its authentication tag, as a
+; Worker sends it and as the Lemma_Pool keeps and forwards it. Codec:
+; crates/dp-formats/src/provenance.rs. An input is taken only if it is
+; the canonical print of what it says.
+
+lemma-message = "(" %s"13:lemma-message"
+                    bytes       ; the Lemma text (lemma-term.abnf), as the Worker printed it
+                    bytes       ; the Provenance_Record (provenance-record.abnf), as the Worker printed it
+                    hash        ; the Lemma identifier
+                    signature   ; the authentication tag
+                ")"
+
+; The identifier is H("dp/lemma/v1", text, record) over the two byte
+; strings as they are in the message. The tag is Ed25519, with the key
+; of the Worker that the record names, over the print of
+; `("dp/sig/lemma/v1" text identifier record)`.
+;
+; The codec does not read the text or the record: a message whose text is
+; no Lemma term, whose record is no Provenance_Record, whose identifier is
+; not the hash or whose tag does not verify is a message, and the
+; Admission_Checker rejects its Lemma (R3.2 criterion 6, R3.4).
+signature = %s"64:" 64OCTET
+
+; Shared rules. Every value is a canonical S-expression
+; (canonical-sexp.abnf): an atom is its length in decimal, a colon and
+; that many octets; a list has no whitespace between its items.
+
+hash    = %s"32:" 32OCTET
+bytes   = atom
+atom    = length ":" *OCTET           ; exactly <length> octets follow the colon
+length  = "0" / (%x31-39 *DIGIT)
+DIGIT   = %x30-39
+OCTET   = %x00-FF

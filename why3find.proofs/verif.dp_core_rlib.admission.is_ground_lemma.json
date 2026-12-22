@@ -1,0 +1,9 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_is_clean": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_is_ground_lemma": { "prover": "alt-ergo", "time": 0.012 }
+    }
+  }
+}

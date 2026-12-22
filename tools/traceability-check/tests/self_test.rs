@@ -622,7 +622,13 @@ fn the_functions_of_the_stage_5_rows_stay_registered_and_targets() {
         assert_eq!(functions(req), Vec::<String>::new(), "{req}");
     }
 
-    let registry = || purity_check::registry(&root).unwrap();
+    // The records of what dp-core does not have are judged with the rows
+    // that name them; here only these two rows are.
+    let registry = || {
+        let mut registry = purity_check::registry(&root).unwrap();
+        registry.missing.retain(|m| ["R7.5", "R5.3"].contains(&m.requirement.as_str()));
+        registry
+    };
     let mut public = Vec::new();
     for module in ["cache_key", "verdict", "fragment"] {
         let source = std::fs::read_to_string(root.join(format!("crates/dp-core/src/{module}.rs"))).unwrap();

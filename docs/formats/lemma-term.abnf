@@ -1,0 +1,71 @@
+; The Lemma term (R3.3 criteria 1 and 6): the text of a Lemma, one term
+; of SMT-LIB 2.7 in the vocabulary-independent Lemma grammar. Codec:
+; crates/dp-formats/src/lemma.rs. A solver writes the text, and a Worker
+; sends its bytes in a Lemma message (lemma-message.abnf).
+;
+; The grammar says what is read as a term. What is admitted is less: the
+; Admission_Checker rejects a term with a binder (`let`, `forall`,
+; `exists`, `lambda`, `match`), with an annotation, with a symbol outside
+; the Canonical_Vocabulary of the target and the theories of its logic,
+; with a free variable, or that is not well-sorted of sort Bool (R3.3
+; criteria 1 to 5). A text over the size limit is refused before any of
+; it is read (criterion 6).
+;
+; The text is the term and nothing else: no white space before or after
+; it, and no comment anywhere. Every octet is printable ASCII or, between
+; two items of a list, white space. The lists are nested at most 256 deep.
+; The canonical print has one space between two items of a list and no
+; other white space outside a string literal and a quoted symbol.
+
+lemma-term  = term
+
+term        = literal
+            / qualified
+            / "(" qualified 1*( sp term ) ")"
+            / "(" %s"let" sp "(" binding *( sp binding ) ")" sp term ")"
+            / "(" binder sp "(" sorted *( sp sorted ) ")" sp term ")"
+            / "(" %s"match" sp term sp "(" case *( sp case ) ")" ")"
+            / "(" "!" sp term 1*( sp attribute ) ")"
+binder      = %s"forall" / %s"exists" / %s"lambda"
+binding     = "(" symbol sp term ")"
+sorted      = "(" symbol sp sort ")"
+case        = "(" pattern sp term ")"
+pattern     = symbol / "(" symbol 1*( sp symbol ) ")"
+attribute   = keyword [ sp value ]
+value       = token / "(" [ value *( sp value ) ] ")"      ; no keyword directly after a keyword
+
+qualified   = identifier / "(" %s"as" sp identifier sp sort ")"
+identifier  = symbol / "(" "_" sp symbol 1*( sp index ) ")"
+index       = numeral / symbol
+sort        = identifier / "(" identifier 1*( sp sort ) ")"
+
+; Between two items of a list. The space may be left out where the items
+; are told apart without it: next to a parenthesis, a string literal or
+; a quoted symbol.
+sp          = *WS
+WS          = %x20 / %x09 / %x0D / %x0A
+
+; Tokens.
+token       = literal / symbol-token / keyword
+literal     = numeral / decimal / hexadecimal / binary / string
+numeral     = "0" / ( %x31-39 *DIGIT )
+decimal     = numeral "." 1*DIGIT
+hexadecimal = %s"#x" 1*HEXDIG
+binary      = %s"#b" 1*( "0" / "1" )
+string      = DQUOTE *( %x20-21 / %x23-7E / ( DQUOTE DQUOTE ) ) DQUOTE
+keyword     = ":" 1*symbol-char
+
+; A symbol is a simple or a quoted symbol that is no reserved word:
+; `!`, `_`, `as`, `BINARY`, `DECIMAL`, `exists`, `HEXADECIMAL`, `forall`,
+; `lambda`, `let`, `match`, `NUMERAL`, `par`, `STRING`.
+symbol       = symbol-token
+symbol-token = simple / quoted
+simple       = ( ALPHA / special ) *symbol-char            ; it does not start with a digit
+quoted       = "|" *( %x20-5B / %x5D-7B / %x7D-7E ) "|"
+symbol-char  = ALPHA / DIGIT / special
+special      = "~" / "!" / "@" / "$" / "%" / "^" / "&" / "*" / "_" / "-" / "+" / "=" / "<" / ">" / "." / "?" / "/"
+
+ALPHA   = %x41-5A / %x61-7A
+DIGIT   = %x30-39
+HEXDIG  = DIGIT / %x41-46 / %x61-66
+DQUOTE  = %x22

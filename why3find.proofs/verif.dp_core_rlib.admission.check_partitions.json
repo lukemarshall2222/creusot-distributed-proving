@@ -1,0 +1,10 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_check_partitions": { "prover": "alt-ergo", "time": 0.033 },
+      "vc_holds": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_len_Name": { "prover": "alt-ergo", "time": 0.011 }
+    }
+  }
+}

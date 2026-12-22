@@ -1,0 +1,11 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_deref_Vec_u64_Global": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_own_exports": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_readmit": { "prover": "alt-ergo", "time": 0.027 },
+      "vc_readmit_with": { "prover": "alt-ergo", "time": 0.011 }
+    }
+  }
+}

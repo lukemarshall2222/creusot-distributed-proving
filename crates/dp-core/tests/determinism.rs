@@ -17,7 +17,7 @@
 use std::{collections::BTreeMap, process::Command};
 
 use dp_core::{
-    certification, compose_plan,
+    admission, certification, compose_plan, provenance,
     cache_key::{self, Atom, LookupFields, ValidationFacts},
     calibration, config, coord, dedup,
     escalation::{self, FastRun},
@@ -482,7 +482,7 @@ type Call = fn(&mut Rng) -> String;
 const CALLS: u64 = 300;
 
 /// Every function of the registry, by its path there.
-const FUNCTIONS: [(&str, Call); 80] = [
+const FUNCTIONS: [(&str, Call); 92] = [
     ("verdict::ends_job", |r| format!("{:?}", verdict::ends_job(remote(r)))),
     ("verdict::registry_in_use", |r| {
         let held: Vec<verdict::HeldRegistry> =
@@ -869,7 +869,97 @@ const FUNCTIONS: [(&str, Call); 80] = [
             compose_plan::compose_plan(&target, &proofs, &numbers(r, 3, 8), &pool(r), &local, &assumed, &declared, r.below(4), r.below(6))
         )
     }),
+    ("provenance::same_name", |r| {
+        let (a, b) = (name(r), name(r));
+        format!("{:?}", provenance::same_name(a, b))
+    }),
+    ("provenance::holds", |r| {
+        let names: Vec<provenance::Name> = (0..r.below(6)).map(|_| name(r)).collect();
+        format!("{:?}", provenance::holds(&names, name(r)))
+    }),
+    ("provenance::prov_wf", |r| {
+        let case = admission_case(r);
+        format!("{:?}", case.lemma.prov.as_ref().map(provenance::prov_wf))
+    }),
+    ("provenance::default_deps", |r| {
+        let list = |r: &mut Rng| -> Vec<provenance::Name> { (0..r.below(5)).map(|_| name(r)).collect() };
+        let (declarations, assertions, partitions) = (list(r), list(r), list(r));
+        format!("{:?}", provenance::default_deps(&declarations, &assertions, &partitions))
+    }),
+    ("admission::foreign", |r| {
+        let case = admission_case(r);
+        format!("{:?}", case.lemma.reading.as_ref().map(|reading| admission::foreign(reading, &case.target.vocabulary)))
+    }),
+    ("admission::is_ground_lemma", |r| {
+        let case = admission_case(r);
+        format!("{:?}", case.lemma.reading.as_ref().map(|reading| admission::is_ground_lemma(reading, &case.target.vocabulary)))
+    }),
+    ("admission::hygiene_ok", |r| {
+        let case = admission_case(r);
+        format!("{:?}", admission::hygiene_ok(case.lemma.size, case.target.limit, &case.lemma.reading, &case.target.vocabulary))
+    }),
+    ("admission::export_filter", |r| {
+        let case = admission_case(r);
+        format!("{:?}", case.lemma.reading.as_ref().map(|reading| admission::export_filter(r.below(4) == 0, reading, &case.target.vocabulary)))
+    }),
+    ("admission::admit", |r| {
+        let case = admission_case(r);
+        format!("{:?}", admission::admit(&case.lemma, &case.target, &case.admitted, &case.exports, &case.view))
+    }),
+    ("admission::own_exports", |r| {
+        let resolved: Vec<admission::Lemma> = (0..r.below(5)).map(|_| admission_case(r).lemma).collect();
+        format!("{:?}", admission::own_exports(&resolved, &numbers(r, 3, 4)))
+    }),
+    ("admission::readmit_with", |r| {
+        let case = admission_case(r);
+        let (resolved, imports) = resolved_imports(r, &case);
+        format!("{:?}", admission::readmit_with(&imports, &resolved, &case.target, &case.exports, &case.view))
+    }),
+    ("admission::readmit", |r| {
+        let case = admission_case(r);
+        let (resolved, imports) = resolved_imports(r, &case);
+        format!("{:?}", admission::readmit(&imports, &resolved, &case.target, &numbers(r, 3, 4), &case.view))
+    }),
 ];
+
+/// The Lemmas that a Front_End holds, the Lemma of the case among them,
+/// and an import list: most of them, and sometimes an identifier of none.
+fn resolved_imports(r: &mut Rng, case: &gen::provenance::Case) -> (Vec<admission::Lemma>, Vec<u64>) {
+    let mut resolved: Vec<admission::Lemma> = (0..r.below(5)).map(|_| admission_case(r).lemma).collect();
+    resolved.push(case.lemma.clone());
+    let mut imports = Vec::new();
+    for lemma in &resolved {
+        if r.below(4) != 0 {
+            imports.push(lemma.id);
+        }
+    }
+    for _ in 0..r.below(2) {
+        imports.push(r.below(5));
+    }
+    (resolved, imports)
+}
+
+/// A Canonical_Name as the shell numbers it.
+fn name(r: &mut Rng) -> provenance::Name {
+    let kind = match r.below(5) {
+        0 => provenance::NameKind::Sort,
+        1 => provenance::NameKind::Function,
+        2 => provenance::NameKind::Hypothesis,
+        3 => provenance::NameKind::Goal,
+        _ => provenance::NameKind::Partition,
+    };
+    provenance::Name { kind, id: r.below(4) }
+}
+
+/// A case of `admit` of the test kit's generator, chosen by the counter:
+/// admitted ones, ones with a few changes, and ones with anything.
+fn admission_case(r: &mut Rng) -> gen::provenance::Case {
+    thread_local! {
+        static CASES: Vec<gen::provenance::Case> = generated(gen::provenance::arb_case(), 256);
+    }
+    let which = r.below(256) as usize;
+    CASES.with(|cases| cases[which].clone())
+}
 
 fn worker_state(r: &mut Rng) -> worker::State {
     let mut state = worker::Worker::init(&worker::Config { silence_limit: 100, beat_period: 20 });

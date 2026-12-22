@@ -965,7 +965,7 @@ jobs = [
 [[row]]
 req = "R3.3"
 class = "Soundness-critical"
-scope = "deferred"
+scope = "in scope"
 properties = [
     "P3.3.1",
     "P3.3.2",
@@ -3097,7 +3097,7 @@ jobs = ["ci/patches"]
 [[row]]
 req = "R7.10"
 class = "Soundness-critical"
-scope = "deferred"
+scope = "in scope"
 properties = [
     "P7.10.1",
     "P7.10.2",

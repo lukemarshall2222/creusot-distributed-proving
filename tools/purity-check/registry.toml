@@ -404,3 +404,70 @@ decides = "whether a certificate may be given to the checker: every command is i
 path = "fragment::command_ok"
 kind = "decision"
 decides = "whether one proof command is in the supported fragment (R5.2)"
+
+[[function]]
+path = "provenance::prov_wf"
+kind = "decision"
+decides = "whether a Provenance_Record is well-formed: its flag is what its Dependency_Set says, and its names are of their kinds (R3.2 criterion 6)"
+
+[[function]]
+path = "provenance::default_deps"
+kind = "decision"
+decides = "the default Dependency_Set of a Lemma: every declaration, Assertion and Partition_Assumption of the source problem (R3.2 criterion 2)"
+
+[[function]]
+path = "provenance::same_name"
+kind = "helper"
+
+[[function]]
+path = "provenance::holds"
+kind = "helper"
+
+[[function]]
+path = "admission::hygiene_ok"
+kind = "decision"
+decides = "whether a Lemma text passes import hygiene against a target, is malformed, or is unhygienic (R3.3)"
+
+[[function]]
+path = "admission::is_ground_lemma"
+kind = "decision"
+decides = "whether a term is ground over the Canonical_Vocabulary and the theories: no binder, no free variable, no foreign symbol (R3.3 criteria 1 to 3)"
+
+[[function]]
+path = "admission::export_filter"
+kind = "decision"
+decides = "whether a Worker may export a Lemma of a Job (R3.3 criterion 5, R4.1 criterion 10)"
+
+[[function]]
+path = "admission::admit"
+kind = "decision"
+decides = "whether a Lemma is admitted to a target problem, and the reason for which it is not (R3.4)"
+
+[[function]]
+path = "admission::readmit"
+kind = "decision"
+decides = "whether every import of a Result passes the re-admission pass in import-list order, and which import stops it (R3.4 criterion 12)"
+
+[[function]]
+path = "admission::readmit_with"
+kind = "decision"
+decides = "the re-admission pass with the Job's own exports given (R3.4 criterion 12)"
+
+[[function]]
+path = "admission::own_exports"
+kind = "helper"
+
+[[function]]
+path = "admission::foreign"
+kind = "helper"
+
+# The canonical check of R7.10 criteria 3 and 8, `print(parse(b)) = b`, is
+# `dp_formats::canonical_check::check`: it is in the crate of the codecs,
+# where the Verification lines of R7.10 name it
+# (`crates/dp-formats/src/canonical_check.rs`), because it compares the
+# bytes that a codec printed. dp-core, which has no codec, has no function
+# of this name.
+[[missing]]
+function = "canonical_check"
+requirement = "R7.10"
+reason = "the check is dp_formats::canonical_check::check, in the crate of the codecs (crates/dp-formats/src/canonical_check.rs); dp-core has no codec and no function of this name"
