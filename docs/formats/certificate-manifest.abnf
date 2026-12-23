@@ -1,7 +1,8 @@
 ; The manifest of an entry of the Certificate_Store (R5.4). Codec:
 ; crates/dp-cert/src/lib.rs (`Certificate`). The entry is the directory
 ; named by the hash of its manifest, with the files `goal`, `proof`,
-; `check` (checker-output.abnf) and `manifest`; an entry whose files do
+; `check` (checker-output.abnf) and `manifest`, and for a
+; Lemma_Dependent_Result with imports the file `provenance`; an entry whose files do
 ; not have the hashes that the manifest names, or whose manifest or
 ; checker-output record is not canonical, is damaged.
 
@@ -13,6 +14,16 @@ manifest        = "(" %s"14:dp-certificate"
                       bytes                ; the Driver
                       text                 ; the prover that produced the proof
                       hash                 ; the hash of the file `check`, the record of the checker run
+                      [hash]               ; the hash of the file `provenance`; absent for an entry without records
+                  ")"
+
+; The file `provenance` (R3.2 criterion 10): the Provenance_Record of every
+; Lemma of the import closure, each as the bytes that were read
+; (provenance-record.abnf).
+
+provenance      = "(" 1*record ")"
+record          = "(" hash                 ; the identifier of the Lemma
+                      bytes                ; its Provenance_Record
                   ")"
 
 ; Shared rules. Every value is a canonical S-expression

@@ -54,6 +54,7 @@ fn messages() -> Vec<Message> {
         micros: 5_000_000,
         seed: None,
         config: Default::default(),
+        sharing: Some(dp_formats::cluster::JobSharing { session: "s1".into(), base_task_hash: Hash([1; 32]), group: None, import: true }),
     };
     let job_id = || "s1/7/0".to_string();
     let offers = vec![Offer { prover: "z3@4.13".into(), binary: Hash([2; 32]), velocity: 1_000_000 }];

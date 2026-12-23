@@ -74,6 +74,9 @@ job             = (%s"5:prove" / %s"7:certify")
                   number               ; the reference time limit in microseconds
                   optional-number      ; the seed
                   configuration        ; the rest of the Solver_Configuration
+                  "(" [text hash "(" [text] ")" flag] ")"
+                                       ; for the exchange of Lemmas, or nothing: the Session, the
+                                       ; Task_Hash of the base problem, the sibling group, the import mark
 
 ; An operator command (R1.7): serial number, operation, Worker.
 command         = "(" number (%s"8:register" / %s"5:drain" / %s"6:remove") text ")"
@@ -126,7 +129,8 @@ result-fields   = "(" hash            ; the identifier of the Result
                       number          ; the Worker's Calibration in millionths
                       number          ; the reference time limit in microseconds
                       number          ; the local time limit in microseconds
-                      hash            ; the hash of the import set
+                      "(" *hash ")"   ; the identifiers of what was delivered to the solver, in order
+                      hash            ; the hash of that list
                   ")"
 ; What a Solver_Configuration says beyond its prover and its seed (R2.1).
 configuration   = "(" text            ; its name

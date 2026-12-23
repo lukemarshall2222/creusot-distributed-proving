@@ -368,6 +368,21 @@ kind = "decision"
 decides = "whether the run that ended is that of the Worker's Job (R1.5)"
 
 [[function]]
+path = "worker::on_export"
+kind = "decision"
+decides = "whether an export of a Job's solver goes to the Lemma_Pool, and what leaves the pending queue for it (R3.1 criteria 8 and 16)"
+
+[[function]]
+path = "worker::on_pool_item"
+kind = "decision"
+decides = "whether a Lemma from the Lemma_Pool is delivered, held, rejected or discarded (R3.1 criteria 6 to 8, 14 and 15)"
+
+[[function]]
+path = "worker::pending_release"
+kind = "decision"
+decides = "which held Lemmas are delivered and which are rejected at their time (R3.1 criteria 16 and 17)"
+
+[[function]]
 path = "verdict::ends_job"
 kind = "decision"
 decides = "whether a Result ends the Job that it names, accepted or not (R2.2 criterion 24)"

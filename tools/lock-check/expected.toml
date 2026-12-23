@@ -17,6 +17,8 @@ tool = [
     { name = "z3", kind = "unpatched-solver" },
     { name = "cvc5", kind = "unpatched-solver" },
     { name = "cvc4", kind = "unpatched-solver" },
+    { name = "cvc5-sharing", kind = "sharing-solver" },
+    { name = "z3-sharing", kind = "sharing-solver" },
     { name = "ethos", kind = "checker" },
     { name = "cpc-signature", kind = "checker-signature" },
     { name = "lean", kind = "lean" },

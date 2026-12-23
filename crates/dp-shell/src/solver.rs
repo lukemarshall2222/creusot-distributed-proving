@@ -232,7 +232,14 @@ pub struct Extra<'a> {
     pub output_limit: usize,
     /// Only standard output is kept; standard error is dropped.
     pub stdout_only: bool,
+    /// The Lemma socket of the run (R3.1): its path is the value of
+    /// [`CHANNEL_VARIABLE`] in the environment of the solver.
+    pub channel: Option<&'a Path>,
 }
+
+/// The environment variable that names the Lemma socket of a run to a
+/// Sharing_Solver (`docs/formats/solver-channel.abnf`).
+pub const CHANNEL_VARIABLE: &str = "DP_SOLVER_CHANNEL";
 
 /// How a run ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -297,7 +304,13 @@ pub fn start_with(
             _ => substitute(&w, &input_path, micros),
         })
         .collect::<io::Result<Vec<_>>>()?;
-    let child = Command::new(exe)
+    let mut process = Command::new(exe);
+    // A solver without a socket of its own gets none of another run.
+    process.env_remove(CHANNEL_VARIABLE);
+    if let Some(channel) = extra.channel {
+        process.env(CHANNEL_VARIABLE, channel);
+    }
+    let child = process
         .args(args)
         .stdin(Stdio::null())
         .stdout(out.try_clone()?)

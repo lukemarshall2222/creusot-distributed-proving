@@ -141,6 +141,7 @@ impl<E: Env> Adversary<E> {
             velocity: 1_000_000,
             reference_micros: job.micros,
             local_micros: job.micros,
+            imports: Vec::new(),
             imports_hash: hash::imports_hash(&[]),
         };
         SignedResult::sign(fields, &own_key())

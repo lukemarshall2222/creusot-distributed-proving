@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 
-use dp_formats::{cluster::Message, hash::Hash};
+use dp_formats::{cluster::Message, hash::Hash, solver_channel::ChannelMessage};
 use dp_shell::{
     env::{Env, NetEvent, Peer, RunEnd, RunSpec},
     store::Files,
@@ -51,17 +51,47 @@ pub struct Behaviour {
     pub status: u32,
 }
 
+/// The mark of a line of a Printed_Goal that scripts the solver: a comment
+/// of SMT-LIB, so the input is a problem as well.
+pub const SCRIPT_LINE: &str = ";sim ";
+/// The mark of a line that scripts an export: `;sim-export <micros> <term>`.
+/// The solver writes the term to its Lemma socket that long after its
+/// start, if it has a socket. `;sim-export@<node> <micros> <term>` is for
+/// the solver that runs on that node only.
+pub const EXPORT_LINE: &str = ";sim-export";
+
 /// The scripted solver. An input is `<answer> <micros>`: the run prints the
-/// answer after that time. Anything else runs for ever.
+/// answer after that time. Anything else runs for ever. An input that is a
+/// problem says the same in a line `;sim <answer> <micros>`.
 pub fn script(input: &[u8]) -> Behaviour {
     let text = String::from_utf8_lossy(input);
-    let mut words = text.split_whitespace();
+    let line = text.lines().find_map(|line| line.strip_prefix(SCRIPT_LINE));
+    let mut words = line.unwrap_or(&text).split_whitespace();
     match (words.next(), words.next().and_then(|w| w.parse().ok())) {
         (Some(answer), Some(micros)) => {
             Behaviour { micros, output: format!("{answer}\n").into_bytes(), status: 0 }
         }
         _ => Behaviour { micros: u64::MAX, output: Vec::new(), status: 0 },
     }
+}
+
+/// What the scripted solver exports on an input when it runs on `node`,
+/// with the time of each export after its start.
+pub fn scripted_exports(input: &[u8], node: Node) -> Vec<(u64, Vec<u8>)> {
+    let text = String::from_utf8_lossy(input);
+    text.lines()
+        .filter_map(|line| line.strip_prefix(EXPORT_LINE))
+        .filter_map(|line| {
+            let (place, rest) = line.split_once(' ')?;
+            match place.strip_prefix('@') {
+                Some(only) if only.parse() != Ok(node) => return None,
+                None if !place.is_empty() => return None,
+                _ => {}
+            }
+            let (micros, term) = rest.trim().split_once(' ')?;
+            Some((micros.parse().ok()?, term.trim().as_bytes().to_vec()))
+        })
+        .collect()
 }
 
 /// The certificate that the scripted proof producer writes for an input,
@@ -88,6 +118,10 @@ struct Connection {
 struct Run {
     end: u64,
     result: RunEnd,
+    /// The run has a Lemma socket.
+    channel: bool,
+    /// What the solver has still to export, with the time of each.
+    exports: Vec<(u64, Vec<u8>)>,
 }
 
 /// The number of a connection in its world, in the order in which they were
@@ -111,6 +145,10 @@ pub enum Happened {
     /// It was stopped by its node, or ended.
     Killed { node: Node, run: u64 },
     Ended { node: Node, run: u64, timed_out: bool },
+    /// The Worker read an export of the solver from its Lemma socket.
+    Exported { node: Node, run: u64, text: Vec<u8> },
+    /// The Worker wrote an import to the Lemma socket of the solver.
+    Imported { node: Node, run: u64, message: ChannelMessage },
     Crashed { node: Node },
     Restarted { node: Node },
 }
@@ -202,6 +240,11 @@ impl World {
         let at = self.connections.iter().position(|c| c.ends.contains(&(node, peer)))?;
         let ends = self.connections[at].ends;
         Some((at, if ends[0] == (node, peer) { ends[1].0 } else { ends[0].0 }))
+    }
+
+    /// The node that listens at the other end of a connection.
+    pub fn listener(&self, connection: ConnectionId) -> Option<Node> {
+        self.connections.get(connection).map(|c| c.ends[1].0)
     }
 
     /// The solver processes that run on a node now.
@@ -463,14 +506,44 @@ impl Env for SimEnv {
             )
         };
         let end = w.now + elapsed;
-        w.runs.insert((self.node, run), Run { end, result });
         let now = w.now;
+        let exports = if spec.channel {
+            scripted_exports(&spec.input, self.node).into_iter().map(|(after, text)| (now.saturating_add(after), text)).collect()
+        } else {
+            Vec::new()
+        };
+        w.runs.insert((self.node, run), Run { end, result, channel: spec.channel, exports });
         w.started.push((self.node, now, spec.input.clone()));
         w.happened(Happened::Started { node: self.node, run, micros: spec.micros, input: spec.input.clone() });
         let running = w.runs.keys().filter(|(n, _)| *n == self.node).count();
         let most = w.most_runs.entry(self.node).or_insert(0);
         *most = (*most).max(running);
         Ok(())
+    }
+
+    fn channel_read(&mut self, run: u64) -> Vec<ChannelMessage> {
+        let mut w = self.world.borrow_mut();
+        let now = w.now;
+        let Some(running) = w.runs.get_mut(&(self.node, run)) else { return Vec::new() };
+        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut running.exports).into_iter().partition(|(at, _)| *at <= now);
+        running.exports = later;
+        let mut due = due;
+        due.sort_by_key(|(at, _)| *at);
+        let mut messages = Vec::new();
+        for (_, text) in due {
+            w.happened(Happened::Exported { node: self.node, run, text: text.clone() });
+            messages.push(ChannelMessage::ExportLemma { text });
+        }
+        messages
+    }
+
+    fn channel_write(&mut self, run: u64, message: &ChannelMessage) -> bool {
+        let mut w = self.world.borrow_mut();
+        if !w.runs.get(&(self.node, run)).is_some_and(|running| running.channel) {
+            return false;
+        }
+        w.happened(Happened::Imported { node: self.node, run, message: message.clone() });
+        true
     }
 
     fn kill(&mut self, run: u64) {

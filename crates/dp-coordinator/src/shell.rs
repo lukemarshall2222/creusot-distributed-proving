@@ -415,10 +415,12 @@ impl<E: Env> Shell<E> {
         for effect in out.effects {
             match effect {
                 // Whoever joined learns which start of the Coordinator this is.
-                // A Front_End also gets the registry and the revocations so far.
+                // A Front_End also gets the registry and the revocations so
+                // far, and so does a Worker, which admits Lemmas only from
+                // Workers of the registry (R3.4).
                 Effect::Welcome { peer, incarnation } => {
                     self.trace.send(&mut self.env, peer, &Message::Welcome { incarnation });
-                    if self.state().front_ends.iter().any(|f| f.peer == peer) {
+                    {
                         if let Some(registry) = &self.operator.registry {
                             self.trace.send(&mut self.env, peer, &Message::Registry(registry.clone()));
                         }
@@ -476,6 +478,10 @@ impl<E: Env> Shell<E> {
                     if let (true, Some(Message::Revocation(revocation))) = (taken, message) {
                         if !self.revocations.contains(revocation) {
                             self.revocations.push(revocation.clone());
+                        }
+                        // The Workers hear of it as the Front_Ends do.
+                        for worker in self.state().workers.iter().map(|w| w.peer).collect::<Vec<_>>() {
+                            self.trace.send(&mut self.env, worker, &Message::Revocation(revocation.clone()));
                         }
                     }
                     // The command is on disk before the operator hears
@@ -546,8 +552,9 @@ impl<E: Env> Shell<E> {
             let listed = self.listed(&drained);
             self.step(Input::Registry { now, listed }, None, "")?;
             self.persist()?;
-            for front_end in self.state().front_ends.iter().map(|f| f.peer).collect::<Vec<_>>() {
-                self.trace.send(&mut self.env, front_end, &Message::Registry(arrived.clone()));
+            let workers = self.state().workers.iter().map(|w| w.peer);
+            for peer in self.state().front_ends.iter().map(|f| f.peer).chain(workers).collect::<Vec<_>>() {
+                self.trace.send(&mut self.env, peer, &Message::Registry(arrived.clone()));
             }
             String::new()
         };

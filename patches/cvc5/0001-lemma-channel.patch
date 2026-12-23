@@ -1,0 +1,404 @@
+Subject: Add a Lemma channel to the cvc5 binary
+
+Purpose: with the environment variable DP_SOLVER_CHANNEL set to the path of
+  a Unix socket, the cvc5 binary sends learned clauses and theory lemmas
+  over the socket, printed in full (without `let`) and without skolems (the
+  short ones, and no more in a second than the peer can check), and adds
+  every formula that arrives over it as a lemma. It uses
+  the plugin interface of the API and changes nothing inside the solver.
+  Without the variable, behaviour is unchanged. A result that was found
+  with formulas from the socket holds for the input together with them: the
+  binary with the channel in use is no Unpatched_Solver.
+  The messages are documented in src/main/lemma_channel.h.
+Requirements: R3.1, R7.7, R7.9
+Upstream: not yet submitted
+Base: https://github.com/cvc5/cvc5 tag cvc5-1.4.1
+---
+diff --git a/src/main/CMakeLists.txt b/src/main/CMakeLists.txt
+--- a/src/main/CMakeLists.txt
++++ b/src/main/CMakeLists.txt
+@@ -15,6 +15,8 @@
+   command_executor.cpp
+   interactive_shell.cpp
+   interactive_shell.h
++  lemma_channel.cpp
++  lemma_channel.h
+   main.h
+   options.h
+   portfolio_driver.cpp
+diff --git a/src/main/driver_unified.cpp b/src/main/driver_unified.cpp
+--- a/src/main/driver_unified.cpp
++++ b/src/main/driver_unified.cpp
+@@ -28,6 +28,7 @@
+ #include "base/output.h"
+ #include "main/command_executor.h"
+ #include "main/interactive_shell.h"
++#include "main/lemma_channel.h"
+ #include "main/main.h"
+ #include "main/options.h"
+ #include "main/portfolio_driver.h"
+@@ -172,6 +173,12 @@
+     TraceChannel.setStream(&cvc5::internal::null_os);
+     WarningChannel.setStream(&cvc5::internal::null_os);
+   }
++
++  // The Lemma channel of DP_SOLVER_CHANNEL, if there is one. It is used
++  // until the process ends.
++  static std::unique_ptr<LemmaChannel> lemmaChannel;
++  lemmaChannel =
++      LemmaChannel::open(solver.get(), pExecutor->getSymbolManager());
+ 
+   int returnValue = 0;
+   {
+diff --git a/src/main/lemma_channel.cpp b/src/main/lemma_channel.cpp
+--- /dev/null
++++ b/src/main/lemma_channel.cpp
+@@ -0,0 +1,265 @@
++/******************************************************************************
++ * This file is part of the cvc5 project.
++ *
++ * The Lemma channel (see lemma_channel.h).
++ */
++
++#include "main/lemma_channel.h"
++
++#include <fcntl.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <cerrno>
++#include <cstdlib>
++#include <cstring>
++
++namespace cvc5::main {
++
++namespace {
++/** The longest term that is sent, and the longest message that is read. */
++const size_t s_maxExport = 512;
++const size_t s_maxImport = 1 << 21;
++/**
++ * The terms that are sent in one second at most, and at once after a
++ * pause: short clauses come by the thousand, and the peer checks each.
++ */
++const double s_rate = 64.0;
++const double s_burst = 32.0;
++/** The socket is read at one call of check() in this many. */
++const size_t s_period = 64;
++}  // namespace
++
++std::unique_ptr<LemmaChannel> LemmaChannel::open(
++    cvc5::Solver* solver, cvc5::parser::SymbolManager* sm)
++{
++  const char* path = getenv("DP_SOLVER_CHANNEL");
++  sockaddr_un addr;
++  if (path == nullptr || strlen(path) >= sizeof(addr.sun_path))
++  {
++    return nullptr;
++  }
++  int fd = socket(AF_UNIX, SOCK_STREAM, 0);
++  if (fd < 0)
++  {
++    return nullptr;
++  }
++  memset(&addr, 0, sizeof(addr));
++  addr.sun_family = AF_UNIX;
++  strcpy(addr.sun_path, path);
++  if (connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0
++      || fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK) != 0)
++  {
++    ::close(fd);
++    return nullptr;
++  }
++#ifdef SO_NOSIGPIPE
++  int on = 1;
++  setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
++#endif
++  // Terms are printed in full, and without symbols that only this process
++  // knows.
++  solver->setOption("dag-thresh", "0");
++  solver->setOption("plugin-share-skolems", "false");
++  std::unique_ptr<LemmaChannel> channel(new LemmaChannel(solver, sm, fd));
++  solver->addPlugin(*channel);
++  return channel;
++}
++
++LemmaChannel::LemmaChannel(cvc5::Solver* solver,
++                           cvc5::parser::SymbolManager* sm,
++                           int fd)
++    : Plugin(solver->getTermManager()),
++      d_solver(solver),
++      d_sm(sm),
++      d_fd(fd),
++      d_calls(0),
++      d_budget(s_burst),
++      d_last(std::chrono::steady_clock::now())
++{
++}
++
++LemmaChannel::~LemmaChannel() { close(); }
++
++void LemmaChannel::close()
++{
++  if (d_fd >= 0)
++  {
++    ::close(d_fd);
++    d_fd = -1;
++  }
++}
++
++void LemmaChannel::send(const Term& t)
++{
++  if (d_fd < 0)
++  {
++    return;
++  }
++  std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
++  d_budget = std::min(
++      s_burst,
++      d_budget + s_rate * std::chrono::duration<double>(now - d_last).count());
++  d_last = now;
++  if (d_budget < 1.0)
++  {
++    return;
++  }
++  std::string text = t.toString();
++  if (text.size() > s_maxExport)
++  {
++    return;
++  }
++  d_budget -= 1.0;
++  std::string msg =
++      "(12:export-lemma" + std::to_string(text.size()) + ":" + text + ")";
++#ifdef MSG_NOSIGNAL
++  const int flags = MSG_NOSIGNAL;
++#else
++  const int flags = 0;
++#endif
++  size_t done = 0;
++  while (done < msg.size())
++  {
++    ssize_t n = ::send(d_fd, msg.data() + done, msg.size() - done, flags);
++    if (n > 0)
++    {
++      done += static_cast<size_t>(n);
++    }
++    else if (n < 0 && errno == EINTR)
++    {
++      continue;
++    }
++    else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && done == 0)
++    {
++      // the peer is slow: this term is not sent
++      return;
++    }
++    else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
++    {
++      // a started message is finished, so that the next one can be read
++      usleep(100);
++    }
++    else
++    {
++      close();
++      return;
++    }
++  }
++}
++
++void LemmaChannel::notifySatClause(const Term& clause) { send(clause); }
++
++void LemmaChannel::notifyTheoryLemma(const Term& lemma) { send(lemma); }
++
++void LemmaChannel::receive()
++{
++  char buf[4096];
++  while (d_fd >= 0)
++  {
++    ssize_t n = recv(d_fd, buf, sizeof(buf), 0);
++    if (n > 0)
++    {
++      d_in.append(buf, static_cast<size_t>(n));
++      if (d_in.size() > 2 * s_maxImport)
++      {
++        close();
++      }
++    }
++    else if (n < 0 && errno == EINTR)
++    {
++      continue;
++    }
++    else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
++    {
++      return;
++    }
++    else
++    {
++      // the peer is gone; what it sent before is still taken
++      close();
++    }
++  }
++}
++
++bool LemmaChannel::take(std::string& tag, std::string& text)
++{
++  // "(" atom atom ")", where an atom is <length> ":" <bytes>
++  size_t pos = 1;
++  std::string* parts[2] = {&tag, &text};
++  for (std::string* part : parts)
++  {
++    size_t colon = d_in.find(':', pos);
++    if (colon == std::string::npos)
++    {
++      return false;
++    }
++    size_t len = 0;
++    for (size_t i = pos; i < colon; i++)
++    {
++      len = len * 10 + static_cast<size_t>(d_in[i] - '0');
++    }
++    if (d_in.size() < colon + 1 + len)
++    {
++      return false;
++    }
++    *part = d_in.substr(colon + 1, len);
++    pos = colon + 1 + len;
++  }
++  if (d_in.size() <= pos)
++  {
++    return false;
++  }
++  d_in.erase(0, pos + 1);
++  return true;
++}
++
++std::vector<Term> LemmaChannel::check()
++{
++  std::vector<Term> lemmas;
++  if ((d_fd < 0 && d_in.empty()) || ++d_calls % s_period != 0)
++  {
++    return lemmas;
++  }
++  receive();
++  std::string tag, text;
++  while (!d_in.empty())
++  {
++    // a message starts with "(" and the length of its tag
++    if (d_in[0] != '(' || (d_in.size() > 1 && d_in[1] != '1')
++        || d_in.find_first_not_of("0123456789", 1) > 8)
++    {
++      close();
++      d_in.clear();
++      break;
++    }
++    if (!take(tag, text))
++    {
++      break;
++    }
++    if (tag != "import-lemma" && tag != "import-instance")
++    {
++      continue;
++    }
++    try
++    {
++      cvc5::parser::InputParser parser(d_solver, d_sm);
++      parser.setStringInput(
++          cvc5::modes::InputLanguage::SMT_LIB_2_6, text, "lemma-channel");
++      Term t = parser.nextTerm();
++      if (!t.isNull() && t.getSort().isBoolean())
++      {
++        lemmas.push_back(t);
++      }
++    }
++    catch (std::exception& e)
++    {
++      // what is no term over the symbols of the input is not taken
++    }
++  }
++  return lemmas;
++}
++
++}  // namespace cvc5::main
+diff --git a/src/main/lemma_channel.h b/src/main/lemma_channel.h
+--- /dev/null
++++ b/src/main/lemma_channel.h
+@@ -0,0 +1,79 @@
++/******************************************************************************
++ * This file is part of the cvc5 project.
++ *
++ * The Lemma channel: learned clauses and theory lemmas go out over a Unix
++ * socket, and formulas that come in over it are added as lemmas.
++ *
++ * The socket is the one whose path the environment variable
++ * DP_SOLVER_CHANNEL names; without the variable there is no channel and
++ * nothing changes. A message is a canonical S-expression with a tag and a
++ * term in SMT-LIB syntax, in the symbols of the input and without `let`:
++ *
++ *   (12:export-lemma<n>:<term>)     from the solver
++ *   (12:import-lemma<n>:<term>)     to the solver
++ *   (15:import-instance<n>:<term>)  to the solver
++ *
++ * where <n> is the length of the term in bytes. What comes in is assumed:
++ * the peer answers for it. A result that was found with it holds for the
++ * input together with what came in.
++ */
++
++#ifndef CVC5__MAIN__LEMMA_CHANNEL_H
++#define CVC5__MAIN__LEMMA_CHANNEL_H
++
++#include <cvc5/cvc5.h>
++#include <cvc5/cvc5_parser.h>
++
++#include <chrono>
++#include <memory>
++#include <string>
++#include <vector>
++
++namespace cvc5::main {
++
++class LemmaChannel : public cvc5::Plugin
++{
++ public:
++  /**
++   * Connects to the socket of DP_SOLVER_CHANNEL and adds the channel to the
++   * solver as a plugin. Returns null when the variable is not set or the
++   * socket cannot be reached.
++   */
++  static std::unique_ptr<LemmaChannel> open(cvc5::Solver* solver,
++                                            cvc5::parser::SymbolManager* sm);
++  LemmaChannel(cvc5::Solver* solver, cvc5::parser::SymbolManager* sm, int fd);
++  ~LemmaChannel() override;
++
++  /** The formulas that came in since the last call. */
++  std::vector<Term> check() override;
++  void notifySatClause(const Term& clause) override;
++  void notifyTheoryLemma(const Term& lemma) override;
++  std::string getName() override { return "LemmaChannel"; }
++
++ private:
++  /**
++   * Sends a term, or drops it when it is too long, too many were sent in
++   * the last moments, or the socket is full.
++   */
++  void send(const Term& t);
++  /** Reads what has arrived into d_in, without waiting. */
++  void receive();
++  /** Takes one message off d_in; false when there is no whole one. */
++  bool take(std::string& tag, std::string& text);
++  void close();
++
++  cvc5::Solver* d_solver;
++  cvc5::parser::SymbolManager* d_sm;
++  /** The socket, or -1 after an error. */
++  int d_fd;
++  std::string d_in;
++  /** Calls of check() since the socket was last read. */
++  size_t d_calls;
++  /** The terms that may be sent now, and when that was last computed. */
++  double d_budget;
++  std::chrono::steady_clock::time_point d_last;
++};
++
++}  // namespace cvc5::main
++
++#endif /* CVC5__MAIN__LEMMA_CHANNEL_H */

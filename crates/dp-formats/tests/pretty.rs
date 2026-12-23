@@ -142,6 +142,7 @@ fn result() -> SignedResult {
             velocity: 1_250_000,
             reference_micros: 5_000_000,
             local_micros: 6_250_000,
+            imports: Vec::new(),
             imports_hash: Hash([0xb3; 32]),
         },
         &SigningKey::from_bytes(&[5; 32]),
@@ -277,6 +278,7 @@ fn the_snapshots_of_the_formats_read_back() {
         driver: None,
         pipeline: vec!["inline_trivial".into()],
     },
+        sharing: None,
     };
     let messages = [
         ("result-message", Message::Result(result())),
@@ -339,6 +341,7 @@ fn the_snapshots_of_the_formats_read_back() {
     };
     let dp = DpEntry {
         label: "proved-standalone".into(),
+        imports: Vec::new(),
         replay: vec![ReplayFields {
             task_hash: Hash([0x91; 32]),
             result_id: Some(Hash([0x81; 32])),

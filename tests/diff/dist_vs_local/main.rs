@@ -254,7 +254,7 @@ fn a_flip_is_found_wherever_it_is_recorded() {
         let entry = DpEntry {
             label: label.into(),
             replay: Vec::new(),
-            imports_hash: dp_formats::hash::imports_hash(&[]),
+            imports: Vec::new(), imports_hash: dp_formats::hash::imports_hash(&[]),
             certificate: None,
             conflict: Vec::new(),
             invalid: if invalid { vec![run] } else { Vec::new() },

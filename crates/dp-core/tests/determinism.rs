@@ -426,6 +426,7 @@ fn frontend_config() -> frontend::Config {
         stop_on_invalid: false,
         unpatched: vec![UnpatchedSolver { prover: 1, version: 1, binary_hash: gen::session_events::h(1) }],
         empty_imports_hash: gen::session_events::h(0),
+        sharing: false,
     }
 }
 
@@ -489,7 +490,7 @@ type Call = fn(&mut Rng) -> String;
 const CALLS: u64 = 300;
 
 /// Every function of the registry, by its path there.
-const FUNCTIONS: [(&str, Call); 104] = [
+const FUNCTIONS: [(&str, Call); 107] = [
     ("verdict::ends_job", |r| format!("{:?}", verdict::ends_job(remote(r)))),
     ("verdict::registry_in_use", |r| {
         let held: Vec<verdict::HeldRegistry> =
@@ -827,6 +828,22 @@ const FUNCTIONS: [(&str, Call); 104] = [
         let mut state = worker_state(r);
         format!("{:?}{:?}", worker::on_exit(&mut state, r.below(3)), state)
     }),
+    ("worker::on_export", |r| {
+        let (mut exchange, case, held) = exchange_case(r);
+        let out = worker::on_export(&mut exchange, r.below(6), r.below(4) != 0, &held, &case.target, &case.view, r.below(40));
+        format!("{out:?}{exchange:?}")
+    }),
+    ("worker::on_pool_item", |r| {
+        let (mut exchange, case, held) = exchange_case(r);
+        let job = r.below(3);
+        let out = worker::on_pool_item(&mut exchange, job, &case.lemma, &held, &case.target, &case.view, r.below(40));
+        format!("{out:?}{exchange:?}")
+    }),
+    ("worker::pending_release", |r| {
+        let (mut exchange, case, held) = exchange_case(r);
+        let out = worker::pending_release(&mut exchange, &held, &case.target, &case.view, r.below(40));
+        format!("{out:?}{exchange:?}")
+    }),
     ("worker::step", |r| {
         let config = worker::Config { silence_limit: 100, beat_period: 20 };
         let mut state = worker::Worker::init(&config);
@@ -1008,6 +1025,30 @@ fn admission_case(r: &mut Rng) -> gen::provenance::Case {
     }
     let which = r.below(256) as usize;
     CASES.with(|cases| cases[which].clone())
+}
+
+/// An exchange state with a pending queue, a case of the Admission_Checker,
+/// and what the shell read of the held Lemmas.
+fn exchange_case(r: &mut Rng) -> (worker::Exchange, gen::provenance::Case, Vec<admission::Lemma>) {
+    let case = admission_case(r);
+    let held: Vec<admission::Lemma> = (0..r.below(4))
+        .map(|k| {
+            let mut lemma = admission_case(r).lemma;
+            lemma.id = 100 + k;
+            lemma.hashed = lemma.id;
+            lemma
+        })
+        .collect();
+    let exchange = worker::Exchange {
+        job: r.below(2),
+        import_mark: r.below(4) != 0,
+        max_pending: r.below(5),
+        max_age: 10 + r.below(20),
+        delivered: case.admitted.clone(),
+        exported: case.exports.clone(),
+        pending: held.iter().map(|l| worker::Held { id: l.id, since: r.below(20) }).collect(),
+    };
+    (exchange, case, held)
 }
 
 fn pool_registration(r: &mut Rng) -> forward::Registration {

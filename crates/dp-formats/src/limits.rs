@@ -67,8 +67,12 @@ pub const PROVENANCE_RECORD: usize = 1 << 20;
 /// and a tag.
 pub const LEMMA_MESSAGE: usize = 1 << 22;
 
+/// One message of the solver channel: a Lemma text, or the terms of an
+/// Instantiation_Hint.
+pub const SOLVER_CHANNEL: usize = 1 << 21;
+
 /// The formats of the registry by name, with their limits.
-pub const REGISTERED: [(&str, usize); 23] = [
+pub const REGISTERED: [(&str, usize); 24] = [
     ("result-message", RESULT_MESSAGE),
     ("cache-entry", CACHE_ENTRY),
     ("proofjson-extension", PROOFJSON_EXTENSION),
@@ -92,6 +96,7 @@ pub const REGISTERED: [(&str, usize); 23] = [
     ("lemma-term", LEMMA_TERM),
     ("provenance-record", PROVENANCE_RECORD),
     ("lemma-message", LEMMA_MESSAGE),
+    ("solver-channel", SOLVER_CHANNEL),
 ];
 
 // Formats that the registry lists as pending, and files that only the

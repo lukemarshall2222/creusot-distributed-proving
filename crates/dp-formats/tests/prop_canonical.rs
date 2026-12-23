@@ -137,7 +137,7 @@ fn a_refusal_names_the_format_and_the_offset() {
     let entry = DpEntry {
         label: "unknown".into(),
         replay: vec![],
-        imports_hash: dp_formats::hash::Hash([0; 32]),
+        imports: Vec::new(), imports_hash: dp_formats::hash::Hash([0; 32]),
         certificate: None,
         conflict: vec![],
         invalid: vec![],

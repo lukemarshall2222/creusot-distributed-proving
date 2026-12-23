@@ -39,6 +39,7 @@ use dp_formats::{
     lockfile::LockFile,
     proofjson::DpEntry,
     provenance::{LemmaMessage, ProvenanceRecord},
+    solver_channel::{self, ChannelMessage},
     sexp::{self, Sexp},
     status::StatusReport,
     trace::{MessageRef, Record},
@@ -154,6 +155,12 @@ const LEMMA_MESSAGE: Format<LemmaMessage> = Format {
     name: "lemma-message",
     print: |v| v.print(),
     parse: |b, l| LemmaMessage::parse(b, l).map_err(|e| e.to_string()),
+    limited: true,
+};
+const SOLVER_CHANNEL: Format<ChannelMessage> = Format {
+    name: "solver-channel",
+    print: |v| v.print(),
+    parse: |b, l| ChannelMessage::parse(b, l).map_err(|e| e.to_string()),
     limited: true,
 };
 const LEMMA_TERM: Format<lemma::Term> = Format {
@@ -677,6 +684,33 @@ proptest! {
         let other = LemmaMessage { text: j.clone(), record: j.clone(), ..v.clone() };
         prop_assert_eq!(LemmaMessage::parse(&other.print(), LIMIT), Ok(other.clone()));
         laws(&LEMMA_MESSAGE, v, c, &j)?;
+    }
+
+    #[test]
+    fn solver_channel(
+        v in gen::message::channel_message(),
+        next in gen::message::channel_message(),
+        c in change(),
+        j in junk(),
+    ) {
+        an_error_is_at_the_value(&SOLVER_CHANNEL, &v, &c.0)?;
+        duplicated(&SOLVER_CHANNEL, &v)?;
+        // On the socket the messages follow each other: each is taken when
+        // all of it is there, and not before.
+        let (first, second) = (v.print(), next.print());
+        let stream = [first.clone(), second.clone()].concat();
+        prop_assert_eq!(solver_channel::take(&stream, LIMIT), Ok(Some((v.clone(), first.len()))));
+        prop_assert_eq!(solver_channel::take(&stream[first.len()..], LIMIT), Ok(Some((next.clone(), second.len()))));
+        for cut in 0..first.len() {
+            prop_assert_eq!(solver_channel::take(&first[..cut], LIMIT), Ok(None), "the first {} bytes", cut);
+        }
+        // A message over the limit ends the channel as soon as that shows.
+        if first.len() > 1 {
+            prop_assert!(solver_channel::take(&stream, first.len() - 1).is_err());
+        }
+        // The Worker never reads its own direction as the solver's.
+        prop_assert_eq!(v.is_export(), matches!(v, ChannelMessage::ExportLemma { .. } | ChannelMessage::ExportHint { .. }));
+        laws(&SOLVER_CHANNEL, v, c, &j)?;
     }
 
     // The Lemma term is the one format here whose texts a solver writes:

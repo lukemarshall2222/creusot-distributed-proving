@@ -1,0 +1,13 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_clone_Exchange": { "prover": "alt-ergo", "time": 0.018 },
+      "vc_clone_Held": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_clone_Vec_Held_Global": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_clone_Vec_u64_Global": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_bool": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_clone_u64": { "prover": "alt-ergo", "time": 0.011 }
+    }
+  }
+}

@@ -5,6 +5,8 @@
 pub mod accept;
 pub mod cache;
 pub mod config;
+pub mod extended;
+pub mod imports;
 pub mod proofs;
 pub mod revocations;
 pub mod session;

@@ -121,6 +121,7 @@ fn result() -> SignedResult {
         velocity: 1_000_000,
         reference_micros: MICROS,
         local_micros: MICROS,
+        imports: Vec::new(),
         imports_hash: imports_hash(&[]),
     };
     SignedResult::sign(fields, &key())

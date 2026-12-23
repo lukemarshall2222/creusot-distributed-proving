@@ -318,6 +318,7 @@ dependencies = [
 name = "dp-frontend"
 version = "0.0.0"
 dependencies = [
+ "dp-canon",
  "dp-cert",
  "dp-core",
  "dp-formats",
@@ -398,10 +399,12 @@ dependencies = [
 name = "dp-sim"
 version = "0.0.0"
 dependencies = [
+ "dp-canon",
  "dp-coordinator",
  "dp-core",
  "dp-formats",
  "dp-frontend",
+ "dp-pool",
  "dp-shell",
  "dp-testkit",
  "dp-worker",

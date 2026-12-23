@@ -7,7 +7,7 @@
 dp-entry        = "(" %s"8:dp-entry"
                       text                 ; the Assurance_Label
                       "(" *replay ")"      ; the Replay_Fields of the Results that the label rests on
-                      "()"                 ; the imports; always empty in this stage
+                      "(" *hash ")"        ; the identifiers of the Lemmas that the Result imported, in the order of its import list
                       hash                 ; the hash of the import set
                       certificate
                       absent               ; the hash of the Partition tree; never present in this stage

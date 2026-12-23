@@ -117,6 +117,10 @@ pub struct DpEntry {
     pub label: String,
     /// One entry for a proof label, none otherwise.
     pub replay: Vec<ReplayFields>,
+    /// The identifiers of the Lemmas that the Result of a proof label
+    /// imported, in the order of its import list (R2.3 criterion 3).
+    pub imports: Vec<Hash>,
+    /// The import-set hash of R1.3 criterion 1: that of `imports`.
     pub imports_hash: Hash,
     /// For the label certified: the content hash of the entry of the
     /// Certificate_Store that holds the certificate (R5.4 criterion 2).
@@ -316,7 +320,7 @@ impl DpEntry {
             Sexp::atom("dp-entry"),
             Sexp::atom(&self.label),
             Sexp::list(self.replay.iter().map(ReplayFields::sexp)),
-            Sexp::list([]), // imports
+            Sexp::list(self.imports.iter().map(|id| Sexp::atom(id.0))),
             Sexp::atom(self.imports_hash.0),
             match self.certificate {
                 Some(content) => Sexp::list([Sexp::atom(content.0)]),
@@ -364,10 +368,12 @@ impl DpEntry {
         // Members that this build never writes: anything else in their
         // place is not an entry that it can read faithfully.
         let absent = |s: &Sexp| s.as_str() == Some(ABSENT);
-        let empty = |s: &Sexp| s.as_list().is_some_and(<[Sexp]>::is_empty);
-        if !empty(imports) {
-            return err_at(imports, "a member that this build does not read");
-        }
+        let imports = imports
+            .as_list()
+            .ok_or_else(|| DecodeError(Fault::at(imports, "imports")))?
+            .iter()
+            .map(hash32)
+            .collect::<Result<Vec<_>, _>>()?;
         if !absent(tree) {
             return err_at(tree, "a member that this build does not read");
         }
@@ -395,7 +401,7 @@ impl DpEntry {
             .iter()
             .map(ReplayFields::from_sexp)
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(DpEntry { label, replay, imports_hash: hash32(imports_hash)?, certificate, conflict, invalid })
+        Ok(DpEntry { label, replay, imports, imports_hash: hash32(imports_hash)?, certificate, conflict, invalid })
     }
 
     /// The value of the member `"dp"`.

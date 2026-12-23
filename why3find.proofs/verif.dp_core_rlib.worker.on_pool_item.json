@@ -1,0 +1,20 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_admit": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_contains": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_deref_Vec_Held_Global": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_deref_Vec_u64_Global": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_elim_Rejected": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_is_held": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_len_Held": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_new_Outcome": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_on_pool_item": { "prover": "alt-ergo", "time": 0.119 },
+      "vc_push_Held": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_push_Outcome": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_push_u64": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_release": { "prover": "alt-ergo", "time": 0.012 }
+    }
+  }
+}

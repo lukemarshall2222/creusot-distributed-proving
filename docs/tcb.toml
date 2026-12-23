@@ -41,6 +41,18 @@ items = ["NG-3"]
 reason = "An Unpatched_Solver, as Alt-Ergo."
 
 [[tool]]
+name = "cvc5-sharing"
+trusted_for = "nothing: a Sharing_Solver, whose Results are Lemma_Dependent_Results and get no proof label but certified"
+items = ["NG-3"]
+reason = "The pinned cvc5 with the Lemma channel of patches/cvc5. It is pinned so that a Worker runs the build that was reviewed, and it is never an Unpatched_Solver: what it reports is certified by the checker or is unchecked."
+
+[[tool]]
+name = "z3-sharing"
+trusted_for = "nothing: a Sharing_Solver, whose Results are Lemma_Dependent_Results and get no proof label but certified"
+items = ["NG-3"]
+reason = "The pinned Z3 with the Lemma channel of patches/z3. As cvc5-sharing."
+
+[[tool]]
 name = "ethos"
 trusted_for = "certified"
 items = ["NG-4"]

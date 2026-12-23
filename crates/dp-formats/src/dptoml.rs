@@ -156,6 +156,8 @@ pub struct ClusterOptions {
     pub registry: Option<String>,
     /// The operator's verification key, 64 hexadecimal digits.
     pub operator_key: Option<String>,
+    /// The Lemma_Pool: `HOST:PORT`.
+    pub pool: Option<String>,
     /// Number of Jobs that race on one prover call.
     pub portfolio_seeds: Option<u64>,
     pub job_margin_seconds: Option<f64>,
@@ -327,6 +329,7 @@ impl ProjectConfig {
             ("address", text(&c.address)),
             ("registry", text(&c.registry)),
             ("operator_key", text(&c.operator_key)),
+            ("pool", text(&c.pool)),
             ("portfolio_seeds", number(c.portfolio_seeds)),
             ("job_margin_seconds", c.job_margin_seconds.map(time)),
             ("silence_seconds", c.silence_seconds.map(time)),

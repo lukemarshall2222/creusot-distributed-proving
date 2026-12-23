@@ -21,7 +21,7 @@ pub use crate::registry::{Registry, Revocation, SignedRegistry};
 
 // One domain tag for each thing that is signed: no signature of one kind
 // is one of another kind, whatever keys are used.
-const SIG_RESULT: &str = "dp/sig/result/v3";
+const SIG_RESULT: &str = "dp/sig/result/v4";
 const SIG_HELLO: &str = "dp/sig/hello/v1";
 const SIG_OPERATOR: &str = "dp/sig/operator/v1";
 
@@ -194,6 +194,23 @@ pub struct Job {
     pub seed: Option<u64>,
     /// The rest of the Solver_Configuration (R2.1 criterion 6).
     pub config: Configuration,
+    /// What the Worker needs to exchange Lemmas for the Job; `None`: the
+    /// Job runs without exchange (R3.1 criterion 1).
+    pub sharing: Option<JobSharing>,
+}
+
+/// What a Job says for the exchange of Lemmas (R3.1 criteria 1 and 12). The
+/// Worker registers the Job at the Lemma_Pool with these and with what it
+/// computes itself from the Job's blob.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobSharing {
+    pub session: String,
+    /// The Task_Hash of the base problem `B` of the Goal_Version.
+    pub base_task_hash: Hash,
+    /// The sibling group; none where cross-goal sharing is disabled.
+    pub group: Option<String>,
+    /// The import mark: the Job's solver may get Lemmas (R3.1 criterion 2).
+    pub import: bool,
 }
 
 /// A Printed_Goal with what identifies the Driver that printed it: the
@@ -247,12 +264,20 @@ impl Job {
             n(self.micros),
             optional(self.seed),
             self.config.encode(),
+            Sexp::list(self.sharing.iter().flat_map(|s| {
+                [
+                    a(&s.session),
+                    Sexp::atom(s.base_task_hash.0),
+                    Sexp::list(s.group.iter().map(|g| a(g))),
+                    a(if s.import { "yes" } else { "no" }),
+                ]
+            })),
         ]
     }
 
     fn decode(fields: &[Sexp]) -> Result<Job, DecodeError> {
         match fields {
-            [kind, job_id, goal, goal_hash, prover, binaries, task_hash, extension, micros, seed, config] => Ok(Job {
+            [kind, job_id, goal, goal_hash, prover, binaries, task_hash, extension, micros, seed, config, sharing] => Ok(Job {
                 kind: match kind.as_str() {
                     Some("prove") => JobKind::Prove,
                     Some("certify") => JobKind::Certify,
@@ -268,6 +293,24 @@ impl Job {
                 micros: number(micros)?,
                 seed: optional_number(seed)?,
                 config: Configuration::decode(config)?,
+                sharing: match items(sharing)? {
+                    [] => None,
+                    [session, base, group, import] => Some(JobSharing {
+                        session: text(session)?,
+                        base_task_hash: hash(base)?,
+                        group: match items(group)? {
+                            [] => None,
+                            [g] => Some(text(g)?),
+                            _ => return err_at(group, "group"),
+                        },
+                        import: match import.as_str() {
+                            Some("yes") => true,
+                            Some("no") => false,
+                            _ => return err_at(import, "import mark"),
+                        },
+                    }),
+                    _ => return err_at(sharing, "sharing"),
+                },
             }),
             _ => err("job"),
         }
@@ -308,11 +351,14 @@ pub struct ResultFields {
     pub velocity: u64,
     pub reference_micros: u64,
     pub local_micros: u64,
-    /// The hash of the set of Lemmas and Instantiation_Hints that the run
-    /// imported, the hash of the empty set when there were none (R1.3
-    /// criterion 1). A Result lists no imports yet, so any other hash is
-    /// one that the Front_End cannot recompute, and it discards the Result
-    /// (criterion 7).
+    /// The identifiers of the Lemmas and Instantiation_Hints that were
+    /// delivered to the solver, in the order of delivery (R3.1 criterion
+    /// 13).
+    pub imports: Vec<Hash>,
+    /// The hash of that list, `hash::imports_hash`; the hash of the empty
+    /// list when there were none (R1.3 criterion 1). The Front_End
+    /// recomputes it from the list and discards a Result where they
+    /// differ (criterion 7).
     pub imports_hash: Hash,
 }
 
@@ -339,13 +385,14 @@ impl ResultFields {
             n(self.velocity),
             n(self.reference_micros),
             n(self.local_micros),
+            Sexp::list(self.imports.iter().map(|h| Sexp::atom(h.0))),
             Sexp::atom(self.imports_hash.0),
         ])
     }
 
     fn decode(s: &Sexp) -> Result<ResultFields, DecodeError> {
         match items(s)? {
-            [result_id, job_id, goal, task_hash, prover, seed, config, binary_hash, worker, status, end, output, elapsed, calibration, velocity, reference, local, imports] => {
+            [result_id, job_id, goal, task_hash, prover, seed, config, binary_hash, worker, status, end, output, elapsed, calibration, velocity, reference, local, list, imports] => {
                 Ok(ResultFields {
                     result_id: hash(result_id)?,
                     job_id: text(job_id)?,
@@ -372,6 +419,7 @@ impl ResultFields {
                     velocity: number(velocity)?,
                     reference_micros: number(reference)?,
                     local_micros: number(local)?,
+                    imports: items(list)?.iter().map(hash).collect::<Result<_, _>>()?,
                     imports_hash: hash(imports)?,
                 })
             }

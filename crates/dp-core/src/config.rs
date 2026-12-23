@@ -27,6 +27,8 @@ pub struct Settings {
     pub address_ok: bool,
     /// The registry and the operator's verification key are given.
     pub registry_given: bool,
+    /// The address of the Lemma_Pool is given.
+    pub pool_given: bool,
     pub local_jobs: u64,
     pub seeds: u64,
     /// Number of members of the Session's Portfolio; zero: portfolio racing
@@ -98,8 +100,12 @@ pub enum ConfigError {
     FastPassBudget,
     /// Cross-goal sharing needs within-goal sharing (R4.2 criterion 8).
     CrossGoalWithoutWithinGoal,
-    /// Sharing is not part of this build: the option cannot be on.
+    /// Cross-goal sharing is not part of this build: the option cannot be
+    /// on.
     SharingNotBuilt,
+    /// Within-goal sharing needs the Cluster and its Lemma_Pool (R3.1
+    /// criterion 1).
+    SharingWithoutPool,
 }
 
 #[logic(open)]
@@ -119,7 +125,8 @@ pub fn valid(s: Settings) -> bool {
         && (s.certify && s.check_limit_given ==> s.check_limit@ >= 1)
         && (s.trace_bounded ==> s.trace_keep@ >= 1)
         && (s.fast_budget_given ==> s.fast_budget@ >= 1)
-        && !s.within_goal_sharing && !s.cross_goal_sharing
+        && !s.cross_goal_sharing
+        && (s.within_goal_sharing ==> s.cluster && s.pool_given)
     }
 }
 
@@ -171,8 +178,11 @@ pub fn validate_config(s: &Settings) -> Option<ConfigError> {
     if s.cross_goal_sharing && !s.within_goal_sharing {
         return Some(ConfigError::CrossGoalWithoutWithinGoal);
     }
-    if s.within_goal_sharing {
+    if s.cross_goal_sharing {
         return Some(ConfigError::SharingNotBuilt);
+    }
+    if s.within_goal_sharing && !(s.cluster && s.pool_given) {
+        return Some(ConfigError::SharingWithoutPool);
     }
     None
 }

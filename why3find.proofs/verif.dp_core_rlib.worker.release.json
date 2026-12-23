@@ -1,0 +1,15 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_index_Vec_Held_Global": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_len_Held": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_new_Held": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_push_Held": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_push_Outcome": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_recheck": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_release": { "prover": "z3", "time": 0.02 },
+      "vc_replace_Vec_Held_Global": { "prover": "alt-ergo", "time": 0.012 }
+    }
+  }
+}

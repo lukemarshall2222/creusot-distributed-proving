@@ -176,7 +176,7 @@ mod tests {
     use super::*;
 
     pub(super) fn entry(label: &str) -> DpEntry {
-        DpEntry { label: label.into(), replay: vec![], imports_hash: Hash([0; 32]), certificate: None, conflict: vec![], invalid: vec![] }
+        DpEntry { label: label.into(), replay: vec![], imports: Vec::new(), imports_hash: Hash([0; 32]), certificate: None, conflict: vec![], invalid: vec![] }
     }
 
     pub(super) fn goal(name: &str, steps: &[(&str, u32)], label: &str) -> GoalLabel {
@@ -285,7 +285,7 @@ mod conflict_tests {
             entry: DpEntry {
                 label: "proved-standalone".into(),
                 replay: vec![],
-                imports_hash: Hash([0; 32]),
+                imports: Vec::new(), imports_hash: Hash([0; 32]),
                 certificate: None,
                 conflict: conflict.clone(),
                 invalid: vec![invalid.clone()],
@@ -294,7 +294,7 @@ mod conflict_tests {
         };
         let text = r#"{ "profile": [], "proofs": { "T": { "A": { "prover": "z3", "time": 0.5 } } } }"#;
         let unresolved =
-            DpEntry { label: "unresolved".into(), replay: vec![], imports_hash: Hash([0; 32]), certificate: None, conflict: vec![], invalid: vec![] };
+            DpEntry { label: "unresolved".into(), replay: vec![], imports: Vec::new(), imports_hash: Hash([0; 32]), certificate: None, conflict: vec![], invalid: vec![] };
         let (out, report) = extend(text, Hash([7; 32]), &[goal], &unresolved).unwrap();
         assert_eq!(report.conflicts.len(), 1);
         // R7.2 criterion 9: the label, and every Result with the name of its
@@ -344,7 +344,7 @@ mod winner_tests {
             entry: DpEntry {
                 label: "proved-standalone".into(),
                 replay: vec![replay(prover)],
-                imports_hash: Hash([0; 32]),
+                imports: Vec::new(), imports_hash: Hash([0; 32]),
                 certificate: None,
                 conflict: vec![],
                 invalid: vec![],
@@ -357,7 +357,7 @@ mod winner_tests {
         let unresolved = DpEntry {
             label: "unresolved".into(),
             replay: vec![],
-            imports_hash: Hash([0; 32]),
+            imports: Vec::new(), imports_hash: Hash([0; 32]),
             certificate: None,
             conflict: vec![],
             invalid: vec![],

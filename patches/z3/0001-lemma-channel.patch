@@ -1,0 +1,415 @@
+Subject: Add a Lemma channel to the z3 binary
+
+Purpose: with the environment variable DP_SOLVER_CHANNEL set to the path of
+  a Unix socket, `z3` on an SMT-LIB file sends the clauses that its SMT
+  core infers over the socket, printed in full (without `let`; the short
+  ones, and no more in a second than the peer can check), and adds every
+  formula that arrives over it as a consequence without premises. It uses
+  the clause callback and the user-propagator callbacks of the solver
+  interface; inside the solver it adds one function that parses a term and
+  one hook before check-sat. Without the variable, behaviour is unchanged.
+  A result that was found with formulas from the socket holds for the input
+  together with them: the binary with the channel in use is no
+  Unpatched_Solver.
+  The messages are documented in src/shell/lemma_channel.h.
+Requirements: R3.1, R7.7, R7.9
+Upstream: not yet submitted
+Base: https://github.com/Z3Prover/z3 tag z3-5.3.2
+---
+diff --git a/src/cmd_context/cmd_context.cpp b/src/cmd_context/cmd_context.cpp
+--- a/src/cmd_context/cmd_context.cpp
++++ b/src/cmd_context/cmd_context.cpp
+@@ -1986,6 +1986,8 @@
+     else if (m_solver) {
+         m_check_sat_result = m_solver.get(); // solver itself stores the result.
+         m_solver->set_progress_callback(this);
++        if (m_before_check)
++            m_before_check(*m_solver);
+         cancel_eh<reslimit> eh(m().limit());
+         scoped_ctrl_c ctrlc(eh);
+         scoped_timer timer(timeout, &eh);
+diff --git a/src/cmd_context/cmd_context.h b/src/cmd_context/cmd_context.h
+--- a/src/cmd_context/cmd_context.h
++++ b/src/cmd_context/cmd_context.h
+@@ -251,6 +251,7 @@
+     bool                         m_numeral_as_real = false;
+     bool                         m_ignore_check = false;      // used by the API to disable check-sat() commands when parsing SMT 2.0 files.
+     bool                         m_exit_on_error = false;
++    std::function<void(solver&)> m_before_check;
+     bool                         m_allow_duplicate_declarations = false;
+     scoped_ptr<proof_cmds>       m_proof_cmds;
+ 
+@@ -402,6 +403,8 @@
+     void set_ignore_check(bool flag) { m_ignore_check = flag; }
+     bool ignore_check() const { return m_ignore_check; }
+     void set_exit_on_error(bool flag) { m_exit_on_error = flag; }
++    /** \brief Call f with the solver before every check-sat that uses it. */
++    void set_before_check(std::function<void(solver&)> const & f) { m_before_check = f; }
+     bool exit_on_error() const { return m_exit_on_error; }
+     bool interactive_mode() const { return m_interactive_mode; }
+     void set_print_success(bool flag) { m_print_success = flag; }
+diff --git a/src/parsers/smt2/smt2parser.cpp b/src/parsers/smt2/smt2parser.cpp
+--- a/src/parsers/smt2/smt2parser.cpp
++++ b/src/parsers/smt2/smt2parser.cpp
+@@ -3283,7 +3283,23 @@
+             return sort_ref(nullptr, m());
+         }
+ 
++        expr_ref parse_expr_ref() {
++            m_num_bindings    = 0;
++            m_num_open_paren = 0;
+ 
++            try {
++                scan_core();
++                parse_expr();
++                if (expr_stack().size() == 1)
++                    return expr_ref(expr_stack().back(), m());
++            }
++            catch (z3_exception &) {
++                // no term: the caller is told with null
++            }
++            return expr_ref(nullptr, m());
++        }
++
++
+         bool operator()() {
+             m_num_bindings    = 0;
+             unsigned found_errors = 0;
+@@ -3369,6 +3385,11 @@
+ sort_ref parse_smt2_sort(cmd_context & ctx, std::istream & is, bool interactive, params_ref const & ps, char const * filename) {
+     smt2::parser p(ctx, is, interactive, ps, filename);
+     return p.parse_sort_ref(filename);
++}
++
++expr_ref parse_smt2_expr(cmd_context & ctx, std::istream & is) {
++    smt2::parser p(ctx, is, false, params_ref(), nullptr);
++    return p.parse_expr_ref();
+ }
+ 
+ sexpr_ref parse_sexpr(cmd_context& ctx, std::istream& is, params_ref const& ps, char const* filename) {
+diff --git a/src/parsers/smt2/smt2parser.h b/src/parsers/smt2/smt2parser.h
+--- a/src/parsers/smt2/smt2parser.h
++++ b/src/parsers/smt2/smt2parser.h
+@@ -32,3 +32,9 @@
+ sexpr_ref parse_sexpr(cmd_context& ctx, std::istream& is, params_ref const& ps, char const* filename);
+ 
+ sort_ref parse_smt2_sort(cmd_context & ctx, std::istream & is, bool interactive, params_ref const & ps, char const * filename);
++
++/**
++   \brief Parse one term over the declarations of ctx. Null, with nothing
++   printed, when the input is no such term.
++*/
++expr_ref parse_smt2_expr(cmd_context & ctx, std::istream & is);
+diff --git a/src/shell/CMakeLists.txt b/src/shell/CMakeLists.txt
+--- a/src/shell/CMakeLists.txt
++++ b/src/shell/CMakeLists.txt
+@@ -4,6 +4,7 @@
+   datalog_frontend.cpp
+   dimacs_frontend.cpp
+   drat_frontend.cpp
++  lemma_channel.cpp
+   main.cpp
+   opt_frontend.cpp
+   smtlib_frontend.cpp
+diff --git a/src/shell/lemma_channel.cpp b/src/shell/lemma_channel.cpp
+--- /dev/null
++++ b/src/shell/lemma_channel.cpp
+@@ -0,0 +1,241 @@
++/*++
++Module Name:
++
++    lemma_channel.cpp
++
++Abstract:
++
++    The Lemma channel (see lemma_channel.h).
++
++--*/
++#include <algorithm>
++#include <cerrno>
++#include <chrono>
++#include <cstdlib>
++#include <cstring>
++#include <sstream>
++#include <string>
++#ifndef _WINDOWS
++#include <fcntl.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++#endif
++#include "ast/ast_util.h"
++#include "util/gparams.h"
++#include "cmd_context/cmd_context.h"
++#include "parsers/smt2/smt2parser.h"
++#include "shell/lemma_channel.h"
++
++#ifndef _WINDOWS
++namespace {
++
++    // The longest term that is sent, and the longest message that is read.
++    const size_t   MAX_EXPORT = 512;
++    const size_t   MAX_IMPORT = 1 << 21;
++    // The terms that are sent in one second at most, and at once after a
++    // pause: short clauses come by the thousand, and the peer checks each.
++    const double   RATE = 64.0;
++    const double   BURST = 32.0;
++    // The socket is read at one decision in this many.
++    const unsigned PERIOD = 64;
++
++    class lemma_channel {
++        cmd_context & m_ctx;
++        int           m_fd;      // the socket, or -1 after an error
++        std::string   m_in;
++        unsigned      m_calls = 0;
++        double        m_budget = BURST;
++        std::chrono::steady_clock::time_point m_last = std::chrono::steady_clock::now();
++
++        void close() {
++            if (m_fd >= 0)
++                ::close(m_fd);
++            m_fd = -1;
++        }
++
++        void send(std::string const & text) {
++            std::string msg = "(12:export-lemma" + std::to_string(text.size()) + ":" + text + ")";
++#ifdef MSG_NOSIGNAL
++            const int flags = MSG_NOSIGNAL;
++#else
++            const int flags = 0;
++#endif
++            size_t done = 0;
++            while (done < msg.size()) {
++                ssize_t n = ::send(m_fd, msg.data() + done, msg.size() - done, flags);
++                if (n > 0)
++                    done += static_cast<size_t>(n);
++                else if (n < 0 && errno == EINTR)
++                    continue;
++                else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && done == 0)
++                    return; // the peer is slow: this term is not sent
++                else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
++                    usleep(100); // a started message is finished
++                else {
++                    close();
++                    return;
++                }
++            }
++        }
++
++        void receive() {
++            char buf[4096];
++            while (m_fd >= 0) {
++                ssize_t n = recv(m_fd, buf, sizeof(buf), 0);
++                if (n > 0) {
++                    m_in.append(buf, static_cast<size_t>(n));
++                    if (m_in.size() > 2 * MAX_IMPORT)
++                        close();
++                }
++                else if (n < 0 && errno == EINTR)
++                    continue;
++                else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
++                    return;
++                else
++                    close(); // the peer is gone; what it sent is still taken
++            }
++        }
++
++        // "(" atom atom ")", where an atom is <length> ":" <bytes>
++        bool take(std::string & tag, std::string & text) {
++            size_t pos = 1;
++            std::string * parts[2] = { &tag, &text };
++            for (std::string * part : parts) {
++                size_t colon = m_in.find(':', pos);
++                if (colon == std::string::npos)
++                    return false;
++                size_t len = 0;
++                for (size_t i = pos; i < colon; ++i)
++                    len = len * 10 + static_cast<size_t>(m_in[i] - '0');
++                if (m_in.size() < colon + 1 + len)
++                    return false;
++                *part = m_in.substr(colon + 1, len);
++                pos = colon + 1 + len;
++            }
++            if (m_in.size() <= pos)
++                return false;
++            m_in.erase(0, pos + 1);
++            return true;
++        }
++
++    public:
++        lemma_channel(cmd_context & ctx, int fd) : m_ctx(ctx), m_fd(fd) {}
++
++        // A clause that the solver inferred, with the hint of its proof.
++        void clause(expr * hint, unsigned n, expr * const * lits) {
++            if (m_fd < 0 || n == 0)
++                return;
++            if (hint && is_app(hint)) {
++                symbol const & name = to_app(hint)->get_decl()->get_name();
++                if (name == "assumption" || name == "del")
++                    return;
++            }
++            auto now = std::chrono::steady_clock::now();
++            m_budget = std::min(BURST, m_budget + RATE * std::chrono::duration<double>(now - m_last).count());
++            m_last = now;
++            if (m_budget < 1.0)
++                return;
++            ast_manager & m = m_ctx.m();
++            expr_ref fml(mk_or(m, n, lits), m);
++            std::ostringstream out;
++            m_ctx.display(out, fml);
++            std::string text = out.str();
++            // A shared quantifier is printed with let whatever the options
++            // say, and a clause of a quantifier's body has free variables.
++            if (text.size() > MAX_EXPORT || text.find("(let ") != std::string::npos || text.find("(:var ") != std::string::npos)
++                return;
++            m_budget -= 1.0;
++            send(text);
++        }
++
++        // The formulas that came in become consequences without premises.
++        void import(user_propagator::callback * cb, bool now) {
++            if ((m_fd < 0 && m_in.empty()) || (!now && ++m_calls % PERIOD != 0))
++                return;
++            receive();
++            std::string tag, text;
++            while (!m_in.empty()) {
++                // a message starts with "(" and the length of its tag
++                if (m_in[0] != '(' || (m_in.size() > 1 && m_in[1] != '1') || m_in.find_first_not_of("0123456789", 1) > 8) {
++                    close();
++                    m_in.clear();
++                    break;
++                }
++                if (!take(tag, text))
++                    break;
++                if (tag != "import-lemma" && tag != "import-instance")
++                    continue;
++                std::istringstream is(text);
++                expr_ref e = parse_smt2_expr(m_ctx, is);
++                if (e && m_ctx.m().is_bool(e))
++                    cb->propagate_cb(0, nullptr, 0, nullptr, nullptr, e);
++            }
++        }
++
++        void attach(solver & s) {
++            if (m_fd < 0 && m_in.empty())
++                return;
++            user_propagator::on_clause_eh_t on_clause =
++                [](void * c, expr * hint, unsigned, unsigned const *, unsigned n, expr * const * lits) {
++                    static_cast<lemma_channel*>(c)->clause(hint, n, lits);
++                };
++            user_propagator::push_eh_t push = [](void *, user_propagator::callback *) {};
++            user_propagator::pop_eh_t pop = [](void *, user_propagator::callback *, unsigned) {};
++            // A copy of the solver has terms of its own: it has no channel.
++            user_propagator::fresh_eh_t fresh =
++                [](void *, ast_manager &, user_propagator::context_obj * &) { return (void*)nullptr; };
++            user_propagator::decide_eh_t decide =
++                [](void * c, user_propagator::callback * cb, expr *, unsigned, bool) {
++                    if (c) static_cast<lemma_channel*>(c)->import(cb, false);
++                };
++            user_propagator::final_eh_t final =
++                [](void * c, user_propagator::callback * cb) {
++                    if (c) static_cast<lemma_channel*>(c)->import(cb, true);
++                };
++            try {
++                s.user_propagate_init(this, push, pop, fresh);
++                s.user_propagate_register_decide(decide);
++                s.user_propagate_register_final(final);
++                s.register_on_clause(this, on_clause);
++            }
++            catch (z3_exception &) {
++                // a solver without the SMT core: no channel
++                close();
++                m_in.clear();
++            }
++        }
++    };
++}
++#endif
++
++void install_lemma_channel(cmd_context & ctx) {
++#ifndef _WINDOWS
++    char const * path = getenv("DP_SOLVER_CHANNEL");
++    sockaddr_un addr;
++    if (!path || strlen(path) >= sizeof(addr.sun_path))
++        return;
++    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
++    if (fd < 0)
++        return;
++    memset(&addr, 0, sizeof(addr));
++    addr.sun_family = AF_UNIX;
++    strcpy(addr.sun_path, path);
++    if (connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
++        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK) != 0) {
++        ::close(fd);
++        return;
++    }
++#ifdef SO_NOSIGPIPE
++    int on = 1;
++    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
++#endif
++    // Terms are printed in full, and what came in stays after backtracking.
++    gparams::set("pp.max_depth", "4294967295");
++    gparams::set("pp.min_alias_size", "4294967295");
++    gparams::set("smt.up.persist_clauses", "true");
++    // It is used until the process ends.
++    lemma_channel * channel = new lemma_channel(ctx, fd);
++    ctx.set_before_check([channel](solver & s) { channel->attach(s); });
++#endif
++}
+diff --git a/src/shell/lemma_channel.h b/src/shell/lemma_channel.h
+--- /dev/null
++++ b/src/shell/lemma_channel.h
+@@ -0,0 +1,34 @@
++/*++
++Module Name:
++
++    lemma_channel.h
++
++Abstract:
++
++    The Lemma channel: learned clauses and theory lemmas go out over a Unix
++    socket, and formulas that come in over it are added as lemmas.
++
++    The socket is the one whose path the environment variable
++    DP_SOLVER_CHANNEL names; without the variable there is no channel and
++    nothing changes. A message is a canonical S-expression with a tag and a
++    term in SMT-LIB syntax, in the symbols of the input and without let:
++
++      (12:export-lemma<n>:<term>)     from the solver
++      (12:import-lemma<n>:<term>)     to the solver
++      (15:import-instance<n>:<term>)  to the solver
++
++    where <n> is the length of the term in bytes. What comes in is assumed:
++    the peer answers for it. A result that was found with it holds for the
++    input together with what came in.
++
++--*/
++#pragma once
++
++class cmd_context;
++
++/**
++   \brief Connect to the socket of DP_SOLVER_CHANNEL, if the variable is
++   set, and use it in every check-sat of ctx. The channel needs the SMT
++   core: with it the solver is used as with a user propagator.
++*/
++void install_lemma_channel(cmd_context & ctx);
+diff --git a/src/shell/smtlib_frontend.cpp b/src/shell/smtlib_frontend.cpp
+--- a/src/shell/smtlib_frontend.cpp
++++ b/src/shell/smtlib_frontend.cpp
+@@ -33,6 +33,7 @@
+ #include "cmd_context/extra_cmds/subpaving_cmds.h"
+ #include "smt/smt2_extra_cmds.h"
+ #include "smt/smt_solver.h"
++#include "shell/lemma_channel.h"
+ 
+ static mutex *display_stats_mux = new mutex;
+ 
+@@ -170,6 +171,7 @@
+     install_opt_cmds(ctx);
+     install_smt2_extra_cmds(ctx);
+     install_proof_cmds(ctx);
++    install_lemma_channel(ctx);
+ 
+     g_cmd_context = &ctx;
+     signal(SIGINT, on_ctrl_c);

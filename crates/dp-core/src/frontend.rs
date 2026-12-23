@@ -224,6 +224,9 @@ pub struct Config {
     pub unpatched: Vec<UnpatchedSolver>,
     /// `H(canon([]))`, the import-set hash of no imports.
     pub empty_imports_hash: Hash,
+    /// The within-goal sharing option is on: every Job of the Session is
+    /// submitted with the import mark (R3.1 criterion 2).
+    pub sharing: bool,
 }
 
 /// The Goals whose route is settled (R1.2): each list is strictly
@@ -686,12 +689,13 @@ pub enum Decision {
     Discarded(Acceptance),
 }
 
-/// The context of a run, as `label` reads it.
-fn context(config: Config, evidence: Evidence) -> Context {
+/// The context of a run, as `label` reads it. `job`: the run is that of a
+/// Job, which carries the import mark where within-goal sharing is on,
+/// whatever its Result lists (R3.1 criterion 5).
+fn context(config: Config, evidence: Evidence, job: bool) -> Context {
     Context {
         certify_all: config.certify_all,
-        // No Job carries the import mark before the sharing stages.
-        import_mark: false,
+        import_mark: config.sharing && job,
         local_task_hash: evidence.local_task_hash,
         task_count: evidence.task_count,
         empty_imports_hash: config.empty_imports_hash,
@@ -1251,7 +1255,7 @@ fn needs_certificate(certify: bool, outcome: Outcome) -> bool {
 fn conclude_local(mut s: State, k: usize, evidence: Evidence, now: Time) -> Step<State, Effect> {
     let mut effects = Vec::new();
     let rid = s.calls[k].rid;
-    let ctx = context(s.config.clone(), evidence);
+    let ctx = context(s.config.clone(), evidence, false);
     let decision = decide(evidence, &ctx, None);
     release_local(&mut s, &mut effects);
     match decision {
@@ -1278,7 +1282,7 @@ fn conclude_local(mut s: State, k: usize, evidence: Evidence, now: Time) -> Step
 fn conclude_racer(mut s: State, k: usize, evidence: Evidence, now: Time) -> Step<State, Effect> {
     let mut effects = Vec::new();
     let rid = s.calls[k].rid;
-    let ctx = context(s.config.clone(), evidence);
+    let ctx = context(s.config.clone(), evidence, false);
     let decision = decide(evidence, &ctx, None);
     // Its run is over and its slot is free.
     s.calls[k].racer = Racer::Off;
@@ -1353,7 +1357,7 @@ fn job_end(decision: Decision, certify: bool) -> JobEnd {
 fn conclude_job(mut s: State, k: usize, j: usize, evidence: Evidence, facts: RemoteFacts, now: Time) -> Step<State, Effect> {
     let mut effects = Vec::new();
     let rid = s.calls[k].rid;
-    let ctx = context(s.config.clone(), evidence);
+    let ctx = context(s.config.clone(), evidence, true);
     let decision = decide(evidence, &ctx, Some(facts));
     let policy = if s.config.stop_on_invalid { Policy::Stop } else { Policy::Continue };
     // The certification start of a Result of a Race is at the latest the
@@ -1417,7 +1421,7 @@ fn logged_late(call: CallId, decision: Decision) -> Vec<LogEntry> {
 fn conclude_late(mut s: State, k: usize, j: usize, evidence: Evidence, facts: RemoteFacts, now: Time) -> Step<State, Effect> {
     let mut call = s.past.remove(k);
     let rid = call.rid;
-    let ctx = context(s.config.clone(), evidence);
+    let ctx = context(s.config.clone(), evidence, true);
     let decision = decide(evidence, &ctx, Some(facts));
     call.race = on_job_end(call.race, j, job_end(decision, s.config.certify), Policy::Continue, now);
     if leaves_something(&call) {
@@ -1894,7 +1898,12 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
             // The entry is labelled as a Result received in this Session,
             // with the facts and the Lock_File of this Session (R7.1
             // criterion 6); a discarded entry is a miss (R7.5 criterion 6).
-            let ctx = context(s.config.clone(), evidence);
+            // An entry with a Worker identity is the Result of a Job.
+            let of_job = match remote {
+                Some(_) => true,
+                None => false,
+            };
+            let ctx = context(s.config.clone(), evidence, of_job);
             match decide(evidence, &ctx, remote) {
                 Decision::Proved => {
                     let call = s.calls.remove(k);

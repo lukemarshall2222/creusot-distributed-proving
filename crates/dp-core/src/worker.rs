@@ -13,6 +13,8 @@
 use creusot_std::prelude::{Clone, DeepModel, PartialEq, *};
 
 use crate::{
+    admission::{admit, Decision, Lemma, Reason, Target, View},
+    certification::contains,
     dedup::{nothing_seen, see, was_seen, MessageId, Seen},
     machine::{LogEntry, Machine, Step},
     trace::TlaAction,
@@ -295,6 +297,266 @@ pub fn step(state: State, input: Input) -> Step<State, Effect> {
             done(s, effects, TlaAction::Tick)
         }
     }
+}
+
+// ---- The exchange of Lemmas of one Job (R3.1) -------------------------------------
+
+/// A Lemma in the pending queue of a Job: all checks of the
+/// Admission_Checker passed but the last one, the used-Lemma order (R3.1
+/// criterion 14). The shell keeps what it read of the Lemma.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, DeepModel)]
+pub struct Held {
+    pub id: u64,
+    /// When it entered the queue.
+    pub since: Time,
+}
+
+/// What the Worker keeps for the exchange of Lemmas of the Job that it
+/// runs. The numbers stand for the identifiers of Lemmas and
+/// Instantiation_Hints; the shell assigns them, equal numbers for equal
+/// identifiers.
+#[derive(Clone, Debug, PartialEq, Eq, DeepModel)]
+pub struct Exchange {
+    pub job: JobId,
+    /// The Job was submitted with the import mark (R3.1 criterion 2).
+    pub import_mark: bool,
+    /// The most Lemmas that the pending queue holds (TBD-42).
+    pub max_pending: u64,
+    /// How long a Lemma stays in the pending queue (TBD-41).
+    pub max_age: Time,
+    /// The delivered set, in the order of delivery: the import list of the
+    /// Job's Results (R3.1 criteria 4 and 10).
+    pub delivered: Vec<u64>,
+    /// What the Job's solver exported.
+    pub exported: Vec<u64>,
+    /// The pending queue, in the order of arrival.
+    pub pending: Vec<Held>,
+}
+
+/// What the shell does and logs for one item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, DeepModel)]
+pub enum Outcome {
+    /// The export goes to the Lemma_Pool.
+    Exported { id: u64 },
+    /// The export did not pass the export filters, or the solver exported
+    /// it before: nothing is sent.
+    ExportDropped { id: u64 },
+    /// The item is in the delivered set: the shell writes it to the solver.
+    Delivered { id: u64 },
+    /// A rejection for the used-Lemma order that is marked as held.
+    Held { id: u64 },
+    Rejected { id: u64, reason: Reason },
+    /// For a Job that does not run here, or one without the import mark
+    /// (R3.1 criterion 7).
+    Discarded { id: u64 },
+    /// Delivered, held or exported before (criterion 8).
+    Duplicate { id: u64 },
+}
+
+#[ensures(match result { None => true, Some(i) => i@ < lemmas@.len() && lemmas[i@].id == id })]
+fn lemma_of(lemmas: &[Lemma], id: u64) -> Option<usize> {
+    let mut k = 0;
+    #[invariant(k@ <= lemmas@.len())]
+    while k < lemmas.len() {
+        if lemmas[k].id == id {
+            return Some(k);
+        }
+        k += 1;
+    }
+    None
+}
+
+#[ensures(result ==> exists<i> 0 <= i && i < queue@.len() && queue[i].id == id)]
+fn is_held(queue: &[Held], id: u64) -> bool {
+    let mut k = 0;
+    #[invariant(k@ <= queue@.len())]
+    while k < queue.len() {
+        if queue[k].id == id {
+            return true;
+        }
+        k += 1;
+    }
+    false
+}
+
+/// Runs the Admission_Checker once on every held Lemma, in the order of
+/// arrival. Says whether one was delivered.
+#[ensures((^x).pending@.len() <= x.pending@.len())]
+#[ensures((^x).exported@ == x.exported@)]
+#[ensures((^x).delivered@.len() >= x.delivered@.len())]
+#[ensures(!result ==> (^x).delivered@ == x.delivered@)]
+#[ensures((^x).job == x.job && (^x).import_mark == x.import_mark)]
+#[ensures((^x).max_pending == x.max_pending && (^x).max_age == x.max_age)]
+fn recheck(x: &mut Exchange, lemmas: &[Lemma], t: &Target, view: &View, out: &mut Vec<Outcome>) -> bool {
+    let queue = core::mem::replace(&mut x.pending, Vec::new());
+    let _before = snapshot! { x.delivered@ };
+    let mut progress = false;
+    let mut k = 0;
+    #[invariant(k@ <= queue@.len())]
+    #[invariant(x.pending@.len() <= k@)]
+    #[invariant(x.delivered@.len() >= _before.len())]
+    #[invariant(!progress ==> x.delivered@ == *_before)]
+    while k < queue.len() {
+        let h = queue[k];
+        if contains(&x.exported, h.id) || contains(&x.delivered, h.id) {
+            // The Job has it by now (criterion 8): its solver exported it,
+            // or it came again and was admitted.
+            out.push(Outcome::Duplicate { id: h.id });
+        } else {
+            match lemma_of(lemmas, h.id) {
+                None => out.push(Outcome::Rejected { id: h.id, reason: Reason::UsedLemmaOrder }),
+                Some(i) => match admit(&lemmas[i], t, &x.delivered, &x.exported, view) {
+                    Decision::Admitted => {
+                        // Recorded before the shell writes (criterion 10).
+                        x.delivered.push(h.id);
+                        out.push(Outcome::Delivered { id: h.id });
+                        progress = true;
+                    }
+                    Decision::Rejected(Reason::UsedLemmaOrder) => x.pending.push(h),
+                    Decision::Rejected(reason) => out.push(Outcome::Rejected { id: h.id, reason }),
+                },
+            }
+        }
+        k += 1;
+    }
+    progress
+}
+
+/// The pending queue of the Job, re-run (R3.1 criteria 16 and 17): a held
+/// Lemma whose time is over is rejected for the used-Lemma order; every
+/// other one that the Admission_Checker admits now is delivered and leaves
+/// the queue, in the order of arrival. A delivery can make the next held
+/// Lemma admissible, so the queue is run until nothing more is delivered.
+///
+/// `lemmas` is what the shell read of the held Lemmas; one that is not
+/// there is rejected. A held Lemma that the Job exported itself in the
+/// meantime is not delivered to it.
+#[ensures((^x).pending@.len() <= x.pending@.len())]
+#[ensures((^x).exported@ == x.exported@)]
+#[ensures((^x).delivered@.len() >= x.delivered@.len())]
+#[ensures((^x).job == x.job && (^x).import_mark == x.import_mark)]
+#[ensures((^x).max_pending == x.max_pending && (^x).max_age == x.max_age)]
+pub fn pending_release(x: &mut Exchange, lemmas: &[Lemma], t: &Target, view: &View, now: Time) -> Vec<Outcome> {
+    let mut out = Vec::new();
+    release(x, lemmas, t, view, now, &mut out);
+    out
+}
+
+#[ensures((^x).pending@.len() <= x.pending@.len())]
+#[ensures((^x).exported@ == x.exported@)]
+#[ensures((^x).delivered@.len() >= x.delivered@.len())]
+#[ensures((^x).job == x.job && (^x).import_mark == x.import_mark)]
+#[ensures((^x).max_pending == x.max_pending && (^x).max_age == x.max_age)]
+fn release(x: &mut Exchange, lemmas: &[Lemma], t: &Target, view: &View, now: Time, out: &mut Vec<Outcome>) {
+    let queue = core::mem::replace(&mut x.pending, Vec::new());
+    let mut k = 0;
+    #[invariant(k@ <= queue@.len())]
+    #[invariant(x.pending@.len() <= k@)]
+    while k < queue.len() {
+        let h = queue[k];
+        if now >= h.since && now - h.since >= x.max_age {
+            out.push(Outcome::Rejected { id: h.id, reason: Reason::UsedLemmaOrder });
+        } else {
+            x.pending.push(h);
+        }
+        k += 1;
+    }
+    let _start = snapshot! { *x };
+    // Every round but the last delivers one at least, so there are no
+    // more rounds than held Lemmas.
+    let mut rounds = x.pending.len();
+    #[invariant(x.pending@.len() <= _start.pending@.len())]
+    #[invariant(x.exported@ == _start.exported@)]
+    #[invariant(x.delivered@.len() >= _start.delivered@.len())]
+    #[invariant(x.job == _start.job && x.import_mark == _start.import_mark)]
+    #[invariant(x.max_pending == _start.max_pending && x.max_age == _start.max_age)]
+    while rounds > 0 {
+        if !recheck(x, lemmas, t, view, out) {
+            break;
+        }
+        rounds -= 1;
+    }
+}
+
+/// A Lemma or an Instantiation_Hint that the solver of the Job exported.
+/// `passed`: it passed the export filters and was renamed (R3.3, R4.1).
+/// One that passed goes to the Lemma_Pool once; the Job has it from then
+/// on, so it leaves the pending queue if it was held there, and the queue
+/// is run again (R3.1 criterion 16).
+#[ensures(!passed ==> (^x).exported@ == x.exported@ && (^x).delivered@ == x.delivered@ && (^x).pending@ == x.pending@)]
+#[ensures((^x).pending@.len() <= x.pending@.len())]
+#[ensures((^x).delivered@.len() >= x.delivered@.len())]
+#[ensures((^x).job == x.job && (^x).import_mark == x.import_mark)]
+#[ensures((^x).max_pending == x.max_pending && (^x).max_age == x.max_age)]
+pub fn on_export(
+    x: &mut Exchange,
+    id: u64,
+    passed: bool,
+    lemmas: &[Lemma],
+    t: &Target,
+    view: &View,
+    now: Time,
+) -> Vec<Outcome> {
+    if !passed || contains(&x.exported, id) {
+        let mut out = Vec::new();
+        out.push(Outcome::ExportDropped { id });
+        return out;
+    }
+    x.exported.push(id);
+    let mut out = Vec::new();
+    out.push(Outcome::Exported { id });
+    release(x, lemmas, t, view, now, &mut out);
+    out
+}
+
+/// A Lemma that the Lemma_Pool forwarded for the Job `job` (R3.1 criteria
+/// 6 to 8, 14 and 15). It is delivered only when the Admission_Checker
+/// admits it for the Job's Printed_Goal; `lemmas` is what the shell read
+/// of the held Lemmas, for the run of the queue after a delivery.
+#[ensures(job != x.job || !x.import_mark
+    ==> (^x).exported@ == x.exported@ && (^x).delivered@ == x.delivered@ && (^x).pending@ == x.pending@)]
+#[ensures((^x).exported@ == x.exported@)]
+#[ensures(x.pending@.len() <= x.max_pending@ ==> (^x).pending@.len() <= x.max_pending@)]
+#[ensures((^x).delivered@.len() >= x.delivered@.len())]
+#[ensures((^x).delivered@.len() > x.delivered@.len() ==> job == x.job && x.import_mark)]
+#[ensures((^x).job == x.job && (^x).import_mark == x.import_mark)]
+#[ensures((^x).max_pending == x.max_pending && (^x).max_age == x.max_age)]
+pub fn on_pool_item(
+    x: &mut Exchange,
+    job: JobId,
+    l: &Lemma,
+    lemmas: &[Lemma],
+    t: &Target,
+    view: &View,
+    now: Time,
+) -> Vec<Outcome> {
+    let mut out = Vec::new();
+    if job != x.job || !x.import_mark {
+        out.push(Outcome::Discarded { id: l.id });
+        return out;
+    }
+    if contains(&x.delivered, l.id) || contains(&x.exported, l.id) || is_held(&x.pending, l.id) {
+        out.push(Outcome::Duplicate { id: l.id });
+        return out;
+    }
+    match admit(l, t, &x.delivered, &x.exported, view) {
+        Decision::Admitted => {
+            // Recorded before the shell writes (criterion 10).
+            x.delivered.push(l.id);
+            out.push(Outcome::Delivered { id: l.id });
+            release(x, lemmas, t, view, now, &mut out);
+        }
+        Decision::Rejected(Reason::UsedLemmaOrder) => {
+            if (x.pending.len() as u64) < x.max_pending {
+                x.pending.push(Held { id: l.id, since: now });
+                out.push(Outcome::Held { id: l.id });
+            } else {
+                out.push(Outcome::Rejected { id: l.id, reason: Reason::UsedLemmaOrder });
+            }
+        }
+        Decision::Rejected(reason) => out.push(Outcome::Rejected { id: l.id, reason }),
+    }
+    out
 }
 
 /// The Worker machine.

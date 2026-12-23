@@ -50,6 +50,30 @@ solver z3 z3 5.3.2 z3-5.3.2
 solver cvc5 cvc5 1.4.1 cvc5-1.4.1
 solver cvc4 cvc4 1.8 cvc4-1.8
 
+# The Sharing_Solvers (R3.1 criterion 1): the pinned cvc5 and Z3 with the
+# Lemma channel of patches/cvc5 and patches/z3. Never an Unpatched_Solver
+# kind: a Result of one of these binaries is no proof without a
+# certificate. Alt-Ergo has no Sharing_Solver (design decision D-18).
+sharing() { # package binary prover version patch
+  out=$(nix build ".#$1" --no-link --print-out-paths | head -1)
+  cat <<ENTRY
+
+[[tool]]
+name = "$1"
+version = "$4"
+kind = "sharing-solver"
+prover = "$3"
+patches = ["$5"]
+
+[[tool.platform]]
+platform = "$platform"
+hash = "sha256:$(sha "$(real "$out/bin/$2")")"
+ENTRY
+}
+
+sharing cvc5-sharing cvc5 cvc5 1.4.1 patches/cvc5/0001-lemma-channel.patch
+sharing z3-sharing z3 z3 5.3.2 patches/z3/0001-lemma-channel.patch
+
 # The checker of certificates and its signature files (R5.3, TB-11). The
 # hash of the signature is the hash of the listing of its files:
 # `<sha256>  ./<path>` per file, in the order of the paths, as dp-cert

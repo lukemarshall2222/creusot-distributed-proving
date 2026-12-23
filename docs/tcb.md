@@ -10,6 +10,8 @@ Generated from `docs/tcb.toml` by `tcb-check --write`; do not edit.
 | z3 | proved-standalone, when its binary is the pinned Unpatched_Solver | NG-3 | An Unpatched_Solver, as Alt-Ergo. |
 | cvc5 | proved-standalone, when its binary is the pinned Unpatched_Solver; nothing as a proof producer | NG-3 | An Unpatched_Solver, as Alt-Ergo. The certificates that it produces are untrusted: the checker decides. |
 | cvc4 | proved-standalone, when its binary is the pinned Unpatched_Solver | NG-3 | An Unpatched_Solver, as Alt-Ergo. |
+| cvc5-sharing | nothing: a Sharing_Solver, whose Results are Lemma_Dependent_Results and get no proof label but certified | NG-3 | The pinned cvc5 with the Lemma channel of patches/cvc5. It is pinned so that a Worker runs the build that was reviewed, and it is never an Unpatched_Solver: what it reports is certified by the checker or is unchecked. |
+| z3-sharing | nothing: a Sharing_Solver, whose Results are Lemma_Dependent_Results and get no proof label but certified | NG-3 | The pinned Z3 with the Lemma channel of patches/z3. As cvc5-sharing. |
 | ethos | certified | NG-4 | The Certificate_Checker: a certificate that it accepts against the local print gives the label certified. |
 | cpc-signature | certified | NG-4 | The rules that Ethos checks CPC proofs against; a wrong rule would let a wrong proof pass. |
 | why3find-dispatch | every label | NG-2 | Prints every Goal and counts its tasks (TB-23): every label is bound to its print. The dispatch patch is part of what is trusted. |

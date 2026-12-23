@@ -183,6 +183,7 @@ fn a_proof_of_one_task_of_a_pipeline_canary_is_discarded() {
                         velocity: 1_000_000,
                         reference_micros: MICROS,
                         local_micros: MICROS,
+                        imports: Vec::new(),
                         imports_hash: hash::imports_hash(&[]),
                     },
                     &worker,

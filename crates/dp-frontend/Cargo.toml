@@ -10,6 +10,7 @@ ed25519-dalek = "2"
 dp-core = { workspace = true }
 dp-formats = { workspace = true }
 dp-cert = { workspace = true }
+dp-canon = { workspace = true }
 dp-shell = { workspace = true, features = ["cluster"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 

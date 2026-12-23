@@ -265,6 +265,18 @@ impl Checks {
         }
         while let Some((at, what)) = view.world.log.get(self.read) {
             self.read += 1;
+            // What goes between a node and the Lemma_Pool is no part of the
+            // protocol of the Coordinator: the sharing tests look at it.
+            let link = match what {
+                Happened::Connected { connection, .. }
+                | Happened::Closed { connection, .. }
+                | Happened::Sent { connection, .. }
+                | Happened::Read { connection, .. } => Some(*connection),
+                _ => None,
+            };
+            if link.and_then(|link| view.world.listener(link)) == Some(crate::POOL) {
+                continue;
+            }
             self.happened(*at, what, view.honest).map_err(|e| format!("at {at}: {e}"))?;
         }
         let now = view.world.now();
@@ -338,7 +350,7 @@ impl Checks {
                 }
             }
             Happened::Started { node, run, micros, .. } => self.started(now, *node, *run, *micros)?,
-            Happened::Killed { .. } | Happened::Ended { .. } => {}
+            Happened::Killed { .. } | Happened::Ended { .. } | Happened::Exported { .. } | Happened::Imported { .. } => {}
             Happened::Crashed { node } => {
                 if *node == COORDINATOR {
                     self.orphan = None;
@@ -868,7 +880,7 @@ impl Checks {
 
         if session.bridge.ended && !was.finished {
             was.finished = true;
-            self.finished(session, was)?;
+            self.finished(world, session, was)?;
         }
         Ok(())
     }
@@ -881,7 +893,7 @@ impl Checks {
     }
 
     /// why3find ended: every Goal has what the final write records.
-    fn finished(&self, session: &Session<SimEnv, Scripted>, was: &Watched) -> Result<(), String> {
+    fn finished(&self, world: &World, session: &Session<SimEnv, Scripted>, was: &Watched) -> Result<(), String> {
         let state = session.state();
         check!(state.phase == Phase::Finished, "P1.5.11: the Session has ended and is {:?}", state.phase);
         let written: Option<u64> = session.bridge.written.as_ref().map(|labels| labels.values().sum());
@@ -898,7 +910,16 @@ impl Checks {
             check!(was.settled.contains(&number), "P1.2.4: G{goal} is on no route");
             // P2.3.3, and R2.3 criterion 1: the fields of one Result exactly
             // with a proof label.
-            check!(label.entry.imports_hash == hash::imports_hash(&[]), "P2.3.3: {} has another import-set hash", label.name);
+            // R2.3 criterion 3: the import list is written with its hash,
+            // for the label certified only, and it is the import list of a
+            // Result that a Worker sent.
+            let imports = &label.entry.imports;
+            check!(label.entry.imports_hash == hash::imports_hash(imports), "P2.3.3: {} has another import-set hash", label.name);
+            check!(imports.is_empty() || label.entry.label == "certified", "P2.3.3: {} is {} with imports", label.name, label.entry.label);
+            let sent = world.log.iter().any(|(_, what)| {
+                matches!(what, Happened::Sent { message: Message::Result(signed), .. } if signed.fields.imports == *imports)
+            });
+            check!(imports.is_empty() || sent, "P2.3.3: {} has imports that no Result named", label.name);
             check!(label.entry.replay.len() == usize::from(label.proof), "P2.3.1: {} has the fields of {} Results", label.name, label.entry.replay.len());
             // P7.2.5, P7.2.8: a conflict names the Results with a proof label
             // and those that answered Invalid; the Invalid field names the

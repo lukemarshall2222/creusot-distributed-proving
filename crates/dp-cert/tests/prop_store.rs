@@ -16,8 +16,11 @@ fn bytes(max: usize) -> impl Strategy<Value = Vec<u8>> {
 }
 
 fn certificate() -> impl Strategy<Value = Certificate> {
-    (bytes(40), "[.a-z0-9]{0,6}", bytes(60), any::<[u8; 32]>(), bytes(10), "[a-z0-9@.]{0,10}", any::<[u8; 32]>(), any::<[u8; 32]>())
-        .prop_map(|(goal, extension, proof, task, driver, prover, checker, signature)| Certificate {
+    // The records of an import closure: none for most Results.
+    let records = prop_oneof![Just(Vec::new()), prop::collection::vec((any::<[u8; 32]>().prop_map(Hash), bytes(30)), 1..4)];
+    (bytes(40), "[.a-z0-9]{0,6}", bytes(60), any::<[u8; 32]>(), bytes(10), "[a-z0-9@.]{0,10}", any::<[u8; 32]>(), any::<[u8; 32]>(), records)
+        .prop_map(|(goal, extension, proof, task, driver, prover, checker, signature, provenance)| Certificate {
+            provenance,
             goal,
             extension,
             proof,
@@ -165,7 +168,9 @@ proptest! {
         let entry = store.join(content.to_hex());
         let mut names: Vec<String> = fs::read_dir(&entry).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         names.sort();
-        prop_assert_eq!(names, ["check", "goal", "manifest", "proof"]);
+        let expected: &[&str] =
+            if c.provenance.is_empty() { &["check", "goal", "manifest", "proof"] } else { &["check", "goal", "manifest", "proof", "provenance"] };
+        prop_assert_eq!(names, expected);
         // What the stopped writer left is still no entry.
         for other in fs::read_dir(&store).unwrap() {
             let name = other.unwrap().file_name().to_string_lossy().into_owned();
@@ -188,6 +193,7 @@ fn an_interrupted_write_leaves_no_entry() {
         driver: b"d".to_vec(),
         prover: "cvc5@".into(),
         check: CheckRecord::accepting(Hash([2; 32]), Hash([3; 32])),
+        provenance: Vec::new(),
     };
     let content = c.content_hash();
     // The temporary directory of a writer, with the files and no rename.

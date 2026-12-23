@@ -1,0 +1,14 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_contains": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_deref_Vec_u64_Global": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_new_Outcome": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_on_export": { "prover": "alt-ergo", "time": 0.024 },
+      "vc_push_Outcome": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_push_u64": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_release": { "prover": "alt-ergo", "time": 0.011 }
+    }
+  }
+}

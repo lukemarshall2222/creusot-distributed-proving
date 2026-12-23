@@ -55,6 +55,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
     let proved = DpEntry {
         label: "proved-standalone".into(),
         replay: vec![replay.clone()],
+        imports: Vec::new(),
         imports_hash: Hash([3; 32]),
         certificate: None,
         conflict: vec![
@@ -67,6 +68,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
         label: "certified".into(),
         replay: vec![ReplayFields { place: Place::Absent, seed: None, velocity: None, local_micros: None, result_id: None, calibration_id: None, ..replay }],
         certificate: Some(Hash([5; 32])),
+        imports: vec![Hash([6; 32]), Hash([7; 32])],
         conflict: Vec::new(),
         invalid: Vec::new(),
         ..proved.clone()

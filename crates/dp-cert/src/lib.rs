@@ -147,6 +147,10 @@ pub struct Certificate {
     /// its options and signature files, and what it answered (R5.4
     /// criterion 1).
     pub check: CheckRecord,
+    /// For a Lemma_Dependent_Result: the Provenance_Record of every Lemma
+    /// of its import closure, by identifier, in ascending order (R3.2
+    /// criterion 10). Each is kept as the bytes that were read.
+    pub provenance: Vec<(Hash, Vec<u8>)>,
 }
 
 #[derive(Debug)]
@@ -176,7 +180,7 @@ impl Certificate {
     /// names by their hashes. The content hash of the entry is the hash of
     /// the manifest.
     fn manifest(&self) -> Vec<u8> {
-        sexp::print(&Sexp::list([
+        let mut fields = vec![
             Sexp::atom("dp-certificate"),
             Sexp::atom(hash::sha256(&self.goal).0),
             Sexp::atom(&self.extension),
@@ -185,7 +189,20 @@ impl Certificate {
             Sexp::atom(&self.driver),
             Sexp::atom(&self.prover),
             Sexp::atom(hash::sha256(&self.check.print()).0),
-        ]))
+        ];
+        // An entry without records has the manifest that it always had.
+        if !self.provenance.is_empty() {
+            fields.push(Sexp::atom(hash::sha256(&self.provenance_file()).0));
+        }
+        sexp::print(&Sexp::List(fields))
+    }
+
+    /// The file of the Provenance_Records: one list of an identifier and
+    /// the bytes of its record for each Lemma.
+    fn provenance_file(&self) -> Vec<u8> {
+        sexp::print(&Sexp::list(
+            self.provenance.iter().map(|(id, record)| Sexp::list([Sexp::atom(id.0), Sexp::atom(record)])),
+        ))
     }
 
     pub fn content_hash(&self) -> Hash {
@@ -193,13 +210,13 @@ impl Certificate {
     }
 
     /// The files of the entry in the Certificate_Store.
-    pub fn files(&self) -> [(&'static str, Vec<u8>); 4] {
-        [
-            ("goal", self.goal.clone()),
-            ("proof", self.proof.clone()),
-            ("check", self.check.print()),
-            ("manifest", self.manifest()),
-        ]
+    pub fn files(&self) -> Vec<(&'static str, Vec<u8>)> {
+        let mut files = vec![("goal", self.goal.clone()), ("proof", self.proof.clone()), ("check", self.check.print())];
+        if !self.provenance.is_empty() {
+            files.push(("provenance", self.provenance_file()));
+        }
+        files.push(("manifest", self.manifest()));
+        files
     }
 
     /// Stores the entry under `store/<content hash>/` (R5.4) with the
@@ -239,7 +256,8 @@ impl Certificate {
         }
         let damaged = || StoreError::Damaged("the manifest is not a certificate manifest".into());
         let parsed = sexp::parse(&manifest, dp_formats::limits::CERTIFICATE_MANIFEST).map_err(|_| damaged())?;
-        let Some([tag, goal_hash, extension, proof_hash, task_hash, driver, prover, check_hash]) = parsed.as_list()
+        let Some(([tag, goal_hash, extension, proof_hash, task_hash, driver, prover, check_hash], records)) =
+            parsed.as_list().and_then(|fields| fields.split_first_chunk::<8>())
         else {
             return Err(damaged());
         };
@@ -260,6 +278,23 @@ impl Certificate {
                     return Err(StoreError::Damaged("a file does not have the hash that the manifest names".into()));
                 }
                 CheckRecord::parse(&bytes, check::RECORD_LIMIT).map_err(StoreError::Damaged)?
+            },
+            provenance: match records {
+                [] => Vec::new(),
+                [records_hash] => {
+                    let bytes = read("provenance")?;
+                    if hash::sha256(&bytes) != hash32(records_hash)? {
+                        return Err(StoreError::Damaged("a file does not have the hash that the manifest names".into()));
+                    }
+                    let parsed = sexp::parse(&bytes, usize::MAX).map_err(|_| damaged())?;
+                    let mut out = Vec::new();
+                    for entry in parsed.as_list().ok_or_else(damaged)? {
+                        let Some([id, record]) = entry.as_list() else { return Err(damaged()) };
+                        out.push((hash32(id)?, record.as_atom().ok_or_else(damaged)?.to_vec()));
+                    }
+                    out
+                }
+                _ => return Err(damaged()),
             },
         };
         if hash::sha256(&certificate.goal) != hash32(goal_hash)? || hash::sha256(&certificate.proof) != hash32(proof_hash)?
@@ -287,6 +322,7 @@ mod tests {
             task_hash: Hash([1; 32]),
             driver: b"driver".to_vec(),
             prover: "cvc5@".into(),
+            provenance: Vec::new(),
             check: CheckRecord::accepting(Hash([2; 32]), Hash([3; 32])),
         }
     }

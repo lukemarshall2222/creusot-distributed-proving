@@ -79,6 +79,7 @@ fn a_decoder_says_what_it_refuses() {
 
     // The `dp` member of proof.json.
     let dp = DpEntry {
+        imports: Vec::new(),
         label: "unknown".into(),
         replay: vec![ReplayFields {
             task_hash: Hash([3; 32]),

@@ -3,4 +3,5 @@
 
 pub mod names;
 pub mod provers;
+pub mod sharing;
 pub mod shell;

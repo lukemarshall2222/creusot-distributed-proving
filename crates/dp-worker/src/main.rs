@@ -27,6 +27,11 @@ const USAGE: &str = "usage:
           Worker; a prover without an entry is measured against this machine,
           so its Calibration is 1
       [--silence-seconds S] [--beat-seconds S] [--reconnect-seconds S]
+      [--pool HOST:PORT --operator-key HEX]   the Lemma_Pool, for Jobs that
+          exchange Lemmas, and the operator's verification key: Lemmas are
+          admitted only from Workers of a registry that it signed
+      [--sharing-solvers DIR]   the Sharing_Solvers: a Job that exchanges
+          Lemmas runs the solver of its prover from DIR, if it is there
       [--trace FILE]   writes every step of the Worker machine to FILE
       [--with-parent yes]   stop when the process that started it is gone";
 
@@ -173,7 +178,22 @@ fn run(args: &[String]) -> Result<(), String> {
             beat_period: seconds("--beat-seconds", 2.0),
         },
         reconnect_micros: seconds("--reconnect-seconds", 1.0),
+        pool: options.get("--pool").cloned(),
+        operator: match options.get("--operator-key") {
+            Some(text) => Some(
+                from_hex::<32>(text.trim())
+                    .and_then(|bytes| ed25519_dalek::VerifyingKey::from_bytes(&bytes).ok())
+                    .ok_or("--operator-key is no verification key of 64 hex digits")?,
+            ),
+            None => None,
+        },
+        // Working values, not proposals for <TBD-12>, <TBD-41> and <TBD-42>.
+        sharing: dp_worker::sharing::WORKING,
+        sharing_solvers: options.get("--sharing-solvers").map(std::path::PathBuf::from),
     };
+    if config.pool.is_some() != config.operator.is_some() {
+        return Err("--pool and --operator-key go together".to_string());
+    }
     let offers: Vec<String> = config
         .commands
         .keys()

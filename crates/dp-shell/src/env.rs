@@ -11,8 +11,9 @@
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     net::{TcpListener, TcpStream},
+    os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
     thread,
@@ -22,6 +23,8 @@ use std::{
 use dp_formats::{
     cluster::Message,
     hash::{self, Hash},
+    limits,
+    solver_channel::{self, ChannelMessage},
 };
 
 use crate::{
@@ -60,12 +63,15 @@ pub struct RunSpec {
     /// How much of the output is kept; zero: the default of solver runs.
     /// Only standard output is kept then, as for a proof.
     pub output_limit: usize,
+    /// The run gets a Lemma socket (R3.1): its solver may export to the
+    /// Worker and be sent imports over it.
+    pub channel: bool,
 }
 
 impl RunSpec {
     /// A solver run on one input.
     pub fn solver(command: String, input: Vec<u8>, extension: String, micros: u64) -> RunSpec {
-        RunSpec { command, input, extension, micros, reference: None, output_limit: 0 }
+        RunSpec { command, input, extension, micros, reference: None, output_limit: 0, channel: false }
     }
 }
 
@@ -105,6 +111,152 @@ pub trait Env: Files {
     fn kill(&mut self, run: u64);
     /// The runs that ended since the last call.
     fn finished(&mut self) -> io::Result<Vec<(u64, RunEnd)>>;
+    /// What the solver of a run wrote to its Lemma socket since the last
+    /// call: whole export messages, in order. A solver that writes what is
+    /// no export message of the `solver-channel` format loses its socket,
+    /// and runs on without it.
+    fn channel_read(&mut self, _run: u64) -> Vec<ChannelMessage> {
+        Vec::new()
+    }
+    /// Writes an import message to the Lemma socket of a run. `false`: the
+    /// run has no socket, or its solver does not read it.
+    fn channel_write(&mut self, _run: u64, _message: &ChannelMessage) -> bool {
+        false
+    }
+}
+
+/// The Worker's end of the Lemma socket of one run.
+struct Channel {
+    path: PathBuf,
+    listener: UnixListener,
+    /// The solver, once it connected.
+    stream: Option<UnixStream>,
+    /// What the solver wrote and is no whole message yet.
+    read: Vec<u8>,
+    /// What the solver did not take yet.
+    unsent: Vec<u8>,
+}
+
+/// How much may wait for a solver that does not read its socket; with more,
+/// the socket is closed.
+const CHANNEL_BACKLOG: usize = 8 * limits::SOLVER_CHANNEL;
+
+impl Channel {
+    fn open(path: PathBuf) -> io::Result<Channel> {
+        let _ = fs::remove_file(&path);
+        let listener = UnixListener::bind(&path)?;
+        listener.set_nonblocking(true)?;
+        Ok(Channel { path, listener, stream: None, read: Vec::new(), unsent: Vec::new() })
+    }
+
+    /// The solver's connection, if it made one. The first one counts.
+    fn stream(&mut self) -> Option<&mut UnixStream> {
+        if self.stream.is_none() {
+            if let Ok((stream, _)) = self.listener.accept() {
+                if stream.set_nonblocking(true).is_ok() {
+                    self.stream = Some(stream);
+                }
+            }
+        }
+        self.stream.as_mut()
+    }
+
+    /// The solver gets nothing more, and nothing more of it is read.
+    fn close(&mut self) {
+        self.stream = None;
+        self.read.clear();
+        self.unsent.clear();
+        // Nobody else connects either.
+        let _ = fs::remove_file(&self.path);
+    }
+
+    fn flush(&mut self) {
+        let Some(stream) = self.stream.as_mut() else { return };
+        let mut failed = false;
+        while !self.unsent.is_empty() {
+            match stream.write(&self.unsent) {
+                Ok(0) => {
+                    failed = true;
+                    break;
+                }
+                Ok(n) => {
+                    self.unsent.drain(..n);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if failed || self.unsent.len() > CHANNEL_BACKLOG {
+            self.close();
+        }
+    }
+
+    fn read(&mut self) -> Vec<ChannelMessage> {
+        self.flush();
+        let mut messages = Vec::new();
+        let Some(stream) = self.stream() else { return messages };
+        let mut bytes = [0u8; 1 << 16];
+        let mut ended = false;
+        let mut arrived = Vec::new();
+        loop {
+            match stream.read(&mut bytes) {
+                Ok(0) => {
+                    ended = true;
+                    break;
+                }
+                Ok(n) => arrived.extend_from_slice(&bytes[..n]),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => {
+                    ended = true;
+                    break;
+                }
+            }
+            // No more than a few messages at once.
+            if arrived.len() > 2 * limits::SOLVER_CHANNEL {
+                break;
+            }
+        }
+        self.read.extend_from_slice(&arrived);
+        loop {
+            match solver_channel::take(&self.read, limits::SOLVER_CHANNEL) {
+                Ok(Some((message, used))) if message.is_export() => {
+                    self.read.drain(..used);
+                    messages.push(message);
+                }
+                Ok(None) => break,
+                // An import message from a solver, or bytes that are no
+                // message: the solver is not one that follows the format.
+                Ok(Some(_)) | Err(_) => {
+                    ended = true;
+                    break;
+                }
+            }
+        }
+        if ended {
+            self.close();
+        }
+        messages
+    }
+
+    fn write(&mut self, message: &ChannelMessage) -> bool {
+        if self.stream().is_none() {
+            return false;
+        }
+        self.unsent.extend_from_slice(&message.print());
+        self.flush();
+        self.stream.is_some()
+    }
+}
+
+impl Drop for Channel {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 /// The production adapter: TCP, the OS clock and OS processes.
@@ -124,6 +276,8 @@ pub struct OsEnv {
     names: BTreeMap<Peer, String>,
     next_peer: std::sync::Arc<std::sync::atomic::AtomicU64>,
     runs: BTreeMap<u64, Run>,
+    /// The Lemma sockets of the runs that have one.
+    channels: BTreeMap<u64, Channel>,
     tmp: PathBuf,
     /// Hashes of solver binaries by path, with the stamp of the file when
     /// it was hashed.
@@ -175,6 +329,7 @@ impl OsEnv {
             names: BTreeMap::new(),
             next_peer: Default::default(),
             runs: BTreeMap::new(),
+            channels: BTreeMap::new(),
             tmp,
             hashed: BTreeMap::new(),
         })
@@ -323,6 +478,16 @@ impl Env for OsEnv {
     }
 
     fn start(&mut self, run: u64, exe: &Path, spec: &RunSpec) -> io::Result<()> {
+        // A run whose socket cannot be made runs without one (R3.1
+        // criterion 9): the path may be too long for a socket here.
+        self.channels.remove(&run);
+        let channel = if spec.channel {
+            Channel::open(self.tmp.join(format!("run{run}.sock")))
+                .map_err(|e| eprintln!("no Lemma socket for run {run}: {e}"))
+                .ok()
+        } else {
+            None
+        };
         let started = solver::start_with(
             exe,
             &spec.command,
@@ -335,13 +500,26 @@ impl Env for OsEnv {
                 reference: spec.reference.as_ref().map(|(bytes, extension)| (bytes.as_slice(), extension.as_str())),
                 output_limit: spec.output_limit,
                 stdout_only: spec.output_limit != 0,
+                channel: channel.as_ref().map(|c| c.path.as_path()),
             },
         )?;
         self.runs.insert(run, started);
+        if let Some(channel) = channel {
+            self.channels.insert(run, channel);
+        }
         Ok(())
     }
 
+    fn channel_read(&mut self, run: u64) -> Vec<ChannelMessage> {
+        self.channels.get_mut(&run).map(Channel::read).unwrap_or_default()
+    }
+
+    fn channel_write(&mut self, run: u64, message: &ChannelMessage) -> bool {
+        self.channels.get_mut(&run).is_some_and(|channel| channel.write(message))
+    }
+
     fn kill(&mut self, run: u64) {
+        self.channels.remove(&run);
         if let Some(run) = self.runs.remove(&run) {
             run.cancel();
         }
@@ -353,6 +531,7 @@ impl Env for OsEnv {
         for id in ids {
             if let Some(done) = self.runs.get_mut(&id).expect("listed").poll()? {
                 self.runs.remove(&id);
+                self.channels.remove(&id);
                 ended.push((
                     id,
                     RunEnd {

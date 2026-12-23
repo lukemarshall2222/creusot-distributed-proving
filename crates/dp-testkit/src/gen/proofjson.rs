@@ -77,14 +77,15 @@ pub fn entry() -> impl Strategy<Value = DpEntry> {
     (
         proptest::sample::select(LABELS.to_vec()),
         proptest::collection::vec(replay(), 0..3),
-        hash(),
+        (proptest::collection::vec(hash(), 0..3), hash()),
         conflict(),
         proptest::collection::vec(run(), 0..3),
         prop::option::of(hash()),
     )
-        .prop_map(|(label, replay, imports_hash, conflict, invalid, certificate)| DpEntry {
+        .prop_map(|(label, replay, (imports, imports_hash), conflict, invalid, certificate)| DpEntry {
             label: label.to_string(),
             replay,
+            imports,
             imports_hash,
             certificate,
             conflict,

@@ -48,6 +48,8 @@ let
     );
   why3findPatches = patchesOf ../patches/why3find;
   creusotPatches = patchesOf ../patches/creusot;
+  cvc5Patches = patchesOf ../patches/cvc5;
+  z3Patches = patchesOf ../patches/z3;
 in
 {
   # Creusot_CLI with the backend option (design decision D-4). Creusot's
@@ -85,6 +87,26 @@ in
       name = "why3find-dispatch-${old.version}";
       patches = (old.patches or [ ]) ++ why3findPatches;
     });
+
+    # The Sharing_Solvers (R3.1 criterion 1; design decision D-14): the
+    # pinned solvers with the Lemma channel of patches/cvc5 and patches/z3.
+    # Never an Unpatched_Solver kind in the Lock_File.
+    cvc5-sharing = final.creusot.cvc5.overrideAttrs (old: {
+      pname = "cvc5-sharing";
+      patches = (old.patches or [ ]) ++ cvc5Patches;
+    });
+    z3-sharing = final.creusot.z3.overrideAttrs (old: {
+      pname = "z3-sharing";
+      patches = (old.patches or [ ]) ++ z3Patches;
+    });
+
+    # The directory that `dp-worker --sharing-solvers` takes: each
+    # Sharing_Solver under the program name of the unpatched one.
+    sharing-solvers = final.runCommand "dp-sharing-solvers" { } ''
+      mkdir -p $out
+      ln -s ${final.dp.cvc5-sharing}/bin/cvc5 $out/cvc5
+      ln -s ${final.dp.z3-sharing}/bin/z3 $out/z3
+    '';
 
     # The Certificate_Checker and the CPC signature files that Ethos loads.
     ethos = final.callPackage ./ethos.nix { pin = pins.ethos; };

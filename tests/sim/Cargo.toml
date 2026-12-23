@@ -16,10 +16,12 @@ dp-shell = { workspace = true, features = ["cluster"] }
 dp-testkit = { workspace = true }
 dp-coordinator = { path = "../../crates/dp-coordinator" }
 dp-worker = { path = "../../crates/dp-worker" }
+dp-pool = { path = "../../crates/dp-pool" }
 dp-frontend = { path = "../../crates/dp-frontend" }
 
 [dev-dependencies]
 proptest = "1"
+dp-canon = { workspace = true }
 
 [[test]]
 name = "adversarial_coordinator"
@@ -36,6 +38,18 @@ path = "faults/main.rs"
 [[test]]
 name = "sessions"
 path = "sessions.rs"
+
+[[test]]
+name = "two_job_default_deps"
+path = "two_job_default_deps.rs"
+
+[[test]]
+name = "forwarding"
+path = "forwarding.rs"
+
+[[test]]
+name = "hostile_pool"
+path = "hostile_pool.rs"
 
 [lints]
 workspace = true

@@ -118,6 +118,7 @@ pub fn job(id: &str, goal: &str, prover: &str, binaries: &[&str], micros: u64) -
         micros,
         seed: None,
         config: Default::default(),
+        sharing: None,
     };
     (blob, job)
 }

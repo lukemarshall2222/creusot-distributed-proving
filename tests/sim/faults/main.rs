@@ -1461,7 +1461,7 @@ fn a_proof_file_is_rewritten_in_the_file_store() {
     let entry = |label: &str| DpEntry {
         label: label.into(),
         replay: vec![],
-        imports_hash: Hash([0; 32]),
+        imports: Vec::new(), imports_hash: Hash([0; 32]),
         certificate: None,
         conflict: vec![],
         invalid: vec![],

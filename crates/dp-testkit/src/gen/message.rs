@@ -11,9 +11,15 @@ fn hashes() -> impl Strategy<Value = Vec<Hash>> {
     proptest::collection::vec(any::<[u8; 32]>().prop_map(Hash), 0..3)
 }
 
+fn sharing() -> impl Strategy<Value = Option<dp_formats::cluster::JobSharing>> {
+    proptest::option::of((s(), any::<[u8; 32]>(), proptest::option::of(s()), any::<bool>()).prop_map(|(session, base, group, import)| {
+        dp_formats::cluster::JobSharing { session, base_task_hash: Hash(base), group, import }
+    }))
+}
+
 pub fn job() -> impl Strategy<Value = Job> {
-    (any::<bool>(), s(), s(), any::<[u8; 32]>(), s(), hashes(), any::<[u8; 32]>(), s(), any::<u64>(), (any::<Option<u64>>(), configuration())).prop_map(
-        |(certify, job_id, goal, goal_hash, prover, binaries, task_hash, extension, micros, (seed, config))| Job {
+    (any::<bool>(), s(), s(), any::<[u8; 32]>(), s(), hashes(), any::<[u8; 32]>(), s(), any::<u64>(), (any::<Option<u64>>(), configuration(), sharing())).prop_map(
+        |(certify, job_id, goal, goal_hash, prover, binaries, task_hash, extension, micros, (seed, config, sharing))| Job {
             kind: if certify { JobKind::Certify } else { JobKind::Prove },
             job_id,
             goal,
@@ -25,6 +31,7 @@ pub fn job() -> impl Strategy<Value = Job> {
             micros,
             seed,
             config,
+            sharing,
         },
     )
 }
@@ -154,5 +161,17 @@ fn cluster_message() -> impl Strategy<Value = Message> {
         (s(), s()).prop_map(|(job_id, reason)| Message::Failed { job_id, reason }),
         s().prop_map(|job_id| Message::Cancelled { job_id }),
         s().prop_map(|job_id| Message::NotRunning { job_id }),
+    ]
+}
+
+/// A message of the solver channel, with any bytes as its texts.
+pub fn channel_message() -> impl Strategy<Value = dp_formats::solver_channel::ChannelMessage> {
+    use dp_formats::solver_channel::ChannelMessage;
+    prop_oneof![
+        blob().prop_map(|text| ChannelMessage::ExportLemma { text }),
+        (blob(), proptest::collection::vec(blob(), 0..4))
+            .prop_map(|(quantifier, terms)| ChannelMessage::ExportHint { quantifier, terms }),
+        blob().prop_map(|text| ChannelMessage::ImportLemma { text }),
+        blob().prop_map(|text| ChannelMessage::ImportInstance { text }),
     ]
 }

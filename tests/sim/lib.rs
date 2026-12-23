@@ -32,6 +32,7 @@ use ed25519_dalek::SigningKey;
 
 pub mod adversary;
 pub mod checks;
+pub mod sharing;
 pub mod traces;
 
 pub const ADDRESS: &str = "coordinator";
@@ -57,6 +58,22 @@ pub const FRONT_END: Node = 1;
 pub const OPERATOR: Node = 2;
 /// The machine of a second Session, on the same Coordinator.
 pub const SECOND_FRONT_END: Node = 3;
+/// The Lemma_Pool, where a `Setup` asks for one, and its address.
+pub const POOL: Node = 4;
+pub const POOL_ADDRESS: &str = "pool";
+
+/// The Lemma_Pool of a simulated Cluster.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PoolSetup {
+    /// No Lemma_Pool: the Workers and the Front_End know none.
+    None,
+    /// A Lemma_Pool that follows its specification.
+    Honest,
+    /// Only the address: the test is the Lemma_Pool, and does with what the
+    /// Workers send as it likes (`SimEnv::new(&cluster.world, POOL)`).
+    Played,
+}
+
 /// Workers are the nodes from this number on.
 pub const WORKERS: Node = 10;
 
@@ -380,6 +397,12 @@ pub struct Setup {
     /// A second Session, on a machine of its own, proves the same script
     /// through the same Coordinator.
     pub second: bool,
+    /// The Lemma_Pool of the Cluster, and whether the within-goal sharing
+    /// option of the Session is on.
+    pub pool: PoolSetup,
+    pub sharing: bool,
+    /// The bounds of the exchange of a Job on a Worker.
+    pub bounds: dp_worker::sharing::Bounds,
 }
 
 impl Setup {
@@ -408,6 +431,9 @@ impl Setup {
             traced: false,
             kept: false,
             second: false,
+            pool: PoolSetup::None,
+            sharing: false,
+            bounds: dp_worker::sharing::WORKING,
         }
     }
 }
@@ -419,6 +445,11 @@ pub struct Cluster {
     /// In place of the Coordinator: one that is not to be trusted.
     pub adversary: Option<adversary::Adversary<SimEnv>>,
     pub workers: BTreeMap<Node, WorkerShell<SimEnv>>,
+    /// The Lemma_Pool, where the `Setup` asked for an honest one and it is
+    /// up.
+    pub pool: Option<dp_pool::Shell<SimEnv>>,
+    pool_setup: PoolSetup,
+    bounds: dp_worker::sharing::Bounds,
     pub front_end: Session<SimEnv, Scripted>,
     /// The second Session, if the `Setup` asked for one.
     pub second: Option<Session<SimEnv, Scripted>>,
@@ -586,12 +617,15 @@ impl Cluster {
     fn build(seed: u64, faults: Faults, workers: u32, strangers: u32, script: Vec<Call>, setup: Setup) -> Cluster {
         let Setup {
             seeds, speeds, portfolio, hard_after, max_open, race_limit, first_pass_on_cluster, fast, other_prints, offered, certify, certify_all, cert_limits, producers, local_member, cache,
-            fallback_unresolved, stop_on_invalid, fast_budget, goal_limit, traced, kept, second,
+            fallback_unresolved, stop_on_invalid, fast_budget, goal_limit, traced, kept, second, pool, sharing, bounds,
         } = setup;
         // P1.6.15, for the configuration of this run.
         assert!(BEAT + faults.max_delay < SILENCE, "P1.6.15: {BEAT} + {} < {SILENCE}", faults.max_delay);
         let world = World::new(seed, faults);
         world.borrow_mut().listen(COORDINATOR, ADDRESS);
+        if pool != PoolSetup::None {
+            world.borrow_mut().listen(POOL, POOL_ADDRESS);
+        }
         world.borrow_mut().set_velocity(FRONT_END, speeds.front_end);
         let nodes: Vec<Node> = (0..workers).map(|i| WORKERS + i).collect();
         let registry = Registry {
@@ -641,6 +675,7 @@ impl Cluster {
                 address: ADDRESS.into(),
                 registry: registry.clone(),
                 operator: operator_key().verifying_key(),
+                pool: (pool != PoolSetup::None).then(|| POOL_ADDRESS.to_string()),
             }),
             job_margin: Duration::from_micros(MARGIN),
             silence_limit: Duration::from_micros(SILENCE),
@@ -678,6 +713,7 @@ impl Cluster {
                 producers,
             }),
             certify_all,
+            sharing,
             cert_limits: (Duration::from_micros(cert_limits.0), Duration::from_micros(cert_limits.1)),
             export: None,
             export_index: None,
@@ -721,10 +757,13 @@ impl Cluster {
                 .expect("a simulated Session starts")
         });
         let mut cluster = Cluster {
-            world,
+            world: world.clone(),
             coordinator,
             adversary: None,
             workers: BTreeMap::new(),
+            pool: (pool == PoolSetup::Honest).then(|| dp_pool::Shell::new(SimEnv::new(&world, POOL), &dp_pool::WORKING)),
+            pool_setup: pool,
+            bounds,
             front_end,
             second,
             keys,
@@ -804,6 +843,10 @@ impl Cluster {
             pinned: provers.iter().map(|p| (p.trim_end_matches('@').to_string(), BINARY_HASH)).collect(),
             machine: worker::Config { silence_limit: SILENCE, beat_period: BEAT },
             reconnect_micros: BEAT,
+            pool: (self.pool_setup != PoolSetup::None).then(|| POOL_ADDRESS.to_string()),
+            operator: Some(operator_key().verifying_key()),
+            sharing: self.bounds,
+            sharing_solvers: None,
         };
         let mut env = SimEnv::new(&self.world, node);
         let trace = traces::writer(&mut env, &WorkerShell::<SimEnv>::component(&config.id), self.traces.as_mut());
@@ -859,9 +902,17 @@ impl Cluster {
         self.world.borrow_mut().crash(node, noticed);
         if node == COORDINATOR {
             self.coordinator = None;
+        } else if node == POOL {
+            self.pool = None;
         } else {
             self.workers.remove(&node);
         }
+    }
+
+    /// The Lemma_Pool starts again, and stores nothing (R3.6 criterion 8).
+    pub fn start_pool(&mut self) {
+        self.world.borrow_mut().restart(POOL);
+        self.pool = Some(dp_pool::Shell::new(SimEnv::new(&self.world, POOL), &dp_pool::WORKING));
     }
 
     /// Lets every node take its turns at the current time.
@@ -882,6 +933,9 @@ impl Cluster {
             for worker in self.workers.values_mut() {
                 worker.turn(Duration::ZERO).expect("simulated turn");
             }
+            if let Some(pool) = &mut self.pool {
+                pool.turn(Duration::ZERO).expect("simulated turn");
+            }
             if front_end {
                 turn(&mut self.front_end, &self.dir);
             }
@@ -896,6 +950,7 @@ impl Cluster {
                 let world = self.world.borrow();
                 ((self.coordinator.is_some() || self.adversary.is_some()) && world.pending(COORDINATOR))
                     || self.workers.keys().any(|n| world.pending(*n))
+                    || (self.pool.is_some() && world.pending(POOL))
                     || (front_end && world.pending(FRONT_END))
             };
             if !waiting {

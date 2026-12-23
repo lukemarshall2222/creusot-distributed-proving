@@ -57,6 +57,8 @@ use dp_formats::{
 use crate::{
     accept::{self, core_answer, core_hash, driver_answer},
     cache::{self as result_cache, formats_atoms},
+    extended::Extended,
+    imports::{self, Resolution},
     proofs::{self, GoalLabel},
 };
 use dp_shell::{
@@ -66,6 +68,9 @@ use dp_shell::{
     trace::{Retention, TraceWriter},
     why3find::{Bridge, BridgeError, Poll, Printed, Why3find},
 };
+
+/// How long a connection to the Lemma_Pool may take.
+const POOL_CONNECT_LIMIT: Duration = Duration::from_secs(2);
 
 /// Size limit of one `dispatch` message (`<TBD-22>` of the format).
 const MESSAGE_LIMIT: usize = dp_formats::limits::DISPATCH;
@@ -79,6 +84,8 @@ pub struct Cluster {
     /// The operator's verification key: revocations are accepted only with
     /// its signature (R1.7 criterion 6).
     pub operator: ed25519_dalek::VerifyingKey,
+    /// The address of the Lemma_Pool, where the Cluster has one.
+    pub pool: Option<String>,
 }
 
 /// The checker of certification, as a Session uses it (R5.3).
@@ -197,6 +204,9 @@ pub struct Config {
     /// Every reported proof needs a certificate, also one of an
     /// Unpatched_Solver (R5.5). Only with certification.
     pub certify_all: bool,
+    /// The within-goal sharing option (R3.1): the Jobs of the Session are
+    /// submitted for the exchange of Lemmas, with the import mark.
+    pub sharing: bool,
     /// The time from the start of a certification to its proof deadline
     /// (`<TBD-14>`), and from there to its certification deadline
     /// (`<TBD-15>`); zero: no such deadline.
@@ -322,6 +332,8 @@ struct Goal {
     proofs: Vec<ConflictEntry>,
     /// The entry of the Certificate_Store for the label certified.
     certificate: Option<Hash>,
+    /// The import list of the certified Result (R2.3 criterion 3).
+    imports: Vec<Hash>,
 }
 
 /// A prover call of why3find that has not been answered.
@@ -406,6 +418,13 @@ pub struct Session<E: Env, W: Why3find> {
     dir: PathBuf,
     lock_hash: Hash,
     cluster: Option<Peer>,
+    /// Within-goal sharing is on (R3.1): the Jobs of the Session are
+    /// submitted for the exchange of Lemmas, with the import mark.
+    sharing: bool,
+    /// The Lemma_Pool: its address and the connection to it. The imports
+    /// of a Result are read there, and the Session ends there.
+    pool_address: Option<String>,
+    pool: Option<Peer>,
     /// The cluster option, if it is set.
     address: Option<String>,
     /// What the fallback option does, for the user.
@@ -496,6 +515,10 @@ pub struct Session<E: Env, W: Why3find> {
     certification: Option<Certification>,
     /// The certifications that are under way.
     certs: Vec<Cert>,
+    /// The import lists of the Results of sharing Jobs, and the Results
+    /// whose imports are being resolved.
+    imported: BTreeMap<CertKey, Imported>,
+    resolving: Vec<Resolving>,
     cert_runs: u64,
     /// Certificates by where they came from: a Worker, this machine, or
     /// the Certificate_Store of an earlier Session.
@@ -503,7 +526,7 @@ pub struct Session<E: Env, W: Why3find> {
     job_margin: u64,
     /// Store entries of certificates whose check the machine has not
     /// labelled yet.
-    stored: BTreeMap<CertKey, Hash>,
+    stored: BTreeMap<CertKey, (Hash, Vec<Hash>)>,
     /// The runs that reported a proof which has no certificate yet.
     reported: BTreeMap<CertKey, (ReplayFields, RunEntry)>,
     /// The classified Goals, and the Hard_Goals among them.
@@ -522,10 +545,48 @@ enum CertStage {
     /// The proof producer runs: on a Worker (`job`, until `deadline`) or on
     /// this machine (`run`).
     Producing { run: Option<u64>, job: Option<String>, deadline: u64 },
+    /// The target proof came and assumes imported Lemmas: the proof producer
+    /// runs on the Lemma problems of the obligation (R5.1 criterion 2).
+    Lemmas { target: Vec<u8>, waiting: Vec<LemmaRun>, proofs: Vec<(Hash, Vec<u8>)> },
     /// The proof came, and the machine was asked whether it came in time.
     Proved { proof: Vec<u8> },
     /// The checker runs on the certificate.
     Checking { run: u64, proof: Vec<u8>, checker_hash: Hash },
+}
+
+/// A proof-producing run on the Lemma problem of one Lemma: on a Worker
+/// (`job`, until `deadline`) or on this machine (`run`).
+struct LemmaRun {
+    id: Hash,
+    run: Option<u64>,
+    job: Option<String>,
+    deadline: u64,
+}
+
+/// How long the Front_End waits for the Lemma_Pool to answer the reads of
+/// one Result's imports, in microseconds. A working value, not a proposal.
+const RESOLVE_MICROS: u64 = 10_000_000;
+
+/// The imports of a Result of a Job that was submitted with the import
+/// mark, kept until the Result's certification is asked for.
+#[derive(Clone)]
+struct Imported {
+    imports: Vec<Hash>,
+    job_id: String,
+    /// The prover and the pipeline of the Job's print.
+    prover: String,
+    pipeline: Vec<String>,
+}
+
+/// A Result whose imports are being read from the Lemma_Pool, before its
+/// certification (R3.4 criterion 9).
+struct Resolving {
+    call: CallId,
+    asked_by: Run,
+    local: bool,
+    of: Imported,
+    resolution: Resolution,
+    deadline: u64,
 }
 
 /// A certification between two stages.
@@ -550,6 +611,20 @@ struct Cert {
     micros: u64,
     stage: CertStage,
     facts: verdict::CheckFacts,
+    /// What the proof producer proves: the print, or for a Result with
+    /// imports its extended problem (R5.1 criterion 1). The reference of
+    /// the check is `goal` in both cases.
+    problem: Vec<u8>,
+    /// The Task_Hash of `problem`, under which the Certificate_Store names
+    /// the certificate (R5.1 criterion 11).
+    index: Hash,
+    /// For a Result of a Job with the import mark: its extended problem.
+    extended: Option<Extended>,
+    /// The import list of that Result.
+    imports: Vec<Hash>,
+    /// The problems that went to the Cluster as proof Jobs, for a
+    /// Coordinator that asks for one again.
+    sent: Vec<Vec<u8>>,
 }
 
 /// Identifiers of measurement runs start here; calls are numbered from 0.
@@ -859,7 +934,9 @@ impl<E: Env, W: Why3find> Session<E, W> {
             version: p.version.clone().into_bytes(),
             seed: planned.seed,
             micros,
-            import_mark: false,
+            // The Jobs of a Session with within-goal sharing carry the
+            // import mark, and so does what is looked up for them.
+            import_mark: self.sharing,
             // The command line of the prover configuration, and the option
             // list of the Solver_Configuration.
             options: std::iter::once(&p.info.command)
@@ -1164,7 +1241,11 @@ impl<E: Env, W: Why3find> Session<E, W> {
         let certified = || {
             self.certs
                 .iter()
-                .map(|c| TaskBlob { driver: c.driver.clone(), pipeline: Vec::new(), goal: c.goal.clone() })
+                .flat_map(|c| {
+                    std::iter::once(&c.goal)
+                        .chain(c.sent.iter())
+                        .map(|goal| TaskBlob { driver: c.driver.clone(), pipeline: Vec::new(), goal: goal.clone() })
+                })
                 .find(|blob| blob.task_hash() == wanted)
         };
         if let Some(blob) = print.or_else(certified) {
@@ -1209,6 +1290,16 @@ impl<E: Env, W: Why3find> Session<E, W> {
             micros,
             seed: planned.seed,
             config: planned.config.clone(),
+            // R3.1 criteria 1 and 2: with the within-goal sharing option the
+            // Job exchanges Lemmas with the other Jobs of its Goal_Version
+            // that run on the same print, and it may import. The base
+            // problem is the print itself: a Goal has no Partitions here.
+            sharing: self.sharing.then(|| dp_formats::cluster::JobSharing {
+                session: self.session_id.clone(),
+                base_task_hash: task_hash,
+                group: None,
+                import: true,
+            }),
         };
         let job_id = job.job_id.clone();
         // A failed send shows up as a closed connection.
@@ -1401,6 +1492,107 @@ impl<E: Env, W: Why3find> Session<E, W> {
     /// `local`: the proof producer runs on this machine, also when there is
     /// a Cluster (R1.2 criterion 8).
     fn cert_begin(&mut self, call: CallId, asked_by: Run, local: bool) -> Result<(), SessionError> {
+        match self.imported.remove(&cert_key(call, asked_by)) {
+            Some(of) => self.resolve_begin(call, asked_by, local, of),
+            None => self.cert_start(call, asked_by, local, None),
+        }
+    }
+
+    /// The Result has no certificate, for its imports: it is unchecked,
+    /// and the reason category is logged (R3.4 criterion 10, R5.1
+    /// criterion 5).
+    fn unchecked_for_imports(&mut self, call: CallId, asked_by: Run, reason: &str) {
+        let gid = self.calls.get(&call).map(|c| c.gid.clone()).unwrap_or_default();
+        eprintln!("dp-frontend: goal {gid}: no certificate for a Result with imports, it is unchecked: {reason}");
+        *self.cert_sources.entry("refused for its imports").or_insert(0) += 1;
+        let facts = verdict::CheckFacts {
+            produced: false,
+            checker_pinned: false,
+            signature_pinned: false,
+            bound_to_local_print: false,
+            accepted: false,
+            complete: false,
+            stored: false,
+            options_listed: false,
+            assumptions_asserted: false,
+            in_fragment: false,
+        };
+        let now = self.now();
+        self.inputs.push_back((Input::Certificate { now, rid: call, run: asked_by, facts }, None));
+    }
+
+    /// Reads the imports of a Result from the Lemma_Pool, by identifier.
+    fn resolve_begin(&mut self, call: CallId, asked_by: Run, local: bool, of: Imported) -> Result<(), SessionError> {
+        let Some(pool) = self.pool() else {
+            self.unchecked_for_imports(call, asked_by, "missing import (the Lemma_Pool cannot be reached)");
+            return Ok(());
+        };
+        let (resolution, ask) = Resolution::new(of.imports.clone());
+        for id in ask {
+            self.env.send(pool, &Message::PoolRead { session: self.session_id.clone(), id });
+        }
+        let deadline = self.now().saturating_add(RESOLVE_MICROS);
+        self.resolving.push(Resolving { call, asked_by, local, of, resolution, deadline });
+        Ok(())
+    }
+
+    /// The import closure of a Result is here: the re-admission pass, with
+    /// a target from this Session's own print of the Goal for the Job (R4.1
+    /// criterion 14), and then the certification.
+    fn resolved(&mut self, done: Resolving) -> Result<(), SessionError> {
+        let Resolving { call, asked_by, local, of, resolution, .. } = done;
+        let Some(gid) = self.calls.get(&call).map(|c| c.gid.clone()) else { return Ok(()) };
+        let Some((printed, _)) = self.print_after(&gid, &of.prover, &of.pipeline)? else {
+            self.unchecked_for_imports(call, asked_by, "re-admission: no local print");
+            return Ok(());
+        };
+        let (goal, goal_hash) = self.goal_version(&gid);
+        let driver = self.prover(&of.prover)?.info.digest.clone().into_bytes();
+        let pipeline = hash::pipeline_hash(&of.pipeline);
+        let revoked: Vec<(String, [u8; 32])> = self.authority.revoked().iter().cloned().collect();
+        let passed = imports::readmit_local(
+            &resolution,
+            &imports::LocalPrint {
+                print: &printed.bytes,
+                goal: &goal,
+                goal_hash,
+                driver_hash: &driver,
+                pipeline_hash: &pipeline,
+            },
+            &of.job_id,
+            &self.authority.registry(),
+            &revoked,
+        );
+        match passed {
+            Ok(()) => self.cert_start(call, asked_by, local, Some(&resolution)),
+            Err(reason) => {
+                self.unchecked_for_imports(call, asked_by, &reason);
+                Ok(())
+            }
+        }
+    }
+
+    /// The Results whose imports the Lemma_Pool did not send in time, or
+    /// all of them when the Lemma_Pool is gone, are unchecked.
+    fn resolve_fallback(&mut self, all: bool) {
+        let now = self.now();
+        let (late, waiting): (Vec<Resolving>, Vec<Resolving>) =
+            std::mem::take(&mut self.resolving).into_iter().partition(|r| all || now >= r.deadline);
+        self.resolving = waiting;
+        for r in late {
+            self.unchecked_for_imports(r.call, r.asked_by, "missing import (the Lemma_Pool did not answer)");
+        }
+    }
+
+    /// The certification itself: of a Result without imports, or of one
+    /// whose imports passed the re-admission pass.
+    fn cert_start(
+        &mut self,
+        call: CallId,
+        asked_by: Run,
+        local: bool,
+        imports: Option<&Resolution>,
+    ) -> Result<(), SessionError> {
         let facts = verdict::CheckFacts {
             produced: false,
             checker_pinned: false,
@@ -1468,6 +1660,33 @@ impl<E: Env, W: Why3find> Session<E, W> {
         if printed.tasks != 1 {
             return refuse(self);
         }
+        // R5.1 criterion 3: the extended problem of a Result with imports
+        // is this print with the Lemma texts that were read by identifier,
+        // each in the symbols that this print declares under its
+        // Canonical_Names.
+        let extended = imports.map(|resolution| {
+            let (goal_path, _) = self.goal_version(&gid);
+            let pipeline = hash::pipeline_hash(&dp_cert::pipeline());
+            let canon = dp_canon::canonicalize(&dp_canon::Input {
+                print: &printed.bytes,
+                partitions: &[],
+                goal_path: &goal_path,
+                driver_hash: &driver,
+                pipeline_hash: &pipeline,
+            });
+            let extended = match &canon {
+                Ok(map) => Extended::new(&printed.bytes, map, resolution.imports(), resolution.closure()),
+                Err(failure) => Extended::plain(&printed.bytes, resolution.imports(), resolution.closure(), &failure.to_string()),
+            };
+            for (id, why) in &extended.left_out {
+                eprintln!(
+                    "dp-frontend: goal {gid}: the imported Lemma {} is not in the extended problem: {why}",
+                    id.to_hex()
+                );
+            }
+            extended
+        });
+        let problem = extended.as_ref().map_or_else(|| printed.bytes.clone(), |e| e.problem.clone());
         let mut cert = Cert {
             call,
             asked_by,
@@ -1478,15 +1697,20 @@ impl<E: Env, W: Why3find> Session<E, W> {
             goal: printed.bytes,
             extension,
             task_hash,
+            index: hash::task_hash(&problem, &driver, &dp_cert::pipeline_hash()),
             driver,
             micros: micros.max(1_000_000),
             stage: CertStage::Producing { run: None, job: None, deadline: 0 },
             // The reference of the check is this print, and nothing else.
             facts: verdict::CheckFacts { bound_to_local_print: true, ..facts },
+            problem,
+            extended,
+            imports: imports.map(|r| r.imports().to_vec()).unwrap_or_default(),
+            sent: Vec::new(),
         };
         // A certificate that an earlier Session stored for this very print
         // saves the production, not the check: the store is not trusted.
-        let index = self.cert_index(task_hash);
+        let index = self.cert_index(cert.index);
         let store = self.dir.join(".dp-certs");
         let env = &mut self.env;
         let stored = env
@@ -1519,16 +1743,36 @@ impl<E: Env, W: Why3find> Session<E, W> {
         }
     }
 
-    /// Starts the proof producer: on a Worker, or on this machine.
+    /// Starts the proof producer of a certification on its problem.
     fn cert_produce(&mut self, cert: &mut Cert, on_cluster: bool) -> Result<(), SessionError> {
+        let problem = cert.problem.clone();
+        let (run, job, deadline) = self.produce(cert, &problem, None, on_cluster)?;
+        cert.stage = CertStage::Producing { run, job, deadline };
+        Ok(())
+    }
+
+    /// Starts the proof producer on a problem of a certification: on a
+    /// Worker, or on this machine. `lemma`: the problem is the Lemma
+    /// problem of the Lemma with this number in the obligation.
+    fn produce(
+        &mut self,
+        cert: &mut Cert,
+        problem: &[u8],
+        lemma: Option<usize>,
+        on_cluster: bool,
+    ) -> Result<(Option<u64>, Option<String>, u64), SessionError> {
         if let (true, Some(peer)) = (on_cluster, self.coordinator()) {
             let (goal, goal_hash) = self.goal_version(&cert.gid);
+            let mut job_id = match cert.asked_by {
+                Run::Own => format!("{}/cert/{}", self.session_id, cert.call),
+                Run::Job(job) => format!("{}/cert/{}/{job}", self.session_id, cert.call),
+            };
+            if let Some(k) = lemma {
+                job_id.push_str(&format!("/lemma/{k}"));
+            }
             let job = Job {
                 kind: JobKind::Certify,
-                job_id: match cert.asked_by {
-                    Run::Own => format!("{}/cert/{}", self.session_id, cert.call),
-                    Run::Job(job) => format!("{}/cert/{}/{job}", self.session_id, cert.call),
-                },
+                job_id,
                 goal,
                 goal_hash,
                 prover: cert.prover.clone(),
@@ -1536,33 +1780,137 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     let version = self.prover(&cert.prover)?.version.clone();
                     self.lock.listed(solver_name(&cert.prover), &version)
                 },
-                // Of the print as it travels: the pipeline is the
+                // Of the problem as it travels: the pipeline is the
                 // Front_End's own business.
-                task_hash: hash::task_hash(&cert.goal, &cert.driver, b""),
+                task_hash: hash::task_hash(problem, &cert.driver, b""),
                 extension: cert.extension.clone(),
                 micros: cert.micros,
                 seed: None,
                 config: self.own(&cert.prover, None).config,
+                sharing: None,
             };
             let job_id = job.job_id.clone();
-            self.send_job(peer, job, &cert.driver, Vec::new(), &cert.goal);
+            self.send_job(peer, job, &cert.driver, Vec::new(), problem);
+            if problem != cert.goal.as_slice() {
+                cert.sent.push(problem.to_vec());
+            }
             let deadline = self.now().saturating_add(2 * cert.micros).saturating_add(self.job_margin);
-            cert.stage = CertStage::Producing { run: None, job: Some(job_id), deadline };
-            return Ok(());
+            return Ok((None, Some(job_id), deadline));
         }
         self.cert_runs += 1;
         let run = CERT_BASE + self.cert_runs;
         let velocity = self.velocity(&cert.prover)?;
         let mut spec = RunSpec::solver(
             dp_cert::proof_command(&cert.program),
-            cert.goal.clone(),
+            problem.to_vec(),
             cert.extension.clone(),
             calibration::scale(cert.micros, velocity).max(1),
         );
         spec.output_limit = self.certification.as_ref().map_or(dp_cert::PROOF_LIMIT as usize, |c| c.proof_limit);
         self.env.start(run, &cert.exe, &spec)?;
-        cert.stage = CertStage::Producing { run: Some(run), job: None, deadline: 0 };
+        Ok((Some(run), None, 0))
+    }
+
+    /// The target proof of a Result with imports is there (R5.1 criterion
+    /// 2): a proof that assumes none of them is the certificate; for one
+    /// that does, the proof producer runs on the Lemma problem of every
+    /// Lemma of the obligation.
+    fn cert_target(&mut self, mut cert: Cert, target: Vec<u8>) -> Result<(), SessionError> {
+        let (Some(certification), Some(extended)) = (self.certification.clone(), cert.extended.clone()) else {
+            return self.cert_proved(cert, target);
+        };
+        let obligation = match extended.obligation(&target, &certification.rules, certification.proof_limit) {
+            Ok(obligation) => obligation,
+            Err(reason) => {
+                eprintln!("dp-frontend: goal {}: no certificate, the target proof is not taken: {reason}", cert.gid);
+                self.cert_finish(cert);
+                return Ok(());
+            }
+        };
+        if obligation.is_empty() {
+            return self.cert_proved(cert, target);
+        }
+        let on_cluster = self.coordinator().is_some() && !self.state().fell_back;
+        let mut waiting = Vec::new();
+        for (k, id) in obligation.iter().enumerate() {
+            let started = match extended.lemma_problem(id) {
+                Some(problem) => self.produce(&mut cert, &problem, Some(k), on_cluster).map(Some),
+                None => Ok(None),
+            };
+            match started {
+                Ok(Some((run, job, deadline))) => waiting.push(LemmaRun { id: *id, run, job, deadline }),
+                Ok(None) | Err(_) => {
+                    eprintln!(
+                        "dp-frontend: goal {}: no certificate, no Lemma proof can be asked for the Lemma {}",
+                        cert.gid,
+                        id.to_hex()
+                    );
+                    self.lemma_runs_stop(waiting);
+                    self.cert_finish(cert);
+                    return started.map(|_| ());
+                }
+            }
+        }
+        *self.cert_sources.entry("with Lemma proofs").or_insert(0) += 1;
+        cert.stage = CertStage::Lemmas { target, waiting, proofs: Vec::new() };
+        self.certs.push(cert);
         Ok(())
+    }
+
+    /// Stops the proof-producing runs on Lemma problems.
+    fn lemma_runs_stop(&mut self, waiting: Vec<LemmaRun>) {
+        for lemma in waiting {
+            if let Some(run) = lemma.run {
+                self.env.kill(run);
+            }
+            if let (Some(job_id), Some(peer)) = (lemma.job, &self.cluster) {
+                self.trace.send(&mut self.env, *peer, &Message::Cancel { job_id });
+            }
+        }
+    }
+
+    /// A proof-producing run on a Lemma problem ended: `output` is what the
+    /// producer printed, if it ran to its end. With the last Lemma proof
+    /// the certificate is composed (R5.2); without one of them the Result
+    /// is unchecked (R5.1 criterion 4).
+    fn lemma_proof_ended(&mut self, mut cert: Cert, at: usize, output: Option<Vec<u8>>) -> Result<(), SessionError> {
+        let CertStage::Lemmas { target, mut waiting, mut proofs } = std::mem::replace(&mut cert.stage, NO_STAGE) else {
+            unreachable!("a certification that waits for Lemma proofs")
+        };
+        let lemma = waiting.remove(at);
+        let limit = self.certification.as_ref().map_or(dp_cert::PROOF_LIMIT as usize, |c| c.proof_limit);
+        let Some(proof) = output.as_deref().filter(|o| o.len() < limit).and_then(dp_cert::extract_proof) else {
+            eprintln!(
+                "dp-frontend: goal {}: no certificate, {} produced no Lemma proof of the Lemma {} (missing proof)",
+                cert.gid,
+                cert.prover,
+                lemma.id.to_hex()
+            );
+            self.lemma_runs_stop(waiting);
+            self.cert_finish(cert);
+            return Ok(());
+        };
+        proofs.push((lemma.id, proof));
+        if !waiting.is_empty() {
+            cert.stage = CertStage::Lemmas { target, waiting, proofs };
+            self.certs.push(cert);
+            return Ok(());
+        }
+        let composed = match (&cert.extended, self.certification.clone()) {
+            (Some(extended), Some(certification)) => {
+                extended.compose(&target, &proofs, &certification.rules, certification.proof_limit)
+            }
+            _ => Err("no extended problem".to_string()),
+        };
+        match composed {
+            Ok(certificate) => self.cert_proved(cert, certificate),
+            Err(reason) => {
+                eprintln!("dp-frontend: goal {}: no certificate, {reason}", cert.gid);
+                *self.cert_sources.entry("refused in composition").or_insert(0) += 1;
+                self.cert_finish(cert);
+                Ok(())
+            }
+        }
     }
 
     /// The proof producer answered: its proof goes to the checker.
@@ -1570,6 +1918,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
         // A proof at the size limit may be cut short; it is not taken.
         let limit = self.certification.as_ref().map_or(dp_cert::PROOF_LIMIT as usize, |c| c.proof_limit);
         match output.as_deref().filter(|o| o.len() < limit).and_then(dp_cert::extract_proof) {
+            Some(proof) if cert.extended.as_ref().is_some_and(Extended::has_lemmas) => self.cert_target(cert, proof),
             Some(proof) => self.cert_proved(cert, proof),
             None => {
                 let said = String::from_utf8_lossy(output.as_deref().unwrap_or_default());
@@ -1694,6 +2043,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 .unwrap_or_else(|| cert.micros.saturating_mul(10).saturating_add(10_000_000)),
             reference: Some((cert.goal.clone(), cert.extension.clone())),
             output_limit: 1 << 16,
+            channel: false,
         };
         self.env.start(run, &exe, &spec)?;
         cert.stage = CertStage::Checking { run, proof, checker_hash };
@@ -1706,13 +2056,18 @@ impl<E: Env, W: Why3find> Session<E, W> {
         let Some(at) = self.certs.iter().position(|c| match &c.stage {
             CertStage::Producing { run: r, .. } => *r == Some(run),
             CertStage::Checking { run: r, .. } => *r == run,
+            CertStage::Lemmas { waiting, .. } => waiting.iter().any(|l| l.run == Some(run)),
             CertStage::Proved { .. } => false,
         }) else {
             return Ok(());
         };
         let mut cert = self.certs.remove(at);
+        if let CertStage::Lemmas { waiting, .. } = &cert.stage {
+            let lemma = waiting.iter().position(|l| l.run == Some(run)).expect("found above");
+            return self.lemma_proof_ended(cert, lemma, (!done.timed_out).then_some(done.output));
+        }
         match std::mem::replace(&mut cert.stage, NO_STAGE) {
-            CertStage::Proved { .. } => unreachable!("no run of this stage"),
+            CertStage::Proved { .. } | CertStage::Lemmas { .. } => unreachable!("no run of this stage"),
             CertStage::Producing { .. } => {
                 *self.cert_sources.entry("produced here").or_insert(0) += 1;
                 self.cert_produced(cert, (!done.timed_out).then_some(done.output))
@@ -1778,15 +2133,19 @@ impl<E: Env, W: Why3find> Session<E, W> {
                         driver: cert.driver.clone(),
                         prover: cert.prover.clone(),
                         check: record,
+                        // R3.2 criterion 10: the records of the import
+                        // closure of a Lemma_Dependent_Result.
+                        provenance: cert.extended.as_ref().map(|e| e.records.clone()).unwrap_or_default(),
                     };
                     let env = &mut self.env;
                     match certificate.store(&self.dir.join(".dp-certs"), &mut |dir, files| env.write_dir(dir, files)) {
                         Ok(content) => {
                             cert.facts.stored = true;
-                            self.stored.insert(cert_key(cert.call, cert.asked_by), content);
-                            // For later Sessions: the certificate of this print.
+                            self.stored.insert(cert_key(cert.call, cert.asked_by), (content, cert.imports.clone()));
+                            // For later Sessions: the certificate of this
+                            // problem.
                             if cert.facts.complete {
-                                let index = self.cert_index(cert.task_hash);
+                                let index = self.cert_index(cert.index);
                                 let _ = self.env.write_file(&index, content.to_hex().as_bytes());
                             }
                         }
@@ -1806,6 +2165,15 @@ impl<E: Env, W: Why3find> Session<E, W> {
     /// one request for this Result was made (R5.1 criterion 11), and the
     /// Result is unchecked for its missing proof message (criterion 4).
     fn cert_job_ended(&mut self, job_id: &str, output: Option<Vec<u8>>) -> Result<bool, SessionError> {
+        let of_lemma = |c: &Cert| match &c.stage {
+            CertStage::Lemmas { waiting, .. } => waiting.iter().position(|l| l.job.as_deref() == Some(job_id)),
+            _ => None,
+        };
+        if let Some((at, lemma)) = self.certs.iter().enumerate().find_map(|(at, c)| Some((at, of_lemma(c)?))) {
+            let cert = self.certs.remove(at);
+            self.lemma_proof_ended(cert, lemma, output)?;
+            return Ok(true);
+        }
         let Some(at) = self.certs.iter().position(
             |c| matches!(&c.stage, CertStage::Producing { job: Some(j), .. } if j == job_id),
         ) else {
@@ -1832,13 +2200,17 @@ impl<E: Env, W: Why3find> Session<E, W> {
     /// Proof Jobs that the Cluster will not answer in time, or at all, are
     /// cancelled, and their Results get no certificate.
     fn cert_fallback(&mut self, all: bool) -> Result<(), SessionError> {
+        self.resolve_fallback(false);
         let now = self.now();
         let late: Vec<String> = self
             .certs
             .iter()
-            .filter_map(|c| match &c.stage {
-                CertStage::Producing { job: Some(job), deadline, .. } if all || now >= *deadline => Some(job.clone()),
-                _ => None,
+            .flat_map(|c| match &c.stage {
+                CertStage::Producing { job: Some(job), deadline, .. } if all || now >= *deadline => vec![job.clone()],
+                CertStage::Lemmas { waiting, .. } => {
+                    waiting.iter().filter(|l| all || now >= l.deadline).filter_map(|l| l.job.clone()).collect()
+                }
+                _ => Vec::new(),
             })
             .collect();
         for job_id in late {
@@ -1853,6 +2225,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
     /// Nothing waits for a certification any more: stop its runs.
     fn cert_abort(&mut self, call: CallId, asked_by: Run) {
         self.stored.remove(&cert_key(call, asked_by));
+        self.imported.remove(&cert_key(call, asked_by));
+        self.resolving.retain(|r| !(r.call == call && r.asked_by == asked_by));
         let Some(at) = self.certs.iter().position(|c| c.call == call && c.asked_by == asked_by) else { return };
         let cert = self.certs.remove(at);
         match cert.stage {
@@ -1864,6 +2238,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     self.trace.send(&mut self.env, *peer, &Message::Cancel { job_id });
                 }
             }
+            CertStage::Lemmas { waiting, .. } => self.lemma_runs_stop(waiting),
             CertStage::Proved { .. } => {}
             CertStage::Checking { run, .. } => self.env.kill(run),
         }
@@ -2199,7 +2574,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
                         }
                     }
                     if !late {
-                        goal.certificate = content;
+                        goal.imports = content.as_ref().map(|(_, imports)| imports.clone()).unwrap_or_default();
+                        goal.certificate = content.map(|(content, _)| content);
                     }
                 }
                 // checked-incomplete when the checker accepted with a step
@@ -2436,6 +2812,19 @@ impl<E: Env, W: Why3find> Session<E, W> {
             *self.counts.entry("discarded".into()).or_insert(0) += 1;
         }
         let f = signed.fields.clone();
+        // R3.4 criterion 9: what the Job imported is resolved and admitted
+        // again before the Result is certified.
+        if self.sharing && ends && !facts.revoked && !f.imports.is_empty() {
+            self.imported.insert(
+                (call, Some(seed)),
+                Imported {
+                    imports: f.imports.clone(),
+                    job_id: f.job_id.clone(),
+                    prover: planned.prover.clone(),
+                    pipeline: planned.config.pipeline.clone(),
+                },
+            );
+        }
         let finished = Finished {
             call,
             planned,
@@ -2452,6 +2841,52 @@ impl<E: Env, W: Why3find> Session<E, W> {
             // dp-core discards it whatever the answer; the driver is not asked.
             self.answered(finished, ProverAnswer::HighFailure)
         }
+    }
+
+    /// What the Lemma_Pool answered to a read. It is not trusted: a Lemma
+    /// counts for an identifier that this Session asked for, when its
+    /// bytes hash to it.
+    fn pool_answered(&mut self, message: Message) -> Result<(), SessionError> {
+        match message {
+            Message::PoolFound(lemma) => {
+                let mut at = 0;
+                while at < self.resolving.len() {
+                    if !self.resolving[at].resolution.wants(&lemma.id) {
+                        at += 1;
+                        continue;
+                    }
+                    match self.resolving[at].resolution.found(lemma.clone()) {
+                        imports::Step::Ask(ids) => {
+                            if let Some(pool) = self.pool() {
+                                for id in ids {
+                                    self.env.send(pool, &Message::PoolRead { session: self.session_id.clone(), id });
+                                }
+                            }
+                            at += 1;
+                        }
+                        imports::Step::Done => {
+                            let done = self.resolving.remove(at);
+                            self.resolved(done)?;
+                        }
+                        imports::Step::Failed(reason) => {
+                            let failed = self.resolving.remove(at);
+                            self.unchecked_for_imports(failed.call, failed.asked_by, reason);
+                        }
+                    }
+                }
+            }
+            Message::PoolMissing { id } => {
+                let (missing, waiting): (Vec<Resolving>, Vec<Resolving>) =
+                    std::mem::take(&mut self.resolving).into_iter().partition(|r| r.resolution.wants(&id));
+                self.resolving = waiting;
+                for r in missing {
+                    self.unchecked_for_imports(r.call, r.asked_by, imports::MISSING_IMPORT);
+                }
+            }
+            // Nothing else is an answer to a read.
+            _ => {}
+        }
+        Ok(())
     }
 
     fn reap(&mut self) -> Result<(), SessionError> {
@@ -2522,6 +2957,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                         invalid: Vec::new(),
                         proofs: Vec::new(),
                         certificate: None,
+                        imports: Vec::new(),
                     },
                 );
                 self.inputs.push_back((Input::GoalAnnounced { now, goal: id }, None));
@@ -2579,9 +3015,45 @@ impl<E: Env, W: Why3find> Session<E, W> {
         self.answered(finished, answer.map_or(ProverAnswer::HighFailure, core_answer))
     }
 
+    /// The connection to the Lemma_Pool, made when it is first needed. A
+    /// Lemma_Pool that cannot be reached is tried again the next time.
+    fn pool(&mut self) -> Option<Peer> {
+        if self.pool.is_none() {
+            let address = self.pool_address.clone()?;
+            self.pool = self.env.connect(&address, POOL_CONNECT_LIMIT).ok();
+        }
+        self.pool
+    }
+
+    /// The Session-end message (R3.6 criterion 7): the Lemma_Pool deletes
+    /// what it holds of this Session.
+    fn end_sharing(&mut self) {
+        if !self.sharing {
+            return;
+        }
+        let message = Message::SessionEnd { session: self.session_id.clone() };
+        if let Some(pool) = self.pool() {
+            self.env.send(pool, &message);
+        }
+    }
+
     fn cluster_events(&mut self) -> Result<(), SessionError> {
         loop {
             let Some(event) = self.env.poll(Duration::ZERO) else { return Ok(()) };
+            match &event {
+                NetEvent::Disconnected(p) if Some(*p) == self.pool => {
+                    self.pool = None;
+                    self.resolve_fallback(true);
+                    continue;
+                }
+                NetEvent::Message(p, ..) if Some(*p) == self.pool => {
+                    if let NetEvent::Message(_, _, message) = event {
+                        self.pool_answered(message)?;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
             // What arrives after the Session left the Cluster is dropped.
             let Some(peer) = self.cluster else { continue };
             match event {
@@ -2708,6 +3180,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 let now = self.now();
                 self.inputs.push_back((Input::Why3findDone { now }, None));
                 self.drain()?;
+                self.end_sharing();
                 // What a race that has ended left to certify: nothing waits
                 // for its label any more.
                 while let Some((call, run)) = self.certs.first().map(|c| (c.call, c.asked_by)) {
@@ -2824,6 +3297,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
         let configured = config.cluster.is_some();
         let fallback = if config.fallback_unresolved { "its calls are unresolved" } else { "proving locally" };
         let address = config.cluster.as_ref().map(|c| c.address.clone());
+        let pool_address = config.cluster.as_ref().and_then(|c| c.pool.clone());
+        let sharing = config.sharing && pool_address.is_some();
         let cluster = config.cluster.and_then(|c| match env.connect(&c.address, config.connect_limit) {
             Ok(peer) => {
                 trace.send(&mut env, peer, &Message::FrontEndHello { session: session_id.clone() });
@@ -2852,6 +3327,9 @@ impl<E: Env, W: Why3find> Session<E, W> {
             dir: config.dir.clone(),
             lock_hash: config.lock_hash,
             cluster,
+            sharing,
+            pool_address,
+            pool: None,
             address,
             fallback,
             connect_limit: config.connect_limit,
@@ -2905,6 +3383,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 &dp_formats::tcb::checkers(dp_cert::TCB_DOCUMENT.as_bytes(), dp_formats::tcb::LIMIT).unwrap_or_default(),
             ),
             certs: Vec::new(),
+            imported: BTreeMap::new(),
+            resolving: Vec::new(),
             cert_runs: 0,
             cert_sources: BTreeMap::new(),
             fast_budget: config.fast_budget.map(|d| (d.as_micros() as u64).max(1)),
@@ -2944,6 +3424,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
             stop_on_invalid: config.stop_on_invalid,
             unpatched,
             empty_imports_hash: core_hash(hash::imports_hash(&[])),
+            sharing,
         }));
         Ok(session)
     }
@@ -2986,7 +3467,6 @@ fn outcome_name(outcome: Outcome) -> &'static str {
 
 /// The label of every announced Goal, by source file.
 fn goal_labels(state: &State, goals: &BTreeMap<String, Goal>) -> BTreeMap<String, Vec<GoalLabel>> {
-    let imports_hash = hash::imports_hash(&[]);
     let mut files: BTreeMap<String, Vec<GoalLabel>> = BTreeMap::new();
     for goal in goals.values() {
         let recorded = frontend::verdict_of(&state.verdicts, goal.id).map(|v| v.label);
@@ -3013,7 +3493,9 @@ fn goal_labels(state: &State, goals: &BTreeMap<String, Goal>) -> BTreeMap<String
             entry: DpEntry {
                 label: label_name(label).to_string(),
                 replay: if proof { goal.replay.clone().into_iter().collect() } else { Vec::new() },
-                imports_hash,
+                // R2.3 criterion 3: what the certified Result imported.
+                imports: if label == Label::Certified { goal.imports.clone() } else { Vec::new() },
+                imports_hash: hash::imports_hash(if label == Label::Certified { &goal.imports } else { &[] }),
                 certificate: if label == Label::Certified { goal.certificate } else { None },
                 conflict,
                 invalid: goal.invalid.clone(),
@@ -3036,6 +3518,7 @@ fn final_write(
     let unresolved = DpEntry {
         label: "unresolved".to_string(),
         replay: Vec::new(),
+        imports: Vec::new(),
         imports_hash: hash::imports_hash(&[]),
         certificate: None,
         conflict: Vec::new(),

@@ -1,0 +1,16 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_elim_Delivered": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_elim_Discarded": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_elim_Duplicate": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_elim_ExportDropped": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_elim_Exported": { "prover": "alt-ergo", "time": 0.01 },
+      "vc_elim_Held": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_elim_Rejected": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_eq_Outcome": { "prover": "z3", "time": 0.02 },
+      "vc_eq_Reason": { "prover": "alt-ergo", "time": 0.01 }
+    }
+  }
+}

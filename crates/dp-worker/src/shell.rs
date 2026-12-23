@@ -21,7 +21,9 @@ use dp_shell::{
     solver,
     trace::TraceWriter,
 };
-use ed25519_dalek::SigningKey;
+use ed25519_dalek::{SigningKey, VerifyingKey};
+
+use crate::sharing::{Actions, Authority, Bounds, JobExchange};
 
 pub struct Config {
     pub id: String,
@@ -38,11 +40,29 @@ pub struct Config {
     pub machine: worker::Config,
     /// How long to wait before connecting again.
     pub reconnect_micros: u64,
+    /// The Lemma_Pool's address. `None`: every Job runs without the
+    /// exchange of Lemmas, whatever it says.
+    pub pool: Option<String>,
+    /// The operator's verification key: Lemmas are admitted only from
+    /// Workers of a registry that it signed (R3.4).
+    pub operator: Option<VerifyingKey>,
+    /// The bounds of the exchange of a Job.
+    pub sharing: Bounds,
+    /// The directory of the Sharing_Solvers (R3.1 criterion 1): a Job that
+    /// exchanges Lemmas runs the program of its prover's command line
+    /// from here, if it is here; every other Job, and a Job whose prover
+    /// has no Sharing_Solver (Alt-Ergo, design decision D-18), runs the
+    /// solver of the command line.
+    pub sharing_solvers: Option<std::path::PathBuf>,
 }
 
 /// How long an attempt to connect may take. A Worker without a connection
 /// has nothing else to do.
 const CONNECT_LIMIT: Duration = Duration::from_secs(10);
+
+/// How long an attempt to connect to the Lemma_Pool may take. A Job runs
+/// meanwhile, so it is short.
+const POOL_CONNECT_LIMIT: Duration = Duration::from_millis(200);
 
 /// How many Printed_Goals a Worker keeps: the Jobs of a race that runs here
 /// one after the other have the same one.
@@ -87,6 +107,15 @@ pub struct Shell<E: Env> {
     results: u64,
     /// How often a connection was made.
     pub connections: u64,
+    /// The connection to the Lemma_Pool, while there is one.
+    pool: Option<Peer>,
+    pool_connect_at: u64,
+    /// The exchange of Lemmas of the Job that runs, if it has one.
+    exchange: Option<JobExchange>,
+    /// The Worker registry, for the tags of Lemmas.
+    authority: Authority,
+    /// What the exchange logged: discards, rejections and drops.
+    pub exchange_log: Vec<String>,
     trace: TraceWriter,
     /// A step whose record could not be written; the turn ends with it.
     trace_failed: Option<io::Error>,
@@ -111,7 +140,6 @@ impl<E: Env> Shell<E> {
         Shell {
             state: Some(worker::Worker::init(&config.machine)),
             env,
-            config,
             peer: None,
             connect_at: 0,
             challenge_by: None,
@@ -124,6 +152,12 @@ impl<E: Env> Shell<E> {
             start_nonce: None,
             results: 0,
             connections: 0,
+            pool: None,
+            pool_connect_at: 0,
+            exchange: None,
+            authority: Authority::new(config.operator),
+            exchange_log: Vec::new(),
+            config,
             trace,
             trace_failed: None,
         }
@@ -201,7 +235,7 @@ impl<E: Env> Shell<E> {
     /// says why it does neither.
     fn start(&mut self, id: JobId) -> Result<(), String> {
         let (_, job) = self.assigned.clone().filter(|(assigned, _)| *assigned == id).ok_or("no such assignment")?;
-        let Some(goal) = self.blobs.iter().find(|(hash, _)| *hash == job.task_hash).map(|(_, b)| b.goal.clone()) else {
+        let Some(blob) = self.blobs.iter().find(|(hash, _)| *hash == job.task_hash).map(|(_, b)| b.clone()) else {
             self.pending = Some(Pending { id, by: self.after_silence() });
             self.ask_for_blob();
             return Ok(());
@@ -210,7 +244,15 @@ impl<E: Env> Shell<E> {
         let program = solver::words(&command).into_iter().next().ok_or("empty prover command")?;
         // The binary is hashed just before it starts and checked against
         // this Worker's Lock_File; the hash goes into the signed Result.
-        let (exe, binary_hash) = self.env.solver_binary(&program).map_err(|e| format!("{program}: {e}"))?;
+        let shared = (matches!(job.kind, JobKind::Prove) && job.sharing.is_some() && self.config.pool.is_some())
+            .then(|| self.config.sharing_solvers.as_ref())
+            .flatten()
+            .zip(std::path::Path::new(&program).file_name())
+            .and_then(|(dir, name)| self.env.solver_binary(&dir.join(name).to_string_lossy()).ok());
+        let (exe, binary_hash) = match shared {
+            Some(found) => found,
+            None => self.env.solver_binary(&program).map_err(|e| format!("{program}: {e}"))?,
+        };
         let name = job.prover.split_once('@').map_or(job.prover.as_str(), |(n, _)| n);
         if !self.config.pinned.iter().any(|(prover, hash)| prover == name && *hash == binary_hash) {
             return Err(format!("the binary of {} does not match the Lock_File", job.prover));
@@ -238,13 +280,100 @@ impl<E: Env> Shell<E> {
         // recomputes it from the signed Result.
         let velocity = self.config.velocities.get(&job.prover).copied().unwrap_or(1_000_000);
         let local_micros = calibration::scale(job.micros, velocity);
-        let mut spec = RunSpec::solver(command, goal, job.extension.clone(), local_micros);
+        let mut spec = RunSpec::solver(command, blob.goal.clone(), job.extension.clone(), local_micros);
         if job.kind == JobKind::Certify {
             spec.output_limit = dp_cert::PROOF_LIMIT as usize;
         }
+        // A Job that was submitted for the exchange of Lemmas gets a Lemma
+        // socket, where this Worker knows a Lemma_Pool (R3.1 criterion 1).
+        let sharing = job.sharing.clone().filter(|_| job.kind == JobKind::Prove && self.config.pool.is_some());
+        spec.channel = sharing.is_some();
+        self.end_exchange();
         self.env.start(id, &exe, &spec).map_err(|e| e.to_string())?;
+        if let Some(sharing) = sharing {
+            let exchange = JobExchange::new(&job, &sharing, &blob, &self.config.id, binary_hash, self.config.sharing);
+            let register = exchange.register();
+            self.exchange = Some(exchange);
+            self.to_pool(&register);
+        }
         self.current = Some(Current { id, job, binary_hash, velocity, local_micros });
         Ok(())
+    }
+
+    /// The Job's exchange ends with its solver: the Lemma_Pool is told
+    /// (R3.1 criterion 13), and what was held is gone.
+    fn end_exchange(&mut self) {
+        if let Some(exchange) = self.exchange.take() {
+            self.to_pool(&exchange.end());
+        }
+    }
+
+    /// Sends to the Lemma_Pool, if there is a connection. One that is gone
+    /// is made again while a Job with an exchange runs.
+    fn to_pool(&mut self, message: &Message) {
+        let Some(pool) = self.pool else { return };
+        if self.env.send(pool, message).is_none() {
+            self.pool = None;
+            self.pool_connect_at = self.env.now() + self.config.reconnect_micros;
+        }
+    }
+
+    /// Carries out what the exchange asks for. An import is in the
+    /// delivered set of the Job before it is written here (R3.1 criterion
+    /// 10). Without a connection to the Lemma_Pool an export goes nowhere,
+    /// and the Job runs on (criterion 9).
+    fn carry_out(&mut self, actions: Actions) {
+        for message in &actions.to_pool {
+            self.to_pool(message);
+        }
+        if let Some(run) = self.current.as_ref().map(|c| c.id) {
+            for message in &actions.to_solver {
+                self.env.channel_write(run, message);
+            }
+        }
+        for line in actions.log {
+            eprintln!("dp-worker: {}: {line}", self.config.id);
+            if self.exchange_log.len() >= KEPT_STEPS {
+                self.exchange_log.remove(0);
+            }
+            self.exchange_log.push(line);
+        }
+    }
+
+    /// The exchange of the Job that runs: what its solver exported since
+    /// the last turn, and the pending queue at this time.
+    fn exchange_turn(&mut self) {
+        let Some(run) = self.current.as_ref().map(|c| c.id) else { return };
+        if self.exchange.is_none() {
+            return;
+        }
+        let now = self.env.now();
+        for message in self.env.channel_read(run) {
+            let Some(exchange) = self.exchange.as_mut() else { return };
+            let actions = exchange.exported(message, &self.config.key, &self.authority, now);
+            self.carry_out(actions);
+        }
+        if let Some(exchange) = self.exchange.as_mut() {
+            let actions = exchange.tick(&self.authority, now);
+            self.carry_out(actions);
+        }
+    }
+
+    /// What the Lemma_Pool sent.
+    fn from_pool(&mut self, message: Message) {
+        let Message::PoolForward { job_id, lemma } = message else { return };
+        let now = self.env.now();
+        match self.exchange.as_mut() {
+            Some(exchange) => {
+                let actions = exchange.forwarded(&job_id, lemma, &self.authority, now);
+                self.carry_out(actions);
+            }
+            // R3.1 criterion 7: no Job with an exchange runs here.
+            None => self.carry_out(Actions {
+                log: vec![format!("{job_id}: a Lemma is discarded: the Job does not run here")],
+                ..Actions::default()
+            }),
+        }
     }
 
     fn step(&mut self, input: Input, ended: Option<RunEnd>) {
@@ -269,10 +398,15 @@ impl<E: Env> Shell<E> {
                     self.env.kill(job);
                     if self.current.as_ref().is_some_and(|c| c.id == job) {
                         self.current = None;
+                        self.end_exchange();
                     }
                 }
                 Effect::SendResult { job } => {
                     let (Some(current), Some(ended)) = (self.current.take(), ended.clone()) else { continue };
+                    // What was delivered to the solver, in the order of
+                    // delivery (R3.1 criterion 4).
+                    let imports = self.exchange.as_ref().map(|x| x.imports().to_vec()).unwrap_or_default();
+                    self.end_exchange();
                     if current.id != job {
                         continue;
                     }
@@ -305,8 +439,8 @@ impl<E: Env> Shell<E> {
                             / u128::from(current.velocity.max(1))) as u64,
                         velocity: current.velocity,
                         local_micros: current.local_micros,
-                        // The run imported nothing.
-                        imports_hash: hash::imports_hash(&[]),
+                        imports_hash: hash::imports_hash(&imports),
+                        imports,
                     };
                     let msg = Message::Result(SignedResult::sign(fields, &self.config.key));
                     self.send(&msg);
@@ -353,6 +487,12 @@ impl<E: Env> Shell<E> {
         match event {
             NetEvent::Connected(_) => {}
             NetEvent::Disconnected(peer) => {
+                // The Job runs on without the exchange until the
+                // Lemma_Pool is there again (R3.1 criterion 9).
+                if self.pool == Some(peer) {
+                    self.pool = None;
+                    self.pool_connect_at = now + self.config.reconnect_micros;
+                }
                 if self.peer == Some(peer) {
                     self.peer = None;
                     self.challenge_by = None;
@@ -361,11 +501,25 @@ impl<E: Env> Shell<E> {
                 }
             }
             NetEvent::Message(peer, msg, message) => {
+                if self.pool == Some(peer) {
+                    return self.from_pool(message);
+                }
                 if self.peer != Some(peer) {
                     return;
                 }
                 self.trace.received(&self.env, peer, msg, &message);
                 match message {
+                    // The Worker registry and the revocations count with
+                    // the operator's signature; the Coordinator merely
+                    // passes them on.
+                    Message::Registry(registry) => {
+                        self.authority.registry_arrived(&registry);
+                        self.step(Input::Heartbeat { now, msg }, None);
+                    }
+                    Message::Revocation(revocation) => {
+                        self.authority.revocation_arrived(&revocation);
+                        self.step(Input::Heartbeat { now, msg }, None);
+                    }
                     // The hello answers the challenge of this connection.
                     Message::Challenge { nonce } if self.challenge_by.is_some() => {
                         self.challenge_by = None;
@@ -426,9 +580,26 @@ impl<E: Env> Shell<E> {
                 Err(_) => self.connect_at = now + self.config.reconnect_micros,
             }
         }
+        // The Lemma_Pool is needed while a Job with an exchange runs.
+        if let (None, Some(address), true) = (self.pool, self.config.pool.clone(), self.exchange.is_some()) {
+            if now >= self.pool_connect_at {
+                match self.env.connect(&address, POOL_CONNECT_LIMIT) {
+                    Ok(pool) => {
+                        self.pool = Some(pool);
+                        // On every new connection: the Lemma_Pool may have
+                        // started again (R3.1 criterion 12).
+                        if let Some(register) = self.exchange.as_ref().map(JobExchange::register) {
+                            self.to_pool(&register);
+                        }
+                    }
+                    Err(_) => self.pool_connect_at = now + self.config.reconnect_micros,
+                }
+            }
+        }
         if let Some(event) = self.env.poll(wait) {
             self.handle(event);
         }
+        self.exchange_turn();
         for (run, ended) in self.env.finished()? {
             let now = self.env.now();
             self.step(Input::SolverExit { now, job: run }, Some(ended));

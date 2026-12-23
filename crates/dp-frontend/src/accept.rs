@@ -111,6 +111,11 @@ impl Authority {
         &self.revoked
     }
 
+    /// The registry in use; without one nobody is registered.
+    pub fn registry(&self) -> Registry {
+        self.registry.clone().unwrap_or(Registry { version: 0, workers: Vec::new() })
+    }
+
     /// The version of the registry in use.
     pub fn version(&self) -> Option<u64> {
         self.registry.as_ref().map(|registry| registry.version)
@@ -127,9 +132,9 @@ impl Authority {
 }
 
 /// The import-set hash that a Result carries is the hash of the imports
-/// that it lists (R1.3 criterion 7). A Result lists none.
+/// that it lists (R1.3 criterion 7).
 fn imports_consistent(signed: &SignedResult) -> bool {
-    signed.fields.imports_hash == hash::imports_hash(&[])
+    signed.fields.imports_hash == hash::imports_hash(&signed.fields.imports)
 }
 
 /// The facts of a Result that the Coordinator forwarded. `submitted`: it
@@ -217,6 +222,7 @@ mod tests {
             velocity: 1_000_000,
             reference_micros: 5,
             local_micros: 5,
+            imports: Vec::new(),
             imports_hash: hash::imports_hash(&[]),
         }
     }

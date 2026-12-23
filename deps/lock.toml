@@ -45,6 +45,28 @@ hash = "sha256:2c413ac988586ea446b2791dc793357e18e903e716bc32d0671f6d55bac0ee87"
 upstream = { tag = "cvc4-1.8", rebuild_hashes = [] }
 
 [[tool]]
+name = "cvc5-sharing"
+version = "1.4.1"
+kind = "sharing-solver"
+prover = "cvc5"
+patches = ["patches/cvc5/0001-lemma-channel.patch"]
+
+[[tool.platform]]
+platform = "aarch64-darwin"
+hash = "sha256:527d0376889deea1c3d393314fd84e40e71b0f3098e47a9624e9e93612156891"
+
+[[tool]]
+name = "z3-sharing"
+version = "5.3.2"
+kind = "sharing-solver"
+prover = "z3"
+patches = ["patches/z3/0001-lemma-channel.patch"]
+
+[[tool.platform]]
+platform = "aarch64-darwin"
+hash = "sha256:a95270c0d0c4c2527280c2f896ef0a2285bb1b7656f90b50a069edcac5ccb75d"
+
+[[tool]]
 name = "ethos"
 version = "c7d3db90"
 kind = "checker"
@@ -152,4 +174,4 @@ kind = "library"
 
 [[tool.platform]]
 platform = "aarch64-darwin"
-hash = "sha256:6cef92e4171513e119d080d7a2c7cb32b4cd2a9bb5229fef83b151c75fdcb33b"
+hash = "sha256:4b6e609fbc80929ac596ff0583e9decdb093089e9911560aadd6ae1c99292058"

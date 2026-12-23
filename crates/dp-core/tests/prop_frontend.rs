@@ -37,6 +37,7 @@ fn config(local_jobs: u64, seeds: u64) -> Config {
         stop_on_invalid: false,
         unpatched: vec![UnpatchedSolver { prover: 1, version: 1, binary_hash: h(1) }],
         empty_imports_hash: h(0),
+        sharing: false,
     }
 }
 

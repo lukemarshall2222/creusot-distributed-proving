@@ -388,6 +388,7 @@ fn check_session(inputs: &[frontend::Input], racer: bool, certify: bool) -> Resu
         beat_period: u64::MAX, certify_all: false, fallback_unresolved: false, stop_on_invalid: false,
         unpatched: vec![dp_core::verdict::UnpatchedSolver { prover: 1, version: 1, binary_hash: h(1) }],
         empty_imports_hash: h(0),
+        sharing: false,
     });
     for input in inputs {
         let before = state.clone();

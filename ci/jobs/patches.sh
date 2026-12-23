@@ -1,7 +1,8 @@
 #!/bin/sh
 # ci/patches (R7.9): every patch under patches/ has its header, applies to
-# the pinned upstream version and builds, and the patched why3find passes
-# its harness against the unpatched one with real provers.
+# the pinned upstream version and builds, the patched why3find passes its
+# harness against the unpatched one with real provers, and the patched
+# solvers pass the harness of the Lemma channel against the unpatched ones.
 #
 # Run from the repository root inside `nix develop .#ci`.
 set -eu
@@ -18,6 +19,15 @@ z3=$(nix build .#z3 --no-link --print-out-paths | head -1)
 cvc5=$(nix build .#cvc5 --no-link --print-out-paths | head -1)
 why3=$(nix build .#why3 --no-link --print-out-paths | head -1)
 python=$(nix build .#python --no-link --print-out-paths)
+
+# The Sharing_Solvers: each speaks the solver channel over a real socket,
+# uses what arrives, and answers as the unpatched solver without it.
+cvc5_sharing=$(nix build .#cvc5-sharing --no-link --print-out-paths | head -1)
+z3_sharing=$(nix build .#z3-sharing --no-link --print-out-paths | head -1)
+"$python/bin/python3" patches/test/lemma_channel_harness.py \
+  --patched "$cvc5_sharing/bin/cvc5" --baseline "$cvc5/bin/cvc5"
+"$python/bin/python3" patches/test/lemma_channel_harness.py \
+  --patched "$z3_sharing/bin/z3" --baseline "$z3/bin/z3"
 
 project=$(mktemp -d)
 trap 'rm -rf "$project"' EXIT

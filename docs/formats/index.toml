@@ -192,3 +192,11 @@ codec = "crates/dp-formats/src/provenance.rs"
 roundtrip = "crates/dp-formats/tests/roundtrip.rs"
 fuzz = "fuzz/provenance/"
 size_limit = "4194304"
+
+[[format]]
+name = "solver-channel"
+grammar = "docs/formats/solver-channel.abnf"
+codec = "crates/dp-formats/src/solver_channel.rs"
+roundtrip = "crates/dp-formats/tests/roundtrip.rs"
+fuzz = "fuzz/solver_channel/"
+size_limit = "2097152"

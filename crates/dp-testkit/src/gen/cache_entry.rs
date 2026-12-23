@@ -45,6 +45,7 @@ pub fn origin() -> impl Strategy<Value = Origin> {
                     velocity: 1_000_000,
                     reference_micros: 9,
                     local_micros: 9,
+                    imports: Vec::new(),
                     imports_hash: Hash([5; 32]),
                 };
                 Origin::Worker(SignedResult::sign(fields, &SigningKey::from_bytes(&key)))

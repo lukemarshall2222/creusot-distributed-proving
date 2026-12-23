@@ -1,0 +1,10 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_new_Outcome": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_pending_release": { "prover": "alt-ergo", "time": 0.017 },
+      "vc_release": { "prover": "alt-ergo", "time": 0.011 }
+    }
+  }
+}

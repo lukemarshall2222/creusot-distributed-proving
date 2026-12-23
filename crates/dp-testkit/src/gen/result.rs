@@ -37,8 +37,8 @@ pub fn key() -> impl Strategy<Value = SigningKey> {
 /// the limits and the import-set hash are fixed here; `mutate` changes each
 /// of them.
 pub fn fields() -> impl Strategy<Value = ResultFields> {
-    (text(), any::<[u8; 32]>(), text(), any::<Option<u64>>(), any::<[u8; 32]>(), text(), (any::<Option<u32>>(), configuration()), any::<bool>(), blob(), any::<u64>())
-        .prop_map(|(job_id, task_hash, prover, seed, binary_hash, worker, (status, config), timed_out, output, elapsed_micros)| {
+    (text(), any::<[u8; 32]>(), text(), any::<Option<u64>>(), any::<[u8; 32]>(), text(), (any::<Option<u32>>(), configuration(), proptest::collection::vec(any::<[u8; 32]>().prop_map(Hash), 0..3)), any::<bool>(), blob(), any::<u64>())
+        .prop_map(|(job_id, task_hash, prover, seed, binary_hash, worker, (status, config, imports), timed_out, output, elapsed_micros)| {
             ResultFields {
                 result_id: Hash([4; 32]),
                 job_id,
@@ -57,13 +57,14 @@ pub fn fields() -> impl Strategy<Value = ResultFields> {
                 velocity: 1_000_000,
                 reference_micros: 7,
                 local_micros: 7,
+                imports,
                 imports_hash: Hash([3; 32]),
             }
         })
 }
 
 /// The number of fields that `mutate` can change: every signed field.
-pub const FIELDS: u8 = 22;
+pub const FIELDS: u8 = 23;
 
 /// One field of a Result changed: the field `which % FIELDS`.
 pub fn mutate(f: &ResultFields, which: u8) -> ResultFields {
@@ -90,6 +91,7 @@ pub fn mutate(f: &ResultFields, which: u8) -> ResultFields {
         18 => g.config.options.push(String::new()),
         19 => g.config.driver = Some(g.config.driver.map_or(String::new(), |d| d + "x")),
         20 => g.config.pipeline.push("x".into()),
+        21 => g.imports.push(Hash([9; 32])),
         _ => g.imports_hash.0[7] ^= 2,
     }
     g
@@ -182,6 +184,7 @@ pub fn arrival() -> impl Strategy<Value = Arrival> {
             velocity,
             reference_micros: MICROS + u64::from(!reference),
             local_micros: MICROS * velocity / 1_000_000 + u64::from(!limit),
+            imports: Vec::new(),
             imports_hash: if imports { hash::imports_hash(&[]) } else { Hash([3; 32]) },
         });
     let registries = prop::collection::vec(registry(), 1..4)
@@ -248,6 +251,7 @@ mod tests {
             velocity: 1,
             reference_micros: 1,
             local_micros: 1,
+            imports: Vec::new(),
             imports_hash: Hash([3; 32]),
         };
         let all: Vec<ResultFields> = (0..FIELDS).map(|which| mutate(&f, which)).collect();

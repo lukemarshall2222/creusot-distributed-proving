@@ -85,6 +85,7 @@
             cargo-mutants
             cpc-signature
             cvc5
+            cvc5-sharing
             ethos
             kani
             lean
@@ -96,6 +97,7 @@
             why3find
             why3find-dispatch
             z3
+            z3-sharing
             ;
         }
         # OCI images of the integration cluster (Linux only).
@@ -113,6 +115,11 @@
             # The pinned checker of certificates (R5.3). It is named by its
             # path so that no other `ethos` on PATH is taken for it.
             DP_ETHOS = "${pkgs.dp.ethos}/bin/ethos";
+
+            # The Sharing_Solvers of within-goal sharing (R3.1), for Workers
+            # that are started with `--sharing-solvers` and for the tests
+            # of the integration cluster.
+            DP_SHARING_SOLVERS = "${pkgs.dp.sharing-solvers}";
 
             # Creusot's wrapper puts unpatched why3find on PATH, as Creusot_CLI
             # needs without the backend option. The patched build has the same

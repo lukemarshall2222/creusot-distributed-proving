@@ -54,6 +54,8 @@ pub struct Options {
     /// The checker of certification, when certification is on.
     pub checker: Option<dp_cert::Checker>,
     pub certify_all: bool,
+    /// The within-goal sharing option (R3.1).
+    pub sharing: bool,
     /// The time limit of one checker run, when the configuration sets one,
     /// and the largest certificate taken, in bytes.
     pub check_limit: Option<Duration>,
@@ -178,6 +180,7 @@ pub fn load_with(
     });
     let registry = text("cluster.registry", "DP_REGISTRY", &file.cluster.registry)?;
     let operator_key = text("cluster.operator_key", "DP_OPERATOR_KEY", &file.cluster.operator_key)?;
+    let pool = text("cluster.pool", "DP_LEMMA_POOL", &file.cluster.pool)?;
     let default_jobs = std::thread::available_parallelism().map_or(1, |n| n.get() as u64 / 2).max(1);
     let jobs = pick(source, "local.jobs", "DP_JOBS", |t| t.parse().ok(), file.local.jobs, default_jobs)?;
     let seeds =
@@ -347,12 +350,14 @@ pub fn load_with(
     let within = pick(source, "sharing.within_goal", "DP_SHARING_WITHIN_GOAL", |t| t.parse().ok(), file.sharing.within_goal, false)?;
     let cross = pick(source, "sharing.cross_goal", "DP_SHARING_CROSS_GOAL", |t| t.parse().ok(), file.sharing.cross_goal, false)?;
 
-    let micros = |s: f64| (s * 1e6) as u64;
+    // To the nearest microsecond: 16.124 seconds are 16124000 of them.
+    let micros = |s: f64| (s * 1e6).round() as u64;
     let parsed_address = address.as_ref().and_then(|a| cluster_address(&a.value));
     let settings = Settings {
         cluster: address.is_some(),
         address_ok: parsed_address.is_some(),
         registry_given: registry.is_some() && operator_key.is_some(),
+        pool_given: pool.is_some(),
         local_jobs: jobs.value,
         seeds: seeds.value,
         portfolio: chosen.len() as u64,
@@ -417,8 +422,12 @@ pub fn load_with(
                 format!("{} with {}: cross-goal sharing needs within-goal sharing", cross.shown, within.shown)
             }
             ConfigError::SharingNotBuilt => {
-                format!("{}: sharing is not part of this build; the option cannot be on", within.shown)
+                format!("{}: cross-goal sharing is not part of this build; the option cannot be on", cross.shown)
             }
+            ConfigError::SharingWithoutPool => format!(
+                "{}: within-goal sharing needs the cluster option and cluster.pool (DP_LEMMA_POOL), the Lemma_Pool",
+                within.shown
+            ),
         });
     }
 
@@ -433,7 +442,7 @@ pub fn load_with(
             let bytes = files.read_file(&path).map_err(|e| format!("{}: {e}", registry.shown))?;
             let registry =
                 Registry::verify(&bytes, &verification, dp_formats::limits::WORKER_REGISTRY).map_err(|e| format!("{}: {e}", registry.shown))?;
-            Some(Cluster { address, registry, operator: verification })
+            Some(Cluster { address, registry, operator: verification, pool: pool.map(|p| p.value) })
         }
         _ => None,
     };
@@ -467,8 +476,11 @@ pub fn load_with(
         jobs: jobs.value as usize,
         cluster,
         job_margin: Duration::from_secs_f64(margin.value),
-        silence_limit: Duration::from_secs_f64(silence.value),
-        beat_period: Duration::from_secs_f64(beat.value),
+        // In whole microseconds, as the rule of the heartbeat margin read
+        // them: a value below one microsecond is no limit there, and is
+        // none here.
+        silence_limit: Duration::from_micros(micros(silence.value)),
+        beat_period: Duration::from_micros(micros(beat.value)),
         connect_limit: Duration::from_secs_f64(connect.value),
         goal_limit: Duration::from_secs_f64(goal_limit.value),
         portfolio_seeds: seeds.value,
@@ -486,6 +498,7 @@ pub fn load_with(
         fast_budget: fast_given.then(|| Duration::from_secs_f64(fast.value)),
         checker: if certify.value { checker } else { None },
         certify_all: certify_all.value,
+        sharing: within.value,
         cert_limits: (
             Duration::from_secs_f64(proof_deadline.value),
             Duration::from_secs_f64(label_deadline.value),

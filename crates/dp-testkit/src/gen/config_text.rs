@@ -35,6 +35,7 @@ pub fn valid_settings() -> impl Strategy<Value = Settings> {
                     cluster,
                     address_ok: true,
                     registry_given: true,
+                    pool_given: true,
                     local_jobs,
                     seeds: if cluster { seeds } else { 1 },
                     portfolio,
@@ -51,8 +52,9 @@ pub fn valid_settings() -> impl Strategy<Value = Settings> {
                     trace_keep: trace.1,
                     fast_budget_given: fast.0,
                     fast_budget: fast.1,
-                    // Sharing is not built: no valid configuration has it.
-                    within_goal_sharing: false,
+                    // Within-goal sharing goes with a Cluster that has a
+                    // Lemma_Pool; cross-goal sharing is not built.
+                    within_goal_sharing: cluster && fast.1 % 2 == 0,
                     cross_goal_sharing: false,
                 }
             },
@@ -84,8 +86,8 @@ pub fn broken_settings() -> impl Strategy<Value = Settings> {
             12 => (s.certify, s.certify_all) = (false, true),
             13 => s.proof_megabytes = if n % 2 == 0 { 0 } else { MAX_PROOF_MEGABYTES + 1 + n % 100 },
             14 => (s.fast_budget_given, s.fast_budget) = (true, 0),
-            15 => s.cross_goal_sharing = true,
-            16 => (s.within_goal_sharing, s.cross_goal_sharing) = (true, n % 2 == 0),
+            15 => (s.cross_goal_sharing, s.within_goal_sharing) = (true, n % 2 == 0),
+            16 => (s.within_goal_sharing, s.pool_given) = (true, false),
             _ => {
                 if n % 2 == 0 {
                     (s.check_limit_given, s.check_limit) = (true, 0)
@@ -130,7 +132,10 @@ fn seconds() -> impl Strategy<Value = f64> {
 pub fn project_config() -> impl Strategy<Value = ProjectConfig> {
     let opt_bool = || prop::option::of(any::<bool>());
     let cluster = (
-        prop::option::of((name(), 1u16..=u16::MAX).prop_map(|(host, port)| format!("tcp://{host}:{port}"))),
+        (
+            prop::option::of((name(), 1u16..=u16::MAX).prop_map(|(host, port)| format!("tcp://{host}:{port}"))),
+            prop::option::of((name(), 1u16..=u16::MAX).prop_map(|(host, port)| format!("{host}:{port}"))),
+        ),
         prop::option::of(name()),
         prop::option::of("[0-9a-f]{64}"),
         prop::option::of(0u64..100),
@@ -139,11 +144,12 @@ pub fn project_config() -> impl Strategy<Value = ProjectConfig> {
         (prop::option::of(seconds()), prop::option::of(seconds())),
         prop::option::of(prop_oneof![Just(Fallback::Local), Just(Fallback::Unresolved)]),
     )
-        .prop_map(|(address, registry, operator_key, portfolio_seeds, job_margin_seconds, (silence_seconds, beat_seconds), (connect_seconds, goal_seconds), fallback)| {
+        .prop_map(|((address, pool), registry, operator_key, portfolio_seeds, job_margin_seconds, (silence_seconds, beat_seconds), (connect_seconds, goal_seconds), fallback)| {
             ClusterOptions {
                 address,
                 registry,
                 operator_key,
+                pool,
                 portfolio_seeds,
                 job_margin_seconds,
                 silence_seconds,

@@ -31,11 +31,12 @@ fn wrong(s: &Settings, error: ConfigError) -> bool {
         ConfigError::TraceRetention => s.trace_bounded && s.trace_keep == 0,
         ConfigError::FastPassBudget => s.fast_budget_given && s.fast_budget == 0,
         ConfigError::CrossGoalWithoutWithinGoal => s.cross_goal_sharing && !s.within_goal_sharing,
-        ConfigError::SharingNotBuilt => s.within_goal_sharing,
+        ConfigError::SharingNotBuilt => s.cross_goal_sharing,
+        ConfigError::SharingWithoutPool => s.within_goal_sharing && !(s.cluster && s.pool_given),
     }
 }
 
-const ERRORS: [ConfigError; 16] = [
+const ERRORS: [ConfigError; 17] = [
     ConfigError::ClusterAddress,
     ConfigError::ClusterRegistry,
     ConfigError::LocalJobs,
@@ -52,6 +53,7 @@ const ERRORS: [ConfigError; 16] = [
     ConfigError::FastPassBudget,
     ConfigError::CrossGoalWithoutWithinGoal,
     ConfigError::SharingNotBuilt,
+    ConfigError::SharingWithoutPool,
 ];
 
 proptest! {
@@ -82,7 +84,16 @@ proptest! {
         beat in prop_oneof![0u64..1_000, any::<u64>()],
         cluster in any::<bool>(),
     ) {
-        let s = Settings { cluster, seeds: 1, portfolio: 0, fast_remote: false, silence_limit: silence, beat_period: beat, ..s };
+        let s = Settings {
+            cluster,
+            seeds: 1,
+            portfolio: 0,
+            fast_remote: false,
+            within_goal_sharing: false,
+            silence_limit: silence,
+            beat_period: beat,
+            ..s
+        };
         let fits = beat >= 1 && 2 * u128::from(beat) <= u128::from(silence);
         let result = validate_config(&s);
         if cluster {

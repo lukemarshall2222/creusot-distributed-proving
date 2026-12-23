@@ -26,6 +26,7 @@ cluster        = "[cluster]" *cluster-key
 cluster-key    = "address" "=" string                 ; cluster-address.abnf; DP_CLUSTER
                / "registry" "=" string                ; the operator-signed registry file; DP_REGISTRY
                / "operator_key" "=" string            ; 64 hexadecimal digits; DP_OPERATOR_KEY
+               / "pool" "=" string                    ; the Lemma_Pool, HOST:PORT; DP_LEMMA_POOL
                / "portfolio_seeds" "=" integer        ; 1 to 64; DP_PORTFOLIO_SEEDS
                / "job_margin_seconds" "=" time        ; DP_JOB_MARGIN_SECONDS
                / "silence_seconds" "=" time           ; DP_SILENCE_SECONDS

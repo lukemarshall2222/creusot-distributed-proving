@@ -3,7 +3,7 @@
   "proofs": {
     "Coma": {
       "vc_elim_Some": { "prover": "alt-ergo", "time": 0.014 },
-      "vc_end_certifications": { "prover": "alt-ergo", "time": 0.171 },
+      "vc_end_certifications": { "prover": "z3", "time": 0.034 },
       "vc_end_past": { "prover": "alt-ergo", "time": 0.017 },
       "vc_index_Vec_Call_Global": { "prover": "alt-ergo", "time": 0.013 },
       "vc_len_Call": { "prover": "alt-ergo", "time": 0.012 },

@@ -1,0 +1,33 @@
+; The solver channel (R3.1 criteria 1 and 10, R4.4 criteria 1 and 7): what a
+; Worker and the Sharing_Solver of one Job say to each other over the Job's
+; Lemma socket, a Unix socket whose path the solver finds in the
+; environment variable DP_SOLVER_CHANNEL. Codec:
+; crates/dp-formats/src/solver_channel.rs. An input is taken only if it is
+; the canonical print of what it says. The messages follow each other with
+; nothing between them.
+
+channel-message = export-lemma / export-hint / import-lemma / import-instance
+
+; From the solver. The texts are terms in the names of the Printed_Goal
+; that the solver runs on, without `let` (lemma-term.abnf reads them).
+export-lemma    = "(" %s"12:export-lemma" bytes ")"          ; a Lemma that the solver derived
+export-hint     = "(" %s"11:export-hint" bytes               ; the name of a quantified Assertion
+                      "(" *bytes ")" ")"                     ; the terms it was instantiated with
+
+; From the Worker, after admission (R3.1 criteria 6 and 10). The solver
+; assumes the formula.
+import-lemma    = "(" %s"12:import-lemma" bytes ")"          ; an admitted Lemma
+import-instance = "(" %s"15:import-instance" bytes ")"       ; the instance of an admitted Instantiation_Hint
+
+; The codec does not read a text: one that is no term is a message, and
+; the Worker drops what it cannot read (R4.1 criterion 19).
+
+; Shared rules. Every value is a canonical S-expression
+; (canonical-sexp.abnf): an atom is its length in decimal, a colon and
+; that many octets; a list has no whitespace between its items.
+
+bytes   = atom
+atom    = length ":" *OCTET           ; exactly <length> octets follow the colon
+length  = "0" / (%x31-39 *DIGIT)
+DIGIT   = %x30-39
+OCTET   = %x00-FF

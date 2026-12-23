@@ -102,6 +102,6 @@ fn known_base64_values() {
 
 #[test]
 fn an_unknown_label_is_rejected() {
-    let e = DpEntry { label: "proved".into(), replay: vec![], imports_hash: Hash([0; 32]), certificate: None, conflict: vec![], invalid: vec![] };
+    let e = DpEntry { label: "proved".into(), replay: vec![], imports: Vec::new(), imports_hash: Hash([0; 32]), certificate: None, conflict: vec![], invalid: vec![] };
     assert!(DpEntry::from_member(&e.to_member(), 1 << 20).is_err());
 }

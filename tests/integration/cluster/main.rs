@@ -470,6 +470,7 @@ mod faults;
 mod operator;
 mod peer;
 mod race;
+mod sharing;
 #[path = "../config/solver_configurations.rs"]
 mod solver_configurations;
 mod stored;

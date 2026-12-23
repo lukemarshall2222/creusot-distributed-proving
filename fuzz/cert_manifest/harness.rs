@@ -49,9 +49,15 @@ pub fn seeds() -> Vec<Vec<u8>> {
         driver: b"driver".to_vec(),
         prover: "cvc5@1.4.1".into(),
         check: dp_cert::CheckRecord::accepting(Hash([2; 32]), Hash([3; 32])),
+        provenance: Vec::new(),
     };
-    let content = certificate.store(&store, &mut dp_shell::store::write_dir_atomic).expect("a temporary store");
-    let manifest = fs::read(store.join(content.to_hex()).join("manifest")).expect("the manifest");
+    // And that of an entry with the records of an import closure.
+    let with_records = Certificate { provenance: vec![(Hash([4; 32]), b"(record)".to_vec())], ..certificate.clone() };
+    let mut out = Vec::new();
+    for certificate in [certificate, with_records] {
+        let content = certificate.store(&store, &mut dp_shell::store::write_dir_atomic).expect("a temporary store");
+        out.push(fs::read(store.join(content.to_hex()).join("manifest")).expect("the manifest"));
+    }
     let _ = fs::remove_dir_all(&store);
-    vec![manifest]
+    out
 }
