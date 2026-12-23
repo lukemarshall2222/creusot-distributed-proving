@@ -240,7 +240,7 @@
               },
               { "prover": "z3", "time": 0.008 },
               { "prover": "alt-ergo", "time": 0.038 },
-              { "prover": "alt-ergo", "time": 0.039 },
+              { "prover": "alt-ergo", "time": 0.206 },
               {
                 "tactic": "split_vc",
                 "children": [ { "prover": "alt-ergo", "time": 0.181 } ]

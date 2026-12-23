@@ -276,3 +276,16 @@ fn the_proof_file_and_the_member_of_a_goal() {
         assert_eq!(offset(&base64_encode(bytes)), at, "{}", String::from_utf8_lossy(bytes));
     }
 }
+
+/// R3.1 criteria 18 and 19: the provers that are Alt-Ergo, by the name
+/// that a Job carries.
+#[test]
+fn the_prover_names_of_alt_ergo() {
+    use dp_formats::cluster::names_alt_ergo;
+    for name in ["alt-ergo", "alt-ergo@", "alt-ergo@2.6.0", "Alt-Ergo", "Alt-Ergo@2.6.0"] {
+        assert!(names_alt_ergo(name), "{name}");
+    }
+    for name in ["cvc5", "cvc5@1.4.1", "z3@5.3.2", "", "@alt-ergo", "alt-ergo-fpa@2.6.0", "altergo", "stub@alt-ergo"] {
+        assert!(!names_alt_ergo(name), "{name}");
+    }
+}

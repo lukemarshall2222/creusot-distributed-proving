@@ -14,6 +14,67 @@ Requirements: R3.1, R7.7, R7.9
 Upstream: not yet submitted
 Base: https://github.com/cvc5/cvc5 tag cvc5-1.4.1
 ---
+diff --git a/include/cvc5/cvc5.h b/include/cvc5/cvc5.h
+--- a/include/cvc5/cvc5.h
++++ b/include/cvc5/cvc5.h
+@@ -3644,6 +3644,14 @@
+    */
+   virtual void notifyTheoryLemma(const Term& lemma);
+   /**
++   * Notify instantiation, called when the quantified formula `q` is
++   * instantiated.
++   * @param q The quantified formula.
++   * @param terms The terms for its variables, in their order.
++   */
++  virtual void notifyInstantiation(const Term& q,
++                                   const std::vector<Term>& terms);
++  /**
+    * Get the name of the plugin (for debugging).
+    * @return The name of the plugin.
+    */
+diff --git a/src/api/cpp/cvc5.cpp b/src/api/cpp/cvc5.cpp
+--- a/src/api/cpp/cvc5.cpp
++++ b/src/api/cpp/cvc5.cpp
+@@ -1122,6 +1122,13 @@
+     Term t = Term(d_nm, n);
+     return d_external.notifyTheoryLemma(t);
+   }
++  /** Notify instantiation method */
++  void notifyInstantiation(const internal::Node& q,
++                           const std::vector<internal::Node>& terms) override
++  {
++    d_external.notifyInstantiation(Term(d_nm, q),
++                                   Term::nodeVectorToTerms(d_nm, terms));
++  }
+   /** Get name */
+   std::string getName() override { return d_external.getName(); }
+ 
+@@ -5267,6 +5274,10 @@
+ std::vector<Term> Plugin::check() { return {}; }
+ void Plugin::notifySatClause(CVC5_UNUSED const Term& clause) {}
+ void Plugin::notifyTheoryLemma(CVC5_UNUSED const Term& lemma) {}
++void Plugin::notifyInstantiation(CVC5_UNUSED const Term& q,
++                                 CVC5_UNUSED const std::vector<Term>& terms)
++{
++}
+ 
+ /* -------------------------------------------------------------------------- */
+ /* TermManager                                                                */
+diff --git a/src/expr/plugin.h b/src/expr/plugin.h
+--- a/src/expr/plugin.h
++++ b/src/expr/plugin.h
+@@ -55,6 +55,11 @@
+    */
+   virtual void notifyTheoryLemma(const Node& lem) = 0;
+   /**
++   * Notify instantiation, called when the quantified formula q is
++   * instantiated with terms for its variables.
++   */
++  virtual void notifyInstantiation(const Node&, const std::vector<Node>&) {}
++  /**
+    * Get name of this plugin, for debugging.
+    * @return the name of the plugin.
+    */
 diff --git a/src/main/CMakeLists.txt b/src/main/CMakeLists.txt
 --- a/src/main/CMakeLists.txt
 +++ b/src/main/CMakeLists.txt
@@ -53,7 +114,7 @@ diff --git a/src/main/driver_unified.cpp b/src/main/driver_unified.cpp
 diff --git a/src/main/lemma_channel.cpp b/src/main/lemma_channel.cpp
 --- /dev/null
 +++ b/src/main/lemma_channel.cpp
-@@ -0,0 +1,265 @@
+@@ -0,0 +1,333 @@
 +/******************************************************************************
 + * This file is part of the cvc5 project.
 + *
@@ -133,7 +194,8 @@ diff --git a/src/main/lemma_channel.cpp b/src/main/lemma_channel.cpp
 +      d_fd(fd),
 +      d_calls(0),
 +      d_budget(s_burst),
-+      d_last(std::chrono::steady_clock::now())
++      d_last(std::chrono::steady_clock::now()),
++      d_scanned(false)
 +{
 +}
 +
@@ -148,18 +210,23 @@ diff --git a/src/main/lemma_channel.cpp b/src/main/lemma_channel.cpp
 +  }
 +}
 +
-+void LemmaChannel::send(const Term& t)
++bool LemmaChannel::allowed()
 +{
 +  if (d_fd < 0)
 +  {
-+    return;
++    return false;
 +  }
 +  std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
 +  d_budget = std::min(
 +      s_burst,
 +      d_budget + s_rate * std::chrono::duration<double>(now - d_last).count());
 +  d_last = now;
-+  if (d_budget < 1.0)
++  return d_budget >= 1.0;
++}
++
++void LemmaChannel::send(const Term& t)
++{
++  if (!allowed())
 +  {
 +    return;
 +  }
@@ -169,8 +236,11 @@ diff --git a/src/main/lemma_channel.cpp b/src/main/lemma_channel.cpp
 +    return;
 +  }
 +  d_budget -= 1.0;
-+  std::string msg =
-+      "(12:export-lemma" + std::to_string(text.size()) + ":" + text + ")";
++  write("(12:export-lemma" + std::to_string(text.size()) + ":" + text + ")");
++}
++
++void LemmaChannel::write(const std::string& msg)
++{
 +#ifdef MSG_NOSIGNAL
 +  const int flags = MSG_NOSIGNAL;
 +#else
@@ -190,7 +260,7 @@ diff --git a/src/main/lemma_channel.cpp b/src/main/lemma_channel.cpp
 +    }
 +    else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && done == 0)
 +    {
-+      // the peer is slow: this term is not sent
++      // the peer is slow: this message is not sent
 +      return;
 +    }
 +    else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
@@ -203,6 +273,65 @@ diff --git a/src/main/lemma_channel.cpp b/src/main/lemma_channel.cpp
 +      close();
 +      return;
 +    }
++  }
++}
++
++void LemmaChannel::notifyInstantiation(const Term& q,
++                                       const std::vector<Term>& terms)
++{
++  if (!allowed())
++  {
++    return;
++  }
++  try
++  {
++    if (!d_scanned)
++    {
++      d_scanned = true;
++      size_t k = 0;
++      for (const Term& a : d_solver->getAssertions())
++      {
++        if (a.getKind() == Kind::FORALL)
++        {
++          d_foralls.emplace_back(a[0], k);
++        }
++        k++;
++      }
++    }
++    // the assertion whose variables these are; with two of them, none
++    size_t found = 0, count = 0;
++    for (const std::pair<Term, size_t>& a : d_foralls)
++    {
++      if (a.first == q[0])
++      {
++        found = a.second;
++        count++;
++      }
++    }
++    if (count != 1 || q[0].getNumChildren() != terms.size())
++    {
++      return;
++    }
++    std::string name = std::to_string(found);
++    std::string list;
++    size_t size = 0;
++    for (const Term& t : terms)
++    {
++      std::string text = t.toString();
++      size += text.size();
++      list += std::to_string(text.size()) + ":" + text;
++    }
++    if (size > s_maxExport)
++    {
++      return;
++    }
++    d_budget -= 1.0;
++    write("(11:export-hint" + std::to_string(name.size()) + ":" + name + "("
++          + list + "))");
++  }
++  catch (std::exception& e)
++  {
++    // no hint
 +  }
 +}
 +
@@ -322,7 +451,7 @@ diff --git a/src/main/lemma_channel.cpp b/src/main/lemma_channel.cpp
 diff --git a/src/main/lemma_channel.h b/src/main/lemma_channel.h
 --- /dev/null
 +++ b/src/main/lemma_channel.h
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,93 @@
 +/******************************************************************************
 + * This file is part of the cvc5 project.
 + *
@@ -373,6 +502,13 @@ diff --git a/src/main/lemma_channel.h b/src/main/lemma_channel.h
 +  std::vector<Term> check() override;
 +  void notifySatClause(const Term& clause) override;
 +  void notifyTheoryLemma(const Term& lemma) override;
++  /**
++   * Sends the terms as an Instantiation_Hint when q has the variables of
++   * exactly one quantified assertion of the input. The hint names the
++   * assertion by its number among the assertions, from 0.
++   */
++  void notifyInstantiation(const Term& q,
++                           const std::vector<Term>& terms) override;
 +  std::string getName() override { return "LemmaChannel"; }
 +
 + private:
@@ -381,6 +517,10 @@ diff --git a/src/main/lemma_channel.h b/src/main/lemma_channel.h
 +   * the last moments, or the socket is full.
 +   */
 +  void send(const Term& t);
++  /** Whether a message may be sent now: the socket is open and not busy. */
++  bool allowed();
++  /** Writes a message, or drops it when the socket is full. */
++  void write(const std::string& msg);
 +  /** Reads what has arrived into d_in, without waiting. */
 +  void receive();
 +  /** Takes one message off d_in; false when there is no whole one. */
@@ -397,8 +537,33 @@ diff --git a/src/main/lemma_channel.h b/src/main/lemma_channel.h
 +  /** The terms that may be sent now, and when that was last computed. */
 +  double d_budget;
 +  std::chrono::steady_clock::time_point d_last;
++  /** The variable lists of the quantified assertions, with their numbers. */
++  std::vector<std::pair<Term, size_t>> d_foralls;
++  bool d_scanned;
 +};
 +
 +}  // namespace cvc5::main
 +
 +#endif /* CVC5__MAIN__LEMMA_CHANNEL_H */
+diff --git a/src/theory/quantifiers/instantiate.cpp b/src/theory/quantifiers/instantiate.cpp
+--- a/src/theory/quantifiers/instantiate.cpp
++++ b/src/theory/quantifiers/instantiate.cpp
+@@ -13,6 +13,7 @@
+ #include "theory/quantifiers/instantiate.h"
+ 
+ #include "expr/node_algorithm.h"
++#include "expr/plugin.h"
+ #include "options/base_options.h"
+ #include "options/quantifiers_options.h"
+ #include "options/smt_options.h"
+@@ -355,6 +356,10 @@
+   ill->d_list.push_back(body);
+   // add to temporary debug statistics (# inst on this round)
+   d_instDebugTemp[q]++;
++  for (Plugin* plugin : d_env.getPlugins())
++  {
++    plugin->notifyInstantiation(q, terms);
++  }
+   if (TraceIsOn("inst"))
+   {
+     Trace("inst") << "*** Instantiate [" << id << "] " << q << " with "

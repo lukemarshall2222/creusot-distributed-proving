@@ -487,10 +487,29 @@ function = "canonical_check"
 requirement = "R7.10"
 reason = "the check is dp_formats::canonical_check::check, in the crate of the codecs (crates/dp-formats/src/canonical_check.rs); dp-core has no codec and no function of this name"
 
+# The Canonicalizer of R4.1 is `dp_canon::canonicalize`: it reads the text
+# of a Printed_Goal with the SMT-LIB script grammar of its crate
+# (`crates/dp-canon/src/canon.rs`). dp-core has no parser and no function
+# of this name; what it decides with the names is `admit` and `readmit`.
+[[missing]]
+function = "canonicalize"
+requirement = "R4.1"
+reason = "the function is dp_canon::canonicalize, in the crate of the Canonicalizer (crates/dp-canon/src/canon.rs), which reads the text of a Printed_Goal; dp-core has no parser and no function of this name"
+
 [[function]]
 path = "forward::forward_ok"
 kind = "decision"
 decides = "whether a Lemma of one Job may be forwarded to another Job of its Goal_Version (R3.1 criterion 3)"
+
+[[function]]
+path = "forward::import_mark"
+kind = "decision"
+decides = "whether a Job is submitted with the import mark: never a Job of Alt-Ergo (R3.1 criteria 2 and 18)"
+
+[[function]]
+path = "forward::exchanges"
+kind = "decision"
+decides = "whether a Worker runs a Job with the exchange of Lemmas: never a Job of Alt-Ergo (R3.1 criterion 19)"
 
 [[function]]
 path = "pool::registered"

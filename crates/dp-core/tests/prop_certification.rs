@@ -561,7 +561,7 @@ fn awaiting() -> State {
         version: 1,
         binary_hash: h(1),
     };
-    let evidence = frontend::Evidence { fields, local_task_hash: h(7), task_count: 1, binary_mismatch: false };
+    let evidence = frontend::Evidence { fields, local_task_hash: h(7), task_count: 1, binary_mismatch: false, unmarked: false };
     for input in [
         Input::SessionStart { now: 0, cluster: false },
         Input::GoalAnnounced { now: 0, goal: 5 },
@@ -607,7 +607,7 @@ fn reported(now: u64, seed: u64) -> Input {
         rid: 9,
         seed,
         prover: 1,
-        evidence: frontend::Evidence { fields, local_task_hash: h(7), task_count: 1, binary_mismatch: false },
+        evidence: frontend::Evidence { fields, local_task_hash: h(7), task_count: 1, binary_mismatch: false, unmarked: false },
         signature_valid: true,
         registered: true,
         revoked: false,

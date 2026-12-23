@@ -50,6 +50,10 @@ name = "certify_all_on_off"
 path = "certify_all_on_off/main.rs"
 
 [[test]]
+name = "sharing_on_off"
+path = "sharing_on_off/main.rs"
+
+[[test]]
 name = "canon_lean_vs_rust"
 path = "canon_lean_vs_rust/main.rs"
 

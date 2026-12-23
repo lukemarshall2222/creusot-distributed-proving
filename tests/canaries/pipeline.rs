@@ -212,7 +212,7 @@ fn a_proof_of_one_task_of_a_pipeline_canary_is_discarded() {
                         },
                         local_task_hash: core_hash(local),
                         task_count,
-                        binary_mismatch: false,
+                        binary_mismatch: false, unmarked: false,
                     };
                     let ctx = Context {
                         certify_all: false,

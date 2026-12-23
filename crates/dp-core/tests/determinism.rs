@@ -490,7 +490,7 @@ type Call = fn(&mut Rng) -> String;
 const CALLS: u64 = 300;
 
 /// Every function of the registry, by its path there.
-const FUNCTIONS: [(&str, Call); 107] = [
+const FUNCTIONS: [(&str, Call); 109] = [
     ("verdict::ends_job", |r| format!("{:?}", verdict::ends_job(remote(r)))),
     ("verdict::registry_in_use", |r| {
         let held: Vec<verdict::HeldRegistry> =
@@ -763,6 +763,7 @@ const FUNCTIONS: [(&str, Call); 107] = [
             local_task_hash: hash(r),
             task_count: r.below(3),
             binary_mismatch: r.below(5) == 0,
+            unmarked: false,
         };
         let facts = if r.flag() { Some(remote(r)) } else { None };
         format!("{:?}", frontend::decide(evidence, &context(r), facts))
@@ -869,6 +870,8 @@ const FUNCTIONS: [(&str, Call); 107] = [
         out
     }),
     ("forward::forward_ok", |r| format!("{:?}", forward::forward_ok(&pool_registration(r), &pool_registration(r)))),
+    ("forward::import_mark", |r| format!("{:?}", forward::import_mark(r.flag(), r.flag(), r.flag()))),
+    ("forward::exchanges", |r| format!("{:?}", forward::exchanges(r.flag(), r.flag()))),
     ("pool::registered", |r| format!("{:?}", pool::registered(&pool_state(r).jobs, r.below(5)))),
     ("pool::quota", |r| format!("{:?}", pool::quota(&pool_state(r).items, r.below(2), r.below(2), r.below(4)))),
     ("pool::judge", |r| format!("{:?}", pool::judge(&pool_state(r), &pool_received(r)))),

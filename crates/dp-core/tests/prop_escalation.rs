@@ -431,7 +431,7 @@ fn fast_proof(answer: ProverAnswer) -> frontend::Evidence {
         version: 1,
         binary_hash: h(1),
     };
-    frontend::Evidence { fields, local_task_hash: h(7), task_count: 1, binary_mismatch: false }
+    frontend::Evidence { fields, local_task_hash: h(7), task_count: 1, binary_mismatch: false, unmarked: false }
 }
 
 const CHECKED: CheckFacts = CheckFacts {

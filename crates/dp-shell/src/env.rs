@@ -118,8 +118,9 @@ pub trait Env: Files {
     fn channel_read(&mut self, _run: u64) -> Vec<ChannelMessage> {
         Vec::new()
     }
-    /// Writes an import message to the Lemma socket of a run. `false`: the
-    /// run has no socket, or its solver does not read it.
+    /// Writes an import message to the Lemma socket of a run; a message for
+    /// a solver that has not opened its socket yet waits for it. `false`:
+    /// the run has no socket, or its solver does not read it.
     fn channel_write(&mut self, _run: u64, _message: &ChannelMessage) -> bool {
         false
     }
@@ -133,8 +134,10 @@ struct Channel {
     stream: Option<UnixStream>,
     /// What the solver wrote and is no whole message yet.
     read: Vec<u8>,
-    /// What the solver did not take yet.
+    /// What the solver did not take yet, also from before it connected.
     unsent: Vec<u8>,
+    /// The socket was closed: nothing is kept for the solver any more.
+    closed: bool,
 }
 
 /// How much may wait for a solver that does not read its socket; with more,
@@ -146,12 +149,12 @@ impl Channel {
         let _ = fs::remove_file(&path);
         let listener = UnixListener::bind(&path)?;
         listener.set_nonblocking(true)?;
-        Ok(Channel { path, listener, stream: None, read: Vec::new(), unsent: Vec::new() })
+        Ok(Channel { path, listener, stream: None, read: Vec::new(), unsent: Vec::new(), closed: false })
     }
 
     /// The solver's connection, if it made one. The first one counts.
     fn stream(&mut self) -> Option<&mut UnixStream> {
-        if self.stream.is_none() {
+        if self.stream.is_none() && !self.closed {
             if let Ok((stream, _)) = self.listener.accept() {
                 if stream.set_nonblocking(true).is_ok() {
                     self.stream = Some(stream);
@@ -163,6 +166,7 @@ impl Channel {
 
     /// The solver gets nothing more, and nothing more of it is read.
     fn close(&mut self) {
+        self.closed = true;
         self.stream = None;
         self.read.clear();
         self.unsent.clear();
@@ -171,7 +175,15 @@ impl Channel {
     }
 
     fn flush(&mut self) {
-        let Some(stream) = self.stream.as_mut() else { return };
+        self.stream();
+        let Some(stream) = self.stream.as_mut() else {
+            // The solver has not connected: what is for it waits, up to
+            // the same limit.
+            if self.unsent.len() > CHANNEL_BACKLOG {
+                self.close();
+            }
+            return;
+        };
         let mut failed = false;
         while !self.unsent.is_empty() {
             match stream.write(&self.unsent) {
@@ -244,12 +256,14 @@ impl Channel {
     }
 
     fn write(&mut self, message: &ChannelMessage) -> bool {
-        if self.stream().is_none() {
+        if self.closed {
             return false;
         }
+        // A solver that has not connected yet gets it when it does: an
+        // import may arrive while the solver starts.
         self.unsent.extend_from_slice(&message.print());
         self.flush();
-        self.stream.is_some()
+        !self.closed
     }
 }
 
@@ -562,5 +576,57 @@ impl Files for OsEnv {
 
     fn append_file(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         OsFiles.append_file(path, bytes)
+    }
+}
+
+#[cfg(test)]
+mod channel_tests {
+    use super::*;
+
+    fn socket(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("dp-ch-{}-{name}", std::process::id()))
+    }
+
+    fn import(text: &[u8]) -> ChannelMessage {
+        ChannelMessage::ImportLemma { text: text.to_vec() }
+    }
+
+    /// R3.1 criterion 10: what is in the delivered set of a Job is written
+    /// to its solver, also when it came while the solver was starting.
+    #[test]
+    fn an_import_from_before_the_solver_connected_is_written_when_it_does() {
+        let path = socket("early");
+        let mut channel = Channel::open(path.clone()).unwrap();
+        assert!(channel.write(&import(b"false")), "an import for a solver that starts is refused");
+        assert!(channel.write(&import(b"(> x 2)")));
+        let mut solver = UnixStream::connect(&path).unwrap();
+        // The Worker reads the socket at each of its turns.
+        assert!(channel.read().is_empty());
+        let wanted = [import(b"false").print(), import(b"(> x 2)").print()].concat();
+        let mut got = vec![0u8; wanted.len()];
+        solver.read_exact(&mut got).unwrap();
+        assert_eq!(got, wanted);
+        // And what comes after goes out at once.
+        assert!(channel.write(&import(b"true")));
+        let mut next = vec![0u8; import(b"true").print().len()];
+        solver.read_exact(&mut next).unwrap();
+        assert_eq!(next, import(b"true").print());
+    }
+
+    /// A solver that never opens its socket holds no more than the backlog,
+    /// and a closed socket takes nothing.
+    #[test]
+    fn what_waits_for_a_solver_that_never_connects_is_bounded() {
+        let path = socket("never");
+        let mut channel = Channel::open(path.clone()).unwrap();
+        let big = import(&vec![b'a'; limits::SOLVER_CHANNEL / 2]);
+        let mut taken = 0;
+        while channel.write(&big) {
+            taken += 1;
+            assert!(taken <= 64, "the backlog has no limit");
+        }
+        assert!(taken >= 1);
+        assert!(!channel.write(&import(b"false")));
+        assert!(UnixStream::connect(&path).is_err(), "a closed socket still takes a solver");
     }
 }

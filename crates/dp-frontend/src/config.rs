@@ -181,6 +181,16 @@ pub fn load_with(
     let registry = text("cluster.registry", "DP_REGISTRY", &file.cluster.registry)?;
     let operator_key = text("cluster.operator_key", "DP_OPERATOR_KEY", &file.cluster.operator_key)?;
     let pool = text("cluster.pool", "DP_LEMMA_POOL", &file.cluster.pool)?;
+    // The Lemma_Pool is named as the Workers name it: HOST:PORT. Another
+    // form would only show when a Result with imports is to be certified.
+    if let Some(pool) = &pool {
+        let host_port = pool.value.rsplit_once(':').is_some_and(|(host, port)| {
+            !host.is_empty() && !host.contains('/') && port.parse::<u16>().is_ok_and(|p| p > 0)
+        });
+        if !host_port {
+            return Err(format!("{}: not a Lemma_Pool address HOST:PORT", pool.shown));
+        }
+    }
     let default_jobs = std::thread::available_parallelism().map_or(1, |n| n.get() as u64 / 2).max(1);
     let jobs = pick(source, "local.jobs", "DP_JOBS", |t| t.parse().ok(), file.local.jobs, default_jobs)?;
     let seeds =

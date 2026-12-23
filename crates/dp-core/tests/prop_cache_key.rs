@@ -478,7 +478,7 @@ fn stored_proof(prover: u64) -> frontend::Evidence {
         version: 1,
         binary_hash: h(1),
     };
-    frontend::Evidence { fields, local_task_hash: h(7), task_count: 1, binary_mismatch: false }
+    frontend::Evidence { fields, local_task_hash: h(7), task_count: 1, binary_mismatch: false, unmarked: false }
 }
 
 /// The call 9 on the Goal 5, at the lookup of its run description, and

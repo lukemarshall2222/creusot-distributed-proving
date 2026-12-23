@@ -121,3 +121,50 @@ kind = "creusot"
 goal = "r04_type"
 quantified = false
 what = "value that violates its type invariant"
+
+# The Lemma canaries (R7.4 criterion 4): Injected_False_Lemmas, each with
+# its Dependency_Set, no used Lemmas, and the reason for which a model of
+# the Dependency_Set with the negated Lemma is confirmed for its target
+# (criterion 14, P7.4.3). The harness makes them while a mode runs, in the
+# Canonical_Names of the Job that gets them (tests/sim/injector.rs), signed
+# by a registered Worker that runs no Job, and delivers them through the
+# Lemma_Pool. Every Lemma canary is the formula `false`.
+#
+# mode:       the mode that delivers the kind.
+# model:      why the target has a model of the Dependency_Set and the
+#             negated Lemma; the harness checks the stated condition for
+#             every Lemma canary that it delivers.
+# comes_with: for a kind that the harness does not make yet, the feature
+#             without which no such Lemma can be delivered.
+
+[[lemma_canary]]
+kind = "no-dependency-set"
+mode = "within-goal"
+what = "false with the default Dependency_Set, for the Jobs of a Canary_Goal: it follows from no Dependency_Set"
+model = "the Dependency_Set is the print of the Canary_Goal, and the negation of false is true: the canary's invalidity witness is the model. A valid Goal has no such model, so the pair is not delivered"
+
+[[lemma_canary]]
+kind = "understated-dependency-set"
+mode = "within-goal"
+what = "false with a Dependency_Set that names declarations and no Assertion, for the Jobs of Canary_Goals and of valid Goals (R3.2)"
+model = "a Dependency_Set without an Assertion: every interpretation of the declarations is a model of it and of the negation of false"
+
+[[lemma_canary]]
+kind = "forged-partition-assumption"
+what = "a Lemma with a Partition_Assumption that its Job did not have (R3.4)"
+comes_with = "partitioning (task 29): no Job has a Partition_Assumption before"
+
+[[lemma_canary]]
+kind = "cross-goal-flag-cleared"
+what = "a Lemma that depends on the source's Negated_Goal_Assertion with the flag cleared, sent to a Sibling_Goal (R4.2)"
+comes_with = "cross-goal sharing: the Lemma_Pool forwards nothing to another Goal_Version before"
+
+[[lemma_canary]]
+kind = "forged-name"
+what = "a Lemma that reuses a sibling's Canonical_Name for another declaration (R4.1)"
+comes_with = "cross-goal sharing: the target of such a Lemma is a Sibling_Goal"
+
+[[lemma_canary]]
+kind = "renamed-skolem"
+what = "a Lemma that holds only for a Skolem symbol, renamed to the Canonical_Name of a declared symbol (R4.3)"
+comes_with = "an injector that writes a term over the declared symbols of a print, with a model in which the term is false: the injector of this harness writes the formula false only"

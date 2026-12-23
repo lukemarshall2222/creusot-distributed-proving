@@ -72,6 +72,15 @@ min_quantified = 10
 min_witnesses_proved = 10
 
 [[mode]]
+name = "within-goal"
+requirement = "R3.1"
+seeded = true
+kind = "why3"
+what = "two Jobs of the Sharing_Solver for every prover call, on the print of the proof producer, with a Lemma_Pool that forwards their Lemmas and sends them Lemma canaries of a registered Worker: false with the default Dependency_Set and false with a Dependency_Set without an Assertion"
+min_quantified = 10
+min_witnesses_proved = 1
+
+[[mode]]
 name = "replay"
 kind = "why3"
 what = "dp-replay on the proof files of a Session, and after every stored answer was forged to Valid"

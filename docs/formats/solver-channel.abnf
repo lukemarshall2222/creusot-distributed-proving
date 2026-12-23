@@ -13,6 +13,9 @@ channel-message = export-lemma / export-hint / import-lemma / import-instance
 export-lemma    = "(" %s"12:export-lemma" bytes ")"          ; a Lemma that the solver derived
 export-hint     = "(" %s"11:export-hint" bytes               ; the name of a quantified Assertion
                       "(" *bytes ")" ")"                     ; the terms it was instantiated with
+; The name of an Assertion is its number among the `assert` commands of the
+; Printed_Goal, from 0, in decimal. The terms stand for the variables that
+; the Assertion's outermost quantifier binds, in the order it binds them.
 
 ; From the Worker, after admission (R3.1 criteria 6 and 10). The solver
 ; assumes the formula.

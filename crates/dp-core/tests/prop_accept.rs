@@ -127,7 +127,7 @@ proptest! {
             r.binary_hash = h(9);
         }
         let ctx = context(7, count);
-        let evidence = Evidence { fields: r, local_task_hash: ctx.local_task_hash, task_count: count, binary_mismatch: false };
+        let evidence = Evidence { fields: r, local_task_hash: ctx.local_task_hash, task_count: count, binary_mismatch: false, unmarked: false };
         let remote_facts = remote.then(|| facts(bits));
         let acceptance = match remote_facts {
             Some(f) => accept_remote(r, &ctx, f),

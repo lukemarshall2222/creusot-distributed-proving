@@ -156,6 +156,9 @@ pub enum Happened {
 /// The hash of every simulated solver binary.
 pub const BINARY_HASH: Hash = Hash([0xb1; 32]);
 
+/// What a lying node does with a message to a node (`World::lies`).
+pub type Lie = Box<dyn FnMut(Node, &Message) -> Option<Message>>;
+
 pub struct World {
     now: u64,
     rng: u64,
@@ -178,6 +181,12 @@ pub struct World {
     /// hash is not the hash of what the Result lists: registered and
     /// authentic, and still not to be believed (R1.3 criterion 7).
     pub import_liars: BTreeMap<Node, [u8; 32]>,
+    /// Nodes that send what they like in place of a message: the function
+    /// is given the node that the message goes to and the message, and
+    /// answers with what is sent instead, or with `None` for the message as
+    /// it is. The log has the message that the node's program wrote under
+    /// `Sent`, and what arrived under `Read`.
+    pub lies: BTreeMap<Node, Lie>,
     /// Nodes whose proof producer prints a proof of another problem: a
     /// well-formed certificate that the checker does not accept.
     pub wrong_proofs: BTreeSet<Node>,
@@ -217,6 +226,7 @@ impl World {
             velocity: BTreeMap::new(),
             forging: BTreeSet::new(),
             import_liars: BTreeMap::new(),
+            lies: BTreeMap::new(),
             wrong_proofs: BTreeSet::new(),
             trusting_checkers: BTreeSet::new(),
             checker_micros: 2_000,
@@ -397,7 +407,14 @@ impl Env for SimEnv {
             w.lost += 1;
             return Some(id);
         }
+        // The function is out of the world while it runs.
+        let lied = w.lies.remove(&self.node).and_then(|mut lie| {
+            let instead = lie(other, msg);
+            w.lies.insert(self.node, lie);
+            instead
+        });
         let msg = match msg {
+            _ if lied.is_some() => lied.expect("it is there"),
             Message::Result(signed) if w.forging.contains(&self.node) => {
                 let mut signed = signed.clone();
                 signed.fields.output = b"unsat\n".to_vec();

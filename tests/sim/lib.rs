@@ -32,6 +32,7 @@ use ed25519_dalek::SigningKey;
 
 pub mod adversary;
 pub mod checks;
+pub mod injector;
 pub mod sharing;
 pub mod traces;
 
@@ -40,6 +41,10 @@ pub const ADDRESS: &str = "coordinator";
 pub const PROVER: &str = "stub@";
 /// The second prover is also the proof producer of certification.
 pub const OTHER_PROVER: &str = "cvc5@";
+/// Alt-Ergo, which a project has only when its script calls it: the
+/// prover that takes no part in the exchange of Lemmas (R3.1 criteria 18
+/// and 19).
+pub const ALT_ERGO: &str = "alt-ergo@";
 
 /// Times of the simulated Cluster, in microseconds.
 pub const BEAT: u64 = 20_000;
@@ -243,8 +248,10 @@ impl Why3find for Scripted {
     }
 
     fn provers(&mut self) -> Result<Vec<ProverInfo>, BridgeError> {
+        let alt_ergo = self.script.iter().any(|c| c.prover == ALT_ERGO).then_some(ALT_ERGO);
         Ok([PROVER, OTHER_PROVER]
             .iter()
+            .chain(alt_ergo.iter())
             .map(|p| ProverInfo {
                 prover: p.to_string(),
                 digest: format!("driver-of-{p}"),
@@ -295,7 +302,7 @@ fn turn(session: &mut Session<SimEnv, Scripted>, dir: &std::path::Path) {
 }
 
 /// A Lock_File that pins the simulated solver binaries.
-fn lock(certify: bool, checker: bool) -> (LockFile, hash::Hash) {
+fn lock(certify: bool, checker: bool, alt_ergo: bool) -> (LockFile, hash::Hash) {
     let mut text = String::new();
     // With certification the solvers are pinned, but not as
     // Unpatched_Solvers, and the checker and its signature are pinned.
@@ -314,6 +321,15 @@ fn lock(certify: bool, checker: bool) -> (LockFile, hash::Hash) {
         let name = prover.trim_end_matches('@');
         text.push_str(&format!(
             "[[tool]]\nname = \"{name}\"\nversion = \"1\"\nkind = \"{kind}\"\nprover = \"{name}\"\n\n\
+             [[tool.platform]]\nplatform = \"{}\"\nhash = \"sha256:{}\"\nupstream = {{ tag = \"v1\", rebuild_hashes = [] }}\n\n",
+            current_platform(),
+            BINARY_HASH.to_hex()
+        ));
+    }
+    if alt_ergo {
+        // Never a Sharing_Solver (design decision D-18).
+        text.push_str(&format!(
+            "[[tool]]\nname = \"alt-ergo\"\nversion = \"1\"\nkind = \"unpatched-solver\"\nprover = \"alt-ergo\"\n\n\
              [[tool.platform]]\nplatform = \"{}\"\nhash = \"sha256:{}\"\nupstream = {{ tag = \"v1\", rebuild_hashes = [] }}\n\n",
             current_platform(),
             BINARY_HASH.to_hex()
@@ -646,7 +662,7 @@ impl Cluster {
         let mut traces = traces::Run::begin(traced, kept);
         let coordinator =
             Some(coordinator_shell(&world, &registry, Some(dir.join("coordinator.state")), traces.as_mut()));
-        let (lock, lock_hash) = lock(certify, certify || certify_all);
+        let (lock, lock_hash) = lock(certify, certify || certify_all, script.iter().any(|c| c.prover == ALT_ERGO));
         // Every member has options of its own, and every second one a
         // pipeline: the Jobs have to carry them.
         let members: Vec<session::Member> = portfolio

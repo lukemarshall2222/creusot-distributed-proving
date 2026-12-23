@@ -199,6 +199,14 @@ pub struct Job {
     pub sharing: Option<JobSharing>,
 }
 
+/// Whether a prover name (`name` or `name@version`) names Alt-Ergo, which
+/// takes no part in the exchange of Lemmas (R3.1 criteria 18 and 19, design
+/// decision D-18). The Front_End and the Worker both ask this function.
+pub fn names_alt_ergo(prover: &str) -> bool {
+    let name = prover.split_once('@').map_or(prover, |(name, _)| name);
+    name.eq_ignore_ascii_case("alt-ergo")
+}
+
 /// What a Job says for the exchange of Lemmas (R3.1 criteria 1 and 12). The
 /// Worker registers the Job at the Lemma_Pool with these and with what it
 /// computes itself from the Job's blob.

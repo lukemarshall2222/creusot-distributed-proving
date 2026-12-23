@@ -57,6 +57,7 @@ pub fn evidence() -> impl Strategy<Value = Evidence> {
                 local_task_hash: h(7),
                 task_count,
                 binary_mismatch,
+                unmarked: false,
             }
         })
 }

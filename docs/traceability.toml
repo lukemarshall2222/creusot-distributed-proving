@@ -841,7 +841,7 @@ jobs = ["sched/eval"]
 [[row]]
 req = "R3.2"
 class = "Soundness-critical"
-scope = "deferred"
+scope = "in scope"
 properties = [
     "P3.2.1",
     "P3.2.2",
@@ -1051,7 +1051,7 @@ jobs = [
 [[row]]
 req = "R3.4"
 class = "Soundness-critical"
-scope = "deferred"
+scope = "in scope"
 properties = [
     "P3.4.1",
     "P3.4.2",
@@ -1302,7 +1302,7 @@ jobs = [
 [[row]]
 req = "R4.1"
 class = "Soundness-critical"
-scope = "deferred"
+scope = "in scope"
 properties = [
     "P4.1.1",
     "P4.1.2",
@@ -2474,7 +2474,7 @@ jobs = [
 [[row]]
 req = "R7.1"
 class = "Soundness-critical"
-scope = "deferred"
+scope = "in scope"
 properties = [
     "P7.1.1",
     "P7.1.2",

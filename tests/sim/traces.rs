@@ -71,7 +71,7 @@ impl Run {
             std::fs::write(dir.join(path), trace).expect("a trace can be written");
         }
         let mut unmodelled = self.unmodelled.clone();
-        if !world.forging.is_empty() || !world.import_liars.is_empty() {
+        if !world.forging.is_empty() || !world.import_liars.is_empty() || !world.lies.is_empty() {
             unmodelled.push("a node changes the Results that it sends".to_string());
         }
         if !unmodelled.is_empty() {

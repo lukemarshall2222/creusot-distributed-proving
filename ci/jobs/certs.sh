@@ -7,4 +7,4 @@ set -eu
 . ci/jobs/common.sh
 registered tests/certs tests/certs/Cargo.toml
 cargo test -p dp-cert -p dp-certs-tests
-cargo test -p dp-integration --test certs_store_faults --test certs_real_tools
+cargo test -p dp-integration --test certs_store_faults --test certs_real_tools --test certs_lemmas

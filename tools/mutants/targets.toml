@@ -83,6 +83,16 @@ file = "crates/dp-core/src/admission.rs"
 # they find beside themselves; dp-frontend is among its test packages so
 # that the program is built.
 
+# `canonicalize`, which the Traceability_Table names for R4.1, is the
+# function of dp-canon; the crate is judged as a whole, as the function is
+# most of it. Its threshold is a working value that asks for nothing: the
+# crate has had no mutation run, and its first run sets the number as the
+# runs of 2026-12-11 set the others.
+[[crate]]
+name = "dp-canon"
+tests = ["dp-canon"]
+threshold = 0.0
+
 [[crate]]
 name = "dp-formats"
 tests = ["dp-formats", "dp-fuzz"]

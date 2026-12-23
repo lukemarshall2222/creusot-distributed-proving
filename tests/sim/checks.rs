@@ -376,6 +376,13 @@ impl Checks {
         check!(session.fell_back.is_none(), "P1.6.6: {} is submitted after the fallback", job.job_id);
         check!(job.job_id.starts_with(&session.id), "{} does not name its Session {}", job.job_id, session.id);
         check!(session.submitted.insert(job.job_id.clone()), "P1.6.7: {} is submitted twice", job.job_id);
+        // R3.1 criterion 18: no import mark on a Job of Alt-Ergo. This
+        // build submits such a Job without the exchange at all.
+        check!(
+            !dp_formats::cluster::names_alt_ergo(&job.prover) || job.sharing.is_none(),
+            "P3.1.15: {} is a Job of Alt-Ergo and is submitted for the exchange",
+            job.job_id
+        );
         // P1.1.1, P2.1.5: the Job is what the Session was to submit.
         let goal = job.goal.rsplit_once(".G").and_then(|(_, n)| n.parse::<u64>().ok());
         let Some(goal) = goal.filter(|g| self.expected.script.iter().any(|c| c.goal == *g)) else {

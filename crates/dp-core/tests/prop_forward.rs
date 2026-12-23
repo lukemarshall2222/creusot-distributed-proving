@@ -1,5 +1,5 @@
 // Feature: creusot-distributed-proving, Property 20: Lemmas flow only within their scope
-// P-ID: P3.1.2, P4.2.2, P3.1.10
+// P-ID: P3.1.2, P4.2.2, P3.1.10, P3.1.15
 
 //! The forwarding rule of the Lemma_Pool over generated Job registrations
 //! (R3.1 criteria 3 and 11 to 13): `forward_ok` is the function that
@@ -7,12 +7,17 @@
 //! forwards a stored Lemma to every registered Job that the rule allows and
 //! to no other; and nothing is forwarded to a Job after its end.
 //!
+//! Jobs of Alt-Ergo are outside (criteria 18 and 19, P3.1.15): whatever the
+//! within-goal sharing option says, such a Job has no import mark, its
+//! Worker runs it without the exchange, and so it is no registered Job:
+//! the Lemma_Pool forwards nothing to it and stores nothing from it.
+//!
 //! This is the forwarding part of Property 20. The parts about a Worker's
 //! deliveries come with the delivery handler, and the rule for
 //! Sibling_Goals with cross-goal sharing.
 
 use dp_core::{
-    forward::{forward_ok, Registration},
+    forward::{exchanges, forward_ok, import_mark, Registration},
     pool::{self, Config, Effect, Input, Kind, Received, State},
     trace::TlaAction,
 };
@@ -189,6 +194,84 @@ proptest! {
             let out = pool::step(state, item(id, a.job));
             prop_assert!(out.effects.iter().all(|e| !matches!(e, Effect::Forward { .. })), "{:?}", out.effects);
             state = out.state;
+        }
+    }
+
+    /// P3.1.15, the import mark: over every value of the within-goal
+    /// sharing option (enabled or not, the Solver_Configuration listed as
+    /// importing or not) a Job of Alt-Ergo has no import mark, and a Job
+    /// of another prover has the mark that the option gives it (R3.1
+    /// criteria 2 and 18).
+    #[test]
+    fn a_job_of_alt_ergo_has_no_import_mark(within_goal in any::<bool>(), listed in any::<bool>(), alt_ergo in any::<bool>()) {
+        let mark = import_mark(within_goal, listed, alt_ergo);
+        if alt_ergo {
+            prop_assert!(!mark);
+        } else {
+            prop_assert_eq!(mark, within_goal && listed);
+        }
+        // A Worker does not go by the submission: also a Job of Alt-Ergo
+        // that was submitted for the exchange runs without it.
+        prop_assert!(!exchanges(true, true) && !exchanges(mark, true));
+        prop_assert_eq!(exchanges(mark, alt_ergo), mark);
+    }
+
+    /// P3.1.15 for a Portfolio with Alt-Ergo: the Jobs of one Goal_Version
+    /// on one print, each of a prover that is Alt-Ergo or not, submitted
+    /// under a generated option value and run by Workers that follow
+    /// `exchanges`. Whatever items then reach the Lemma_Pool, also items
+    /// under the name of a Job of Alt-Ergo: nothing is forwarded to a Job
+    /// of Alt-Ergo, and nothing that names one as its source is stored or
+    /// forwarded.
+    #[test]
+    fn a_job_of_alt_ergo_takes_no_part(
+        within_goal in prop::bool::weighted(0.9),
+        portfolio in prop::collection::vec((any::<bool>(), prop::bool::weighted(0.8), any::<bool>()), 1..4),
+        items in prop::collection::vec((0u64..8, 0u64..4, any::<bool>()), 0..12),
+    ) {
+        let mut state = pool::restart(&CONFIG);
+        let mut alt_ergo_jobs = Vec::new();
+        for (job, (alt_ergo, listed, wrongly_submitted)) in portfolio.iter().enumerate() {
+            let job = job as u64;
+            let mark = import_mark(within_goal, *listed, *alt_ergo);
+            prop_assert!(!(*alt_ergo && mark));
+            if *alt_ergo {
+                alt_ergo_jobs.push(job);
+            }
+            // A Front_End that is wrong about criterion 18 submits the Job
+            // for the exchange all the same; the Worker still decides.
+            let shared = within_goal && (mark || *wrongly_submitted || !*alt_ergo);
+            if exchanges(shared, *alt_ergo) {
+                let registration = Registration {
+                    job,
+                    session: 0,
+                    goal_version: 0,
+                    base_task_hash: 0,
+                    driver: 0,
+                    pipeline: 0,
+                    group: None,
+                    import_mark: mark,
+                };
+                state = pool::step(state, Input::Register(registration)).state;
+            }
+        }
+        for job in &alt_ergo_jobs {
+            prop_assert!(registration_of(&state, *job).is_none(), "the Job {job} of Alt-Ergo is registered");
+        }
+        for (id, job, lemma) in items {
+            let kind = if lemma { Kind::Lemma } else { Kind::Hint };
+            let received = Received { id, kind, job, text_size: 10, size: 20, parsed: true, id_matches: true, content: id };
+            let out = pool::step(state, Input::Item(received));
+            state = out.state;
+            for effect in &out.effects {
+                if let Effect::Forward { to, .. } = effect {
+                    prop_assert!(!alt_ergo_jobs.contains(to), "{effect:?} goes to a Job of Alt-Ergo");
+                    prop_assert!(!alt_ergo_jobs.contains(&job), "{effect:?} is of a Job of Alt-Ergo");
+                }
+            }
+            if alt_ergo_jobs.contains(&job) {
+                prop_assert!(out.action != TlaAction::PoolStore, "an item of the Job {job} of Alt-Ergo is stored");
+            }
         }
     }
 }

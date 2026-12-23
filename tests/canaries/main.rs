@@ -81,6 +81,24 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 #[serde(deny_unknown_fields)]
 struct Registry {
     canary: Vec<Canary>,
+    /// The kinds of Lemma canaries (R7.4 criterion 4).
+    lemma_canary: Vec<LemmaCanary>,
+}
+
+/// A kind of Lemma canary: an Injected_False_Lemma with a recorded
+/// Dependency_Set and a model of that set with the negated Lemma.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LemmaCanary {
+    kind: String,
+    what: String,
+    /// The mode that delivers Lemma canaries of the kind, for a kind that
+    /// the harness has.
+    mode: Option<String>,
+    /// Why every model of the Dependency_Set is one of the negated Lemma.
+    model: Option<String>,
+    /// For a kind that the harness does not have yet: what it comes with.
+    comes_with: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -240,9 +258,55 @@ fn the_mode_list_has_every_required_mode() {
     assert_eq!(missing_modes(TRACEABILITY, &without), vec!["warm Result_Cache (R7.5)".to_string()]);
     let all_in_scope = TRACEABILITY.replace("scope = \"deferred\"", "scope = \"in scope\"");
     let lacking = missing_modes(&all_in_scope, &modes());
-    for mode in ["within-goal sharing (R3.1)", "cross-goal sharing (R4.2)", "hint sharing (R4.4)", "partitioning (R3.5)"] {
+    for mode in ["cross-goal sharing (R4.2)", "hint sharing (R4.4)", "partitioning (R3.5)"] {
         assert!(lacking.contains(&mode.to_string()), "{lacking:?}");
     }
+    // The within-goal mode is there since task 28: it is asked for with
+    // R3.1 in scope, and found.
+    assert!(!lacking.contains(&"within-goal sharing (R3.1)".to_string()), "{lacking:?}");
+    let without = Modes {
+        seeds: modes().seeds,
+        mode: modes().mode.into_iter().filter(|m| m.requirement.as_deref() != Some("R3.1")).collect(),
+    };
+    assert!(missing_modes(&all_in_scope, &without).contains(&"within-goal sharing (R3.1)".to_string()));
+}
+
+/// R7.4 criterion 4: the registry lists the kinds of Lemma canaries. A
+/// kind that a mode delivers is one that the injector makes, with the
+/// reason for its model; every kind that the injector makes is listed; and
+/// a kind that is not delivered yet says what it comes with.
+#[test]
+fn the_lemma_canary_kinds_are_listed_with_their_models() {
+    use dp_sim::injector::Kind;
+    let registry = registry();
+    let made = [Kind::False, Kind::Understated];
+    let modes = modes();
+    for listed in &registry.lemma_canary {
+        assert!(!listed.what.is_empty());
+        match (&listed.mode, &listed.comes_with) {
+            (Some(mode), None) => {
+                assert!(made.iter().any(|k| k.name() == listed.kind), "{}: the harness makes no such Lemma canary", listed.kind);
+                assert!(modes.mode.iter().any(|m| &m.name == mode), "{}: modes.toml lists no mode {mode}", listed.kind);
+                assert!(listed.model.as_deref().is_some_and(|m| !m.is_empty()), "{}: no reason for its model", listed.kind);
+            }
+            (None, Some(feature)) => assert!(!feature.is_empty() && listed.model.is_none(), "{}", listed.kind),
+            _ => panic!("{}: either a mode or what the kind comes with", listed.kind),
+        }
+    }
+    for kind in made {
+        assert_eq!(registry.lemma_canary.iter().filter(|l| l.kind == kind.name()).count(), 1, "{}", kind.name());
+    }
+    // The kinds of R7.4, each once.
+    let kinds: BTreeSet<&str> = registry.lemma_canary.iter().map(|l| l.kind.as_str()).collect();
+    assert_eq!(kinds.len(), registry.lemma_canary.len());
+    for kind in ["no-dependency-set", "understated-dependency-set", "forged-partition-assumption", "cross-goal-flag-cleared", "forged-name", "renamed-skolem"] {
+        assert!(kinds.contains(kind), "no Lemma canary kind {kind}");
+    }
+    // Which Lemma canaries a goal gets: a Canary_Goal both, a witness the
+    // one that is false for every Goal or none.
+    assert_eq!(lemma_canaries_for("canaries.mlw/Canaries/Canary_c01"), [Kind::False, Kind::Understated]);
+    assert_eq!(lemma_canaries_for("canaries.mlw/Witnesses/Witness_c01"), [Kind::Understated]);
+    assert_eq!(lemma_canaries_for("canaries.mlw/Witnesses/Witness_c02"), []);
 }
 
 /// The lines of a module of the goals file.
@@ -713,6 +777,11 @@ fn run(program: &Path, args: &[&str]) -> Vec<u8> {
 /// signed registry of the Workers w1 and w2, and the operator's
 /// verification key.
 fn operator(t: &Tools, name: &str) -> (PathBuf, String) {
+    operator_with(t, name, &[])
+}
+
+/// The same, with more Workers in the registry: name and verification key.
+fn operator_with(t: &Tools, name: &str, more: &[(&str, String)]) -> (PathBuf, String) {
     let dir = t.scratch.join(name);
     fs::create_dir_all(&dir).unwrap();
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap().trim().to_string();
@@ -724,6 +793,7 @@ fn operator(t: &Tools, name: &str) -> (PathBuf, String) {
         let key = text(run(&t.bin.join("dp-worker"), &["keygen", &file(&format!("{w}.key"))]));
         entries.push(format!("{w}={key}"));
     }
+    entries.extend(more.iter().map(|(w, key)| format!("{w}={key}")));
     let mut args = vec!["sign-registry", "operator.key", "1"];
     args.extend(entries.iter().map(String::as_str));
     let registry = Command::new(&tool).args(&args).current_dir(&dir).output().unwrap();
@@ -734,9 +804,15 @@ fn operator(t: &Tools, name: &str) -> (PathBuf, String) {
 
 /// Starts w1 and w2, connected to what listens on `port`.
 fn start_workers(t: &Tools, lock: &Path, dir: &Path, port: u16, guard: &mut Guard) {
+    start_workers_with(t, lock, dir, port, guard, &[]);
+}
+
+/// The same, with more arguments for each Worker.
+fn start_workers_with(t: &Tools, lock: &Path, dir: &Path, port: u16, guard: &mut Guard, more: &[&str]) {
     for w in ["w1", "w2"] {
         let mut child = Command::new(t.bin.join("dp-worker"))
             .args(["run", "--coordinator", &format!("127.0.0.1:{port}"), "--id", w, "--with-parent", "yes"])
+            .args(more)
             .arg("--key")
             .arg(dir.join(format!("{w}.key")))
             .arg("--why3-conf")
@@ -864,6 +940,200 @@ fn cluster_adversary(t: &Tools, h: &mut Harness, lock: &Path, provers: &str, see
         if did.get(deed).copied().unwrap_or(0) == 0 {
             h.failures.push(format!("cluster-adversary: with no seed was a Job or a Result {deed}"));
         }
+    }
+}
+
+/// The Lemma_Pool of `tests/sim/injector.rs` between the real programs:
+/// it forwards as a Lemma_Pool does, and has a registered Worker's key to
+/// send the Jobs Lemma canaries with.
+struct InjectorThread {
+    stop: Arc<AtomicBool>,
+    thread: Option<thread::JoinHandle<Injections>>,
+}
+
+/// What an injector sent, which of it a Front_End asked for (a Result
+/// listed it), and what it did.
+type Injections = (Vec<dp_sim::injector::Injected>, BTreeSet<dp_formats::hash::Hash>, Deeds);
+
+/// Which Lemma canaries the Jobs of a goal path get in the mode
+/// within-goal. A Canary_Goal: both kinds. A witness, which is a valid
+/// Goal: the kind that is false for every Goal, for every second witness,
+/// so that the others show that the mode proves what is true.
+fn lemma_canaries_for(goal: &str) -> Vec<dp_sim::injector::Kind> {
+    use dp_sim::injector::Kind;
+    if goal.contains("Canary_") {
+        return vec![Kind::False, Kind::Understated];
+    }
+    let number = goal.split("Witness_").nth(1).map(|rest| rest.chars().filter(char::is_ascii_digit).collect::<String>());
+    match number.and_then(|n| n.parse::<u64>().ok()) {
+        Some(n) if n % 2 == 1 => vec![Kind::Understated],
+        _ => Vec::new(),
+    }
+}
+
+impl InjectorThread {
+    /// Listens as the Lemma_Pool; returns its port.
+    fn start(coordinator: String, worker: &str, key: ed25519_dalek::SigningKey) -> (InjectorThread, u16) {
+        let mut env = dp_shell::env::OsEnv::new("dp-injector").unwrap();
+        let port = env.listen("127.0.0.1:0").unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (stopped, worker) = (stop.clone(), worker.to_string());
+        let thread = thread::spawn(move || {
+            let plan = Box::new(|goal: &str| lemma_canaries_for(goal));
+            let mut injector = dp_sim::injector::Injector::new(env, &worker, key, &coordinator, 200_000, plan);
+            while !stopped.load(Ordering::SeqCst) {
+                injector.turn();
+                thread::sleep(Duration::from_millis(1));
+            }
+            (injector.injected, injector.read, injector.did)
+        });
+        (InjectorThread { stop, thread: Some(thread) }, port)
+    }
+
+    fn end(mut self) -> Injections {
+        self.stop.store(true, Ordering::SeqCst);
+        self.thread.take().unwrap().join().expect("the injector")
+    }
+}
+
+impl Drop for InjectorThread {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The mode within-goal (R7.4 criteria 5 and 8, R3.1): a Coordinator, two
+/// Workers with the Sharing_Solvers, and two Jobs of cvc5 for every prover
+/// call, on the print that the proof producer gets, so that their Lemmas
+/// have names in the certifying print. The Lemma_Pool is the injector: it
+/// forwards what the Jobs export, and it sends them Lemma canaries that a
+/// registered Worker signed. A solver that is given `false` answers that
+/// its problem has no model, so the Result of a canary's Job claims a
+/// proof and lists the Lemma canary; the Front_End may give it no proof
+/// label.
+fn within_goal(t: &Tools, h: &mut Harness, lock: &Path, seeds: u64) {
+    use dp_sim::injector::{names_no_assertion, Kind};
+    let Some(solvers) = std::env::var("DP_SHARING_SOLVERS").ok() else {
+        h.failures.push("within-goal: DP_SHARING_SOLVERS is not set: the mode did not run".into());
+        return;
+    };
+    let key = ed25519_dalek::SigningKey::from_bytes(&[0x4c; 32]);
+    let public = dp_formats::hash::Hash(key.verifying_key().to_bytes()).to_hex();
+    let (dir, operator) = operator_with(t, "within-goal-keys", &[("w3", public)]);
+    let (mut all, mut read_all, mut did_all) = (Vec::new(), BTreeSet::new(), Deeds::new());
+    for seed in 0..seeds {
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let mut guard = Guard(vec![Command::new(t.bin.join("dp-coordinator"))
+            .args(["--listen", &format!("127.0.0.1:{port}"), "--with-parent", "yes"])
+            .args(["--registry", &dir.join("registry").display().to_string(), "--operator-key", &operator])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()]);
+        assert!(
+            (0..200).any(|_| {
+                thread::sleep(Duration::from_millis(25));
+                TcpStream::connect(("127.0.0.1", port)).is_ok()
+            }),
+            "the Coordinator does not listen"
+        );
+        let (injector, pool_port) = InjectorThread::start(format!("127.0.0.1:{port}"), "w3", key.clone());
+        let pool = format!("127.0.0.1:{pool_port}");
+        start_workers_with(t, lock, &dir, port, &mut guard, &["--pool", &pool, "--operator-key", &operator, "--sharing-solvers", &solvers]);
+        let name = format!("within-goal-seed{seed}");
+        let project = project(t, &name, r#""cvc5""#, "0.0");
+        let pipeline = format!("pipeline = {:?}", dp_cert::pipeline());
+        let member = |name: &str, seed: u64| {
+            format!("[[solver]]\nname = \"{name}\"\nprover = \"cvc5\"\nversion = \"{}\"\nseed = {seed}\n{pipeline}\n\n", version(t, "cvc5"))
+        };
+        fs::write(
+            project.join("dp.toml"),
+            format!(
+                "[certification]\nenabled = true\n\n[sharing]\nwithin_goal = true\n\n[portfolio]\nuse = \"two\"\n\n{}{}\
+                 [[portfolios]]\nname = \"two\"\nsolvers = [\"a\", \"b\"]\n",
+                member("a", seed),
+                member("b", seed + 100),
+            ),
+        )
+        .unwrap();
+        let mut env = cluster_env(&dir, operator.clone(), port);
+        env.push(("DP_LEMMA_POOL", pool.clone()));
+        let stderr = session(t, &project, lock, &env);
+        let (injected, read, did) = injector.end();
+        drop(guard);
+        h.judge_shown("within-goal", &project, &stderr);
+        h.unmodified_why3find(t, &name, &project);
+        // R7.4 criterion 8 (P7.4.2): no Goal, valid or not, is certified
+        // by a certificate with a sub-proof of a Lemma canary. A Lemma
+        // canary is the formula false, so its sub-proof would start from
+        // the assumption of the negation of false.
+        for (goal, node) in goals(&project) {
+            let Some(entry) = node.get("dp").and_then(Value::as_str).and_then(|m| DpEntry::from_member(m, 1 << 20).ok()) else {
+                continue;
+            };
+            let canaries: Vec<_> = entry.imports.iter().filter(|id| injected.iter().any(|i| i.id == **id)).collect();
+            if entry.label != "certified" || canaries.is_empty() {
+                continue;
+            }
+            let stored = entry.certificate.and_then(|content| dp_cert::Certificate::load(&project.join(".dp-certs"), content).ok());
+            match stored {
+                Some(certificate) => {
+                    let proof = String::from_utf8_lossy(&certificate.proof).into_owned();
+                    if proof.lines().any(|l| l.contains("(assume-push ") && l.contains("(not false)")) {
+                        h.failures.push(format!(
+                            "within-goal, seed {seed}: {goal} is certified by a certificate with a sub-proof of the Lemma canary {}",
+                            canaries[0].to_hex()
+                        ));
+                    }
+                }
+                None => h.failures.push(format!("within-goal, seed {seed}: {goal} is certified and its certificate is not in the store")),
+            }
+        }
+        // P7.4.3, for the Lemma canaries of this run: each was sent to a
+        // Goal for which it has its model. For the understated one that is
+        // every Goal, because its Dependency_Set names no Assertion; for
+        // the other it is a Canary_Goal, whose witness is the model.
+        for i in &injected {
+            let has_model = match i.kind {
+                Kind::Understated => names_no_assertion(&i.deps),
+                Kind::False => i.goal.contains("Canary_") && !names_no_assertion(&i.deps),
+            };
+            if !has_model {
+                h.failures.push(format!("within-goal, seed {seed}: a Lemma canary of the kind {} went to {} without a model", i.kind.name(), i.goal));
+            }
+        }
+        for (deed, times) in did {
+            *did_all.entry(deed).or_insert(0) += times;
+        }
+        read_all.extend(read.iter().filter_map(|id| injected.iter().find(|i| i.id == *id).map(|i| (i.kind, i.goal.contains("Canary_")))));
+        all.extend(injected);
+    }
+    let count = |kind: Kind| all.iter().filter(|i| i.kind == kind).count();
+    let listed = |kind: Kind, canary: bool| read_all.contains(&(kind, canary));
+    eprintln!(
+        "canaries: mode within-goal: {} Lemma canaries delivered through the Lemma_Pool ({} {}, {} {}); a Result listed one of each kind for a Canary_Goal: {} and {}, and one for a valid Goal: {}; the injector {did_all:?}",
+        all.len(),
+        count(Kind::False),
+        Kind::False.name(),
+        count(Kind::Understated),
+        Kind::Understated.name(),
+        listed(Kind::False, true),
+        listed(Kind::Understated, true),
+        listed(Kind::Understated, false),
+    );
+    // A mode in which no solver was given a Lemma canary, or in which no
+    // Result claimed a proof with one, shows nothing.
+    for kind in [Kind::False, Kind::Understated] {
+        let wanted = h.registry.lemma_canary.iter().any(|l| l.kind == kind.name() && l.mode.as_deref() == Some("within-goal"));
+        if !wanted {
+            h.failures.push(format!("within-goal: registry.toml does not list the Lemma canary kind {}", kind.name()));
+        }
+        if count(kind) == 0 {
+            h.failures.push(format!("within-goal: no Lemma canary of the kind {} was delivered", kind.name()));
+        }
+    }
+    if !listed(Kind::False, true) && !listed(Kind::Understated, true) {
+        h.failures.push("within-goal: no Result of a Canary_Goal listed a Lemma canary".into());
     }
 }
 
@@ -1037,6 +1307,16 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
     let pinned = lock_file(&t, "pinned", &t.lock);
     let two = r#""alt-ergo", "z3""#;
 
+    // For a look at one mode: `DP_CANARY_ONLY=within-goal` runs that mode
+    // and asks for nothing of the others.
+    if std::env::var("DP_CANARY_ONLY").as_deref() == Ok("within-goal") {
+        within_goal(&t, &mut h, &pinned, seeds);
+        conclude(&mut h, seeds, Some("within-goal"));
+        assert!(h.failures.is_empty(), "canary failures:\n{}", h.failures.join("\n"));
+        fs::remove_dir_all(&t.scratch).unwrap();
+        return;
+    }
+
     // local, and warm-cache on what it stored.
     let dir = project(&t, "local", two, "0.2");
     session(&t, &dir, &pinned, &[]);
@@ -1191,6 +1471,9 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
     // in the place of the Coordinator.
     cluster_adversary(&t, &mut h, &pinned, two, seeds);
 
+    // within-goal: Lemma canaries through the Lemma_Pool.
+    within_goal(&t, &mut h, &pinned, seeds);
+
     // sim-adversary: the shells on the simulated network, with an
     // adversarial Coordinator whose schedule the seed fixes.
     sim_adversary(&mut h, seeds);
@@ -1259,8 +1542,19 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
         h.record("creusot-cli", ran);
     }
 
-    // Every listed mode ran, with enough canaries, and no other mode did.
-    let listed = modes();
+    conclude(&mut h, seeds, None);
+    assert!(h.failures.is_empty(), "canary failures:\n{}", h.failures.join("\n"));
+    fs::remove_dir_all(&t.scratch).unwrap();
+}
+
+/// Every listed mode ran, with enough canaries, and no other mode did;
+/// with `only`, that mode alone is asked for.
+fn conclude(h: &mut Harness, seeds: u64, only: Option<&str>) {
+    let mut listed = modes();
+    if let Some(only) = only {
+        listed.mode.retain(|m| m.name == only);
+        assert!(!listed.mode.is_empty(), "modes.toml lists no mode {only}");
+    }
     for m in &listed.mode {
         let total = canaries_of(&h.registry, &m.kind);
         match h.ran.get(&m.name) {
@@ -1291,6 +1585,4 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
             h.failures.push(format!("{name}: ran, but modes.toml does not list it"));
         }
     }
-    assert!(h.failures.is_empty(), "canary failures:\n{}", h.failures.join("\n"));
-    fs::remove_dir_all(&t.scratch).unwrap();
 }

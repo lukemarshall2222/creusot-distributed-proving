@@ -310,6 +310,10 @@ pub struct Evidence {
     /// The local solver binary differed from the Lock_File when it was
     /// started (R7.7 criterion 7); false for a Result from a Worker.
     pub binary_mismatch: bool,
+    /// The run is that of a Job that the Front_End submits without the
+    /// import mark also where within-goal sharing is on: a Job of Alt-Ergo
+    /// (R3.1 criterion 18).
+    pub unmarked: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, DeepModel)]
@@ -691,11 +695,12 @@ pub enum Decision {
 
 /// The context of a run, as `label` reads it. `job`: the run is that of a
 /// Job, which carries the import mark where within-goal sharing is on,
-/// whatever its Result lists (R3.1 criterion 5).
+/// whatever its Result lists (R3.1 criterion 5), unless it is a Job that
+/// is submitted without the mark (R3.1 criterion 18).
 fn context(config: Config, evidence: Evidence, job: bool) -> Context {
     Context {
         certify_all: config.certify_all,
-        import_mark: config.sharing && job,
+        import_mark: crate::forward::import_mark(config.sharing, job, evidence.unmarked),
         local_task_hash: evidence.local_task_hash,
         task_count: evidence.task_count,
         empty_imports_hash: config.empty_imports_hash,

@@ -1,5 +1,5 @@
 // Feature: creusot-distributed-proving, Property 9: Every Escalated_Goal gets a Verdict in bounded time
-// P-ID: P3.1.10, P3.1.11, P3.1.7
+// P-ID: P3.1.10, P3.1.11, P3.1.7, P3.1.15
 
 //! Forwarding by the Lemma_Pool, and the faults of the Lemma_Pool.
 //!
@@ -15,10 +15,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dp_formats::cluster::Message;
+use dp_formats::cluster::{names_alt_ergo, JobKind, JobSharing, Message};
 use dp_sim::{
     sharing::{problem, Exchange, LEMMAS},
-    Call, Cluster, PoolSetup, Reply, Setup, POOL, PROVER, WORKERS,
+    Call, Cluster, PoolSetup, Reply, Setup, ALT_ERGO, COORDINATOR, FRONT_END, OTHER_PROVER, POOL, PROVER, WORKERS,
 };
 use dp_testkit::sim::{Faults, Happened, World};
 use proptest::prelude::*;
@@ -231,6 +231,96 @@ fn apply(cluster: &mut Cluster, faults: &[(u64, PoolFault)]) {
             PoolFault::Isolate => cluster.world.borrow_mut().isolate(POOL),
             PoolFault::Heal => cluster.world.borrow_mut().heal(POOL),
         }
+    }
+}
+
+/// R3.1 criteria 18 and 19 (P3.1.15): a Portfolio of Alt-Ergo and another
+/// prover, two Jobs of each, with within-goal sharing. The Jobs of
+/// Alt-Ergo are submitted without the import mark, their Workers register
+/// none of them and send the Lemma_Pool nothing of them, though their
+/// scripted solvers have Lemmas to export as the others have; nothing is
+/// forwarded to them; and they race all the same. It is the same when the
+/// Coordinator assigns them as Jobs with the exchange: the Worker decides
+/// by the prover.
+#[test]
+fn the_jobs_of_alt_ergo_take_no_part_in_the_exchange() {
+    for lying_coordinator in [false, true] {
+        let text = problem("unsat", RUN, &[(2_000, 0, None), (9_000, 1, None)]);
+        let script = vec![Call { at: START, goal: 0, prover: ALT_ERGO.into(), text: text.clone(), micros: 200_000 }];
+        let setup = Setup {
+            portfolio: vec![ALT_ERGO.into(), ALT_ERGO.into(), OTHER_PROVER.into(), OTHER_PROVER.into()],
+            offered: vec![PROVER.into(), OTHER_PROVER.into(), ALT_ERGO.into()],
+            other_prints: [(0, text)].into(),
+            ..setup()
+        };
+        let mut cluster = Cluster::with(7, Faults::none(), 4, 0, script, setup);
+        if lying_coordinator {
+            cluster.unmodelled("the Coordinator assigns Jobs of Alt-Ergo with the exchange");
+            let mut known: Option<JobSharing> = None;
+            cluster.world.borrow_mut().lies.insert(
+                COORDINATOR,
+                Box::new(move |_, message| {
+                    let Message::Assign { job, local_micros, velocity } = message else { return None };
+                    if let Some(sharing) = &job.sharing {
+                        known = Some(sharing.clone());
+                    }
+                    if !names_alt_ergo(&job.prover) || job.sharing.is_some() {
+                        return None;
+                    }
+                    let mut job = job.clone();
+                    job.sharing = Some(JobSharing {
+                        session: known.as_ref().map_or_else(|| "s".to_string(), |s| s.session.clone()),
+                        base_task_hash: job.task_hash,
+                        group: None,
+                        import: true,
+                    });
+                    Some(Message::Assign { job, local_micros: *local_micros, velocity: *velocity })
+                }),
+            );
+        }
+        cluster.let_why3find_end();
+        cluster.run_to_end(2_000_000);
+        assert!(cluster.session_ended(), "the Session has not ended");
+        cluster.check().expect("checks");
+        assert_eq!(cluster.answer(0).map(|a| a.0), Some(Reply::Valid));
+        let world = cluster.world.borrow();
+        let (mut of_alt_ergo, mut others, mut ran) = (BTreeSet::new(), BTreeSet::new(), 0);
+        for (_, what) in &world.log {
+            match what {
+                Happened::Sent { node, message: Message::Submit(job), .. } if *node == FRONT_END && job.kind == JobKind::Prove => {
+                    if names_alt_ergo(&job.prover) {
+                        assert!(job.sharing.is_none(), "{} has the import mark", job.job_id);
+                        of_alt_ergo.insert(job.job_id.clone());
+                    } else {
+                        assert!(job.sharing.as_ref().is_some_and(|s| s.import), "{} has no import mark", job.job_id);
+                        others.insert(job.job_id.clone());
+                    }
+                }
+                Happened::Read { message: Message::Assign { job, .. }, .. } if names_alt_ergo(&job.prover) => {
+                    assert_eq!(job.sharing.is_some(), lying_coordinator);
+                    ran += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((of_alt_ergo.len(), others.len()), (2, 2));
+        assert!(ran >= 2, "the Jobs of Alt-Ergo race: {ran} assignments");
+        let exchange = Exchange::of(&world);
+        for (_, _, job, _) in &exchange.registrations {
+            assert!(!of_alt_ergo.contains(job), "{job} is registered at the Lemma_Pool");
+        }
+        assert!(exchange.registrations.iter().any(|(_, _, job, registration)| *registration && others.contains(job)));
+        for (_, _, lemma) in &exchange.sent {
+            let record = lemma.provenance(usize::MAX).expect("a record");
+            assert!(!of_alt_ergo.contains(&record.job), "a Lemma of {} went to the Lemma_Pool", record.job);
+        }
+        assert!(!exchange.sent.is_empty(), "the other Jobs export");
+        for (_, job, _) in &exchange.forwarded {
+            assert!(!of_alt_ergo.contains(job), "a Lemma was forwarded to {job}");
+        }
+        // What the solvers of the other two Jobs exported and were given,
+        // and nothing more: a solver of Alt-Ergo has no Lemma socket.
+        assert!(exchange.exported.len() <= 4, "{:?}", exchange.exported);
     }
 }
 

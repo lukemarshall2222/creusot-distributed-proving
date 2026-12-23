@@ -265,7 +265,7 @@ fn good() -> Evidence {
         },
         local_task_hash: h(7),
         task_count: 1,
-        binary_mismatch: false,
+        binary_mismatch: false, unmarked: false,
     }
 }
 

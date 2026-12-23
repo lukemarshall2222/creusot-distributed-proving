@@ -244,7 +244,14 @@ impl<E: Env> Shell<E> {
         let program = solver::words(&command).into_iter().next().ok_or("empty prover command")?;
         // The binary is hashed just before it starts and checked against
         // this Worker's Lock_File; the hash goes into the signed Result.
-        let shared = (matches!(job.kind, JobKind::Prove) && job.sharing.is_some() && self.config.pool.is_some())
+        // A Job of Alt-Ergo runs as a Job of an Unpatched_Solver, whatever
+        // its submission says: the program of the command line, no Lemma
+        // socket, nothing to or from the Lemma_Pool (R3.1 criterion 19).
+        let exchanges = dp_core::forward::exchanges(
+            matches!(job.kind, JobKind::Prove) && job.sharing.is_some() && self.config.pool.is_some(),
+            dp_formats::cluster::names_alt_ergo(&job.prover),
+        );
+        let shared = exchanges
             .then(|| self.config.sharing_solvers.as_ref())
             .flatten()
             .zip(std::path::Path::new(&program).file_name())
@@ -286,7 +293,7 @@ impl<E: Env> Shell<E> {
         }
         // A Job that was submitted for the exchange of Lemmas gets a Lemma
         // socket, where this Worker knows a Lemma_Pool (R3.1 criterion 1).
-        let sharing = job.sharing.clone().filter(|_| job.kind == JobKind::Prove && self.config.pool.is_some());
+        let sharing = job.sharing.clone().filter(|_| exchanges);
         spec.channel = sharing.is_some();
         self.end_exchange();
         self.env.start(id, &exe, &spec).map_err(|e| e.to_string())?;

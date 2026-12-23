@@ -114,7 +114,7 @@ diff --git a/src/shell/CMakeLists.txt b/src/shell/CMakeLists.txt
 diff --git a/src/shell/lemma_channel.cpp b/src/shell/lemma_channel.cpp
 --- /dev/null
 +++ b/src/shell/lemma_channel.cpp
-@@ -0,0 +1,241 @@
+@@ -0,0 +1,314 @@
 +/*++
 +Module Name:
 +
@@ -132,6 +132,8 @@ diff --git a/src/shell/lemma_channel.cpp b/src/shell/lemma_channel.cpp
 +#include <cstring>
 +#include <sstream>
 +#include <string>
++#include <utility>
++#include <vector>
 +#ifndef _WINDOWS
 +#include <fcntl.h>
 +#include <sys/socket.h>
@@ -171,8 +173,82 @@ diff --git a/src/shell/lemma_channel.cpp b/src/shell/lemma_channel.cpp
 +            m_fd = -1;
 +        }
 +
-+        void send(std::string const & text) {
-+            std::string msg = "(12:export-lemma" + std::to_string(text.size()) + ":" + text + ")";
++        // The quantified assertions of the input, with their numbers.
++        std::vector<std::pair<quantifier*, unsigned>> m_foralls;
++        bool          m_scanned = false;
++
++        bool allowed() {
++            auto now = std::chrono::steady_clock::now();
++            m_budget = std::min(BURST, m_budget + RATE * std::chrono::duration<double>(now - m_last).count());
++            m_last = now;
++            return m_budget >= 1.0;
++        }
++
++        // A term in full, or nothing: a shared quantifier is printed with
++        // let whatever the options say, and a term from under a quantifier
++        // has free variables.
++        std::string print(expr * e) {
++            std::ostringstream out;
++            m_ctx.display(out, e);
++            std::string text = out.str();
++            if (text.find("(let ") != std::string::npos || text.find("(:var ") != std::string::npos)
++                return std::string();
++            return text;
++        }
++
++        // An instantiation, with the hint (inst q (not instance) (bind
++        // t...) (gen n)): the terms go out as an Instantiation_Hint when q
++        // is the quantifier of exactly one assertion. The hint names the
++        // assertion by its number among the assertions, from 0.
++        void instance(app * hint) {
++            if (hint->get_num_args() == 0 || !is_quantifier(hint->get_arg(0)) || !allowed())
++                return;
++            quantifier * q = to_quantifier(hint->get_arg(0));
++            app * bind = nullptr;
++            for (expr * a : *hint)
++                if (is_app(a) && to_app(a)->get_decl()->get_name() == "bind")
++                    bind = to_app(a);
++            if (!bind || bind->get_num_args() != q->get_num_decls())
++                return;
++            if (!m_scanned) {
++                m_scanned = true;
++                unsigned k = 0;
++                for (expr * a : m_ctx.assertions()) {
++                    if (is_forall(a))
++                        m_foralls.push_back({ to_quantifier(a), k });
++                    ++k;
++                }
++            }
++            // The parser names a quantifier after its line, and the names
++            // of the variables and their sorts stay as they were written.
++            unsigned found = 0, count = 0;
++            for (auto const & a : m_foralls) {
++                bool same = a.first->get_qid() == q->get_qid() && a.first->get_num_decls() == q->get_num_decls();
++                for (unsigned i = 0; same && i < q->get_num_decls(); ++i)
++                    same = a.first->get_decl_name(i) == q->get_decl_name(i) && a.first->get_decl_sort(i) == q->get_decl_sort(i);
++                if (same) {
++                    found = a.second;
++                    ++count;
++                }
++            }
++            if (count != 1)
++                return;
++            std::string name = std::to_string(found), list;
++            size_t size = 0;
++            for (expr * t : *bind) {
++                std::string text = print(t);
++                if (text.empty())
++                    return;
++                size += text.size();
++                list += std::to_string(text.size()) + ":" + text;
++            }
++            if (size > MAX_EXPORT)
++                return;
++            m_budget -= 1.0;
++            send("(11:export-hint" + std::to_string(name.size()) + ":" + name + "(" + list + "))");
++        }
++
++        void send(std::string const & msg) {
 +#ifdef MSG_NOSIGNAL
 +            const int flags = MSG_NOSIGNAL;
 +#else
@@ -247,23 +323,20 @@ diff --git a/src/shell/lemma_channel.cpp b/src/shell/lemma_channel.cpp
 +                symbol const & name = to_app(hint)->get_decl()->get_name();
 +                if (name == "assumption" || name == "del")
 +                    return;
++                if (name == "inst") {
++                    instance(to_app(hint));
++                    return;
++                }
 +            }
-+            auto now = std::chrono::steady_clock::now();
-+            m_budget = std::min(BURST, m_budget + RATE * std::chrono::duration<double>(now - m_last).count());
-+            m_last = now;
-+            if (m_budget < 1.0)
++            if (!allowed())
 +                return;
 +            ast_manager & m = m_ctx.m();
 +            expr_ref fml(mk_or(m, n, lits), m);
-+            std::ostringstream out;
-+            m_ctx.display(out, fml);
-+            std::string text = out.str();
-+            // A shared quantifier is printed with let whatever the options
-+            // say, and a clause of a quantifier's body has free variables.
-+            if (text.size() > MAX_EXPORT || text.find("(let ") != std::string::npos || text.find("(:var ") != std::string::npos)
++            std::string text = print(fml);
++            if (text.empty() || text.size() > MAX_EXPORT)
 +                return;
 +            m_budget -= 1.0;
-+            send(text);
++            send("(12:export-lemma" + std::to_string(text.size()) + ":" + text + ")");
 +        }
 +
 +        // The formulas that came in become consequences without premises.

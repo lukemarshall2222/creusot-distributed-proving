@@ -246,6 +246,8 @@ fn values_that_an_option_does_not_have_are_named_and_start_nothing() {
         ("[certification]\nproof_producers = [\"cvc5:cpc\", \"cvc5:cpc\"]\n", "\"cvc5:cpc\" is there twice"),
         ("[certification]\nproof_producers = \"cvc5:cpc\"\n", "proof_producers"),
         ("[sharing]\ncross_goal = true\n", "sharing.cross_goal (dp.toml) = true with sharing.within_goal (default) = false: cross-goal sharing needs within-goal sharing"),
+        ("[cluster]\npool = \"tcp://127.0.0.1:7000\"\n", "not a Lemma_Pool address HOST:PORT"),
+        ("[cluster]\npool = \"127.0.0.1\"\n", "not a Lemma_Pool address HOST:PORT"),
         ("[sharing]\nwithin_goal = true\n", "sharing.within_goal (dp.toml) = true: within-goal sharing needs the cluster option and cluster.pool (DP_LEMMA_POOL), the Lemma_Pool"),
     ] {
         let dir = project("values", Some(text));

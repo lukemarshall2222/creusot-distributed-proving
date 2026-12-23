@@ -1,6 +1,9 @@
 {
   "profile": [],
   "proofs": {
-    "Coma": { "vc_context": { "prover": "alt-ergo", "time": 0.011 } }
+    "Coma": {
+      "vc_context": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_import_mark": { "prover": "alt-ergo", "time": 0.01 }
+    }
   }
 }

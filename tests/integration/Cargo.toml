@@ -14,6 +14,10 @@ dp-cert.workspace = true
 dp-formats.workspace = true
 dp-coordinator = { path = "../../crates/dp-coordinator" }
 dp-shell = { workspace = true, features = ["cluster"] }
+dp-canon.workspace = true
+dp-frontend = { path = "../../crates/dp-frontend" }
+dp-sim = { path = "../sim" }
+ed25519-dalek = "2"
 serde_json = "1"
 
 [[test]]
@@ -31,6 +35,10 @@ path = "certs/store_faults.rs"
 [[test]]
 name = "certs_real_tools"
 path = "certs/real_tools.rs"
+
+[[test]]
+name = "certs_lemmas"
+path = "certs/lemmas.rs"
 
 [[test]]
 name = "pins"

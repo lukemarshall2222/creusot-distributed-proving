@@ -898,6 +898,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
             local_task_hash: core_hash(local_task_hash),
             task_count: tasks,
             binary_mismatch: mismatch,
+            unmarked: dp_formats::cluster::names_alt_ergo(&planned.prover),
         })
     }
 
@@ -935,8 +936,13 @@ impl<E: Env, W: Why3find> Session<E, W> {
             seed: planned.seed,
             micros,
             // The Jobs of a Session with within-goal sharing carry the
-            // import mark, and so does what is looked up for them.
-            import_mark: self.sharing,
+            // import mark, and so does what is looked up for them; a Job of
+            // Alt-Ergo never does (R3.1 criterion 18).
+            import_mark: dp_core::forward::import_mark(
+                self.sharing,
+                true,
+                dp_formats::cluster::names_alt_ergo(&planned.prover),
+            ),
             // The command line of the prover configuration, and the option
             // list of the Solver_Configuration.
             options: std::iter::once(&p.info.command)
@@ -1294,7 +1300,15 @@ impl<E: Env, W: Why3find> Session<E, W> {
             // Job exchanges Lemmas with the other Jobs of its Goal_Version
             // that run on the same print, and it may import. The base
             // problem is the print itself: a Goal has no Partitions here.
-            sharing: self.sharing.then(|| dp_formats::cluster::JobSharing {
+            // The option of this build lists every Solver_Configuration as
+            // importing; a Job of Alt-Ergo has no import mark all the same
+            // and is submitted as a Job without exchange (criterion 18).
+            sharing: dp_core::forward::import_mark(
+                self.sharing,
+                true,
+                dp_formats::cluster::names_alt_ergo(&planned.prover),
+            )
+            .then(|| dp_formats::cluster::JobSharing {
                 session: self.session_id.clone(),
                 base_task_hash: task_hash,
                 group: None,
@@ -1496,6 +1510,12 @@ impl<E: Env, W: Why3find> Session<E, W> {
             Some(of) => self.resolve_begin(call, asked_by, local, of),
             None => self.cert_start(call, asked_by, local, None),
         }
+    }
+
+    /// How many certifications ended in each way, by the words of the
+    /// Session's summary.
+    pub fn cert_sources(&self) -> &BTreeMap<&'static str, u64> {
+        &self.cert_sources
     }
 
     /// The Result has no certificate, for its imports: it is unchecked,

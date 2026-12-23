@@ -53,7 +53,7 @@ patches = ["patches/cvc5/0001-lemma-channel.patch"]
 
 [[tool.platform]]
 platform = "aarch64-darwin"
-hash = "sha256:527d0376889deea1c3d393314fd84e40e71b0f3098e47a9624e9e93612156891"
+hash = "sha256:51a929a030629b986c6091689a3e9e0c6d54c40018fdf949ef381e5c07734c52"
 
 [[tool]]
 name = "z3-sharing"
@@ -64,7 +64,7 @@ patches = ["patches/z3/0001-lemma-channel.patch"]
 
 [[tool.platform]]
 platform = "aarch64-darwin"
-hash = "sha256:a95270c0d0c4c2527280c2f896ef0a2285bb1b7656f90b50a069edcac5ccb75d"
+hash = "sha256:38d6a9c42a747844b58a608a6f3992c64b56babc98cd16d08be07294c3c757b3"
 
 [[tool]]
 name = "ethos"
@@ -174,4 +174,4 @@ kind = "library"
 
 [[tool.platform]]
 platform = "aarch64-darwin"
-hash = "sha256:4b6e609fbc80929ac596ff0583e9decdb093089e9911560aadd6ae1c99292058"
+hash = "sha256:8c4c987ec0810f9cd09864490cca2d0038b24350a36d0c82e44f457a6dac8caf"
