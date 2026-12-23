@@ -200,3 +200,11 @@ codec = "crates/dp-formats/src/solver_channel.rs"
 roundtrip = "crates/dp-formats/tests/roundtrip.rs"
 fuzz = "fuzz/solver_channel/"
 size_limit = "2097152"
+
+[[format]]
+name = "partition-tree"
+grammar = "docs/formats/partition-tree.abnf"
+codec = "crates/dp-formats/src/partition.rs"
+roundtrip = "crates/dp-formats/tests/roundtrip.rs"
+fuzz = "fuzz/partition_tree/"
+size_limit = "1048576"

@@ -6,19 +6,22 @@
 //! what is true of it with the Front_End's own data (the operator-signed
 //! registry, the revocations held, the hash of the empty import set), and
 //! dp-core's `accept_remote` decides from these facts and from the local
-//! print.
+//! print. For a Result for a Partition it also computes the facts of R3.5
+//! criteria 4 and 5 from the Partition tree that this Session recorded,
+//! and dp-core's `accept_partition` decides from them.
 
 use std::collections::BTreeSet;
 
 use dp_core::{
     labels::ProverAnswer,
-    verdict::{self, HeldRegistry, RemoteFacts},
+    verdict::{self, HeldRegistry, PartitionFacts, RemoteFacts},
 };
 use dp_formats::{
     cache::Entry,
     cluster::{Configuration, Registry, Revocation, SignedRegistry, SignedResult},
     dispatch::DriverAnswer,
     hash::{self, Hash},
+    partition::{self, PartitionTree},
 };
 use ed25519_dalek::VerifyingKey;
 
@@ -154,6 +157,49 @@ pub fn result_facts(signed: &SignedResult, authority: &Authority, submitted: boo
     }
 }
 
+/// The Task_Hash of a Partition of a recorded Partition tree (R3.5
+/// criterion 4): of the print that was split, with the
+/// Partition_Assumptions that the tree gives the Partition, under the
+/// Driver hash and the Transformation_Pipeline hash that the tree records.
+/// `None` for a Partition that the tree does not have.
+pub fn partition_task_hash(tree: &PartitionTree, print: &[u8], partition: u64) -> Option<Hash> {
+    let problem = partition::problem(print, &tree.assumptions(partition)?)?;
+    Some(hash::task_hash(&problem, &tree.driver_hash, &tree.pipeline_hash))
+}
+
+/// The facts of a Result for a Partition, or for a Job for one (R3.5
+/// criteria 4 and 5). `recorded`: the Partition tree that this Session
+/// recorded for the Goal_Version, with the print that it split; `job`:
+/// the Partition of the open Job that the Result names; `named`: the
+/// Partition that the Result names; `driver` and `pipeline`: the Driver
+/// hash and the Transformation_Pipeline hash of the Result's
+/// Solver_Configuration, as this Session computes them. Nothing of it is
+/// taken from the Result but what it names and its Task_Hash.
+pub fn partition_facts(
+    recorded: Option<(&PartitionTree, &[u8])>,
+    job: Option<u64>,
+    named: Option<u64>,
+    driver: &[u8],
+    pipeline: &[u8],
+    task_hash: Hash,
+) -> PartitionFacts {
+    let of = |bytes: &[u8]| core_hash(hash::sha256(bytes));
+    let none = core_hash(Hash([0; 32]));
+    let local = match (recorded, named) {
+        (Some((tree, print)), Some(p)) if named == job => partition_task_hash(tree, print, p),
+        _ => None,
+    };
+    PartitionFacts {
+        in_tree: local.is_some(),
+        driver: of(driver),
+        pipeline: of(pipeline),
+        tree_driver: recorded.map_or(none, |(tree, _)| of(&tree.driver_hash)),
+        tree_pipeline: recorded.map_or(none, |(tree, _)| of(&tree.pipeline_hash)),
+        task_hash: core_hash(task_hash),
+        local_task_hash: local.map_or(none, core_hash),
+    }
+}
+
 /// The facts of a Worker's Result that a Result_Cache entry holds, for a
 /// lookup of the run of `prover` with `seed`, the rest `config` of its
 /// Solver_Configuration and the reference time limit `micros`. The name of a
@@ -204,7 +250,7 @@ mod tests {
     }
 
     fn fields() -> ResultFields {
-        ResultFields {
+        ResultFields { partition: None,
             result_id: Hash([4; 32]),
             job_id: "s/1/0".into(),
             goal: "a:T.g".into(),
@@ -391,5 +437,67 @@ mod tests {
         // Nor does a revocation that somebody else signed.
         assert!(!a.revocation_arrived(&revocation("w1", 1, 51)));
         assert!(a.revoked().is_empty());
+    }
+    // P-ID: P3.5.3, P3.5.8
+    #[test]
+    fn a_result_for_a_partition_is_bound_to_the_recorded_tree() {
+        use dp_core::verdict::{accept_partition, PartitionCheck};
+        use dp_formats::partition::Node;
+        let print = b"(declare-const p Bool)\n(declare-const q Bool)\n(assert (or p q))\n(check-sat)\n".as_slice();
+        let leaf = |id| Box::new(Node::Leaf(id));
+        let split = |l: &str, positive, negative| Node::Split { literal: l.as_bytes().to_vec(), positive, negative };
+        let tree = PartitionTree {
+            goal: "a:T.g".into(),
+            goal_hash: Hash([7; 32]),
+            driver_hash: b"driver".to_vec(),
+            pipeline_hash: b"pipeline".to_vec(),
+            root: split("p", leaf(1), Box::new(split("q", leaf(2), leaf(3)))),
+        };
+        // The Task_Hash of a Partition is the one of the print with PA(p).
+        let hash_of = |assumptions: &[&str]| {
+            let lines: String = assumptions.iter().map(|a| format!("(assert {a})\n")).collect();
+            let text = String::from_utf8(print.to_vec()).unwrap().replace("(check-sat)", &format!("{lines}(check-sat)"));
+            hash::task_hash(text.as_bytes(), b"driver", b"pipeline")
+        };
+        let of = |p| partition_task_hash(&tree, print, p);
+        assert_eq!(of(1), Some(hash_of(&["p"])));
+        assert_eq!(of(2), Some(hash_of(&["(not p)", "q"])));
+        assert_eq!(of(3), Some(hash_of(&["(not p)", "(not q)"])));
+        assert_eq!((of(0), of(4)), (None, None));
+
+        let recorded = Some((&tree, print));
+        let check = |job, named, driver: &[u8], pipeline: &[u8], task_hash| {
+            accept_partition(partition_facts(recorded, job, named, driver, pipeline, task_hash))
+        };
+        let good = |p: u64, task_hash| check(Some(p), Some(p), b"driver", b"pipeline", task_hash);
+        for p in 1..=3 {
+            assert_eq!(good(p, of(p).unwrap()), PartitionCheck::Bound);
+        }
+        // Partition_Assumptions added, dropped and swapped, and another
+        // Partition's problem: another Task_Hash (criterion 5).
+        let forged = [
+            hash_of(&["(not p)", "q", "q"]),
+            hash_of(&["(not p)"]),
+            hash_of(&["q", "(not p)"]),
+            hash_of(&[]),
+            of(3).unwrap(),
+        ];
+        for task_hash in forged {
+            assert_eq!(good(2, task_hash), PartitionCheck::WrongTaskHash);
+        }
+        // A Partition that the tree does not have, one that is not the
+        // Job's, a Result without one for a Job with one, and the reverse.
+        let h = of(2).unwrap();
+        assert_eq!(check(Some(4), Some(4), b"driver", b"pipeline", h), PartitionCheck::UnknownPartition);
+        assert_eq!(check(Some(2), Some(3), b"driver", b"pipeline", of(3).unwrap()), PartitionCheck::UnknownPartition);
+        assert_eq!(check(Some(2), None, b"driver", b"pipeline", h), PartitionCheck::UnknownPartition);
+        assert_eq!(check(None, Some(2), b"driver", b"pipeline", h), PartitionCheck::UnknownPartition);
+        // Another Driver or another Transformation_Pipeline than the tree
+        // records, whatever the Task_Hash (P3.5.8).
+        assert_eq!(check(Some(2), Some(2), b"other", b"pipeline", h), PartitionCheck::WrongDriver);
+        assert_eq!(check(Some(2), Some(2), b"driver", b"", h), PartitionCheck::WrongDriver);
+        // Without a recorded tree no Partition is known.
+        let unrecorded = partition_facts(None, Some(2), Some(2), b"driver", b"pipeline", h);
+        assert_eq!(accept_partition(unrecorded), PartitionCheck::UnknownPartition);
     }
 }

@@ -193,3 +193,10 @@ path = "../solver_channel/fuzz_target.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "partition_tree"
+path = "../partition_tree/fuzz_target.rs"
+test = false
+doc = false
+bench = false

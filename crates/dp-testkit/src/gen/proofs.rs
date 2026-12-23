@@ -287,6 +287,7 @@ pub fn abort_name(a: Abort) -> String {
         Abort::LemmaMismatch => "lemma-mismatch".into(),
         Abort::ProvenanceMismatch => "provenance-mismatch".into(),
         Abort::CompositionTimeout => "composition-timeout".into(),
+        Abort::IncompleteCover => "incomplete-cover".into(),
     }
 }
 

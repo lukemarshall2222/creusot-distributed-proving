@@ -2,6 +2,7 @@
   "profile": [],
   "proofs": {
     "Coma": {
+      "vc_certifies_leaves": { "prover": "alt-ergo", "time": 0.016 },
       "vc_clone_End": { "prover": "alt-ergo", "time": 0.016 },
       "vc_clone_JobStatus": { "prover": "alt-ergo", "time": 0.015 },
       "vc_clone_Label": { "prover": "alt-ergo", "time": 0.015 },

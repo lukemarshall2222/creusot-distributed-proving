@@ -106,7 +106,7 @@ pub fn offer(prover: &str, binary: &str, velocity: u64) -> Offer {
 /// A Printed_Goal and a Job on it for a binary that only a test offers.
 pub fn job(id: &str, goal: &str, prover: &str, binaries: &[&str], micros: u64) -> (TaskBlob, Job) {
     let blob = TaskBlob { driver: b"driver".to_vec(), pipeline: Vec::new(), goal: format!("goal {goal}").into_bytes() };
-    let job = Job {
+    let job = Job { partition: None,
         kind: JobKind::Prove,
         job_id: id.into(),
         goal: goal.into(),

@@ -487,6 +487,18 @@ impl Replay {
     /// The winner of a race may be another prover than the one of
     /// why3find's call, which is the one that the legacy members name.
     fn reprint(&mut self, gid: &str, replay: &ReplayFields) -> Result<Result<(String, Printed), Outcome>, ReplayError> {
+        self.reprint_with(gid, replay, None)
+    }
+
+    /// `reprint`, for a run on the problem of a Partition when
+    /// `assumptions` are its Partition_Assumptions: the recorded Task_Hash
+    /// is then the one of the print with them (R3.5 criterion 4).
+    fn reprint_with(
+        &mut self,
+        gid: &str,
+        replay: &ReplayFields,
+        assumptions: Option<&[Vec<u8>]>,
+    ) -> Result<Result<(String, Printed), Outcome>, ReplayError> {
         let no = |reason: String| Ok(Err(Outcome::Failed(reason)));
         // An entry that lacks something that the recorded run had cannot be
         // run again as it was (R2.3 criterion 8).
@@ -515,13 +527,52 @@ impl Replay {
         if printed.tasks != 1 {
             return no("the Goal does not print as one task".to_string());
         }
-        let task_hash = hash::task_hash(&printed.bytes, info.digest.as_bytes(), &replay.config.pipeline_hash());
+        let problem = match assumptions {
+            None => Some(printed.bytes.clone()),
+            Some(assumptions) => dp_formats::partition::problem(&printed.bytes, assumptions),
+        };
+        let Some(problem) = problem else {
+            return no("the Goal as printed here has no problem for the recorded Partition".to_string());
+        };
+        let task_hash = hash::task_hash(&problem, info.digest.as_bytes(), &replay.config.pipeline_hash());
         if replay.driver != info.digest.as_bytes() || replay.task_hash != task_hash {
             return Ok(Err(Outcome::HashMismatch(
                 "the recorded Task_Hash is not that of the Goal as printed here".to_string(),
             )));
         }
         Ok(Ok((info.prover, printed)))
+    }
+
+    /// The leaf Results of a partitioned Goal_Version are for the Goal as
+    /// printed here: the Partition tree that the entry names is the one
+    /// that the project directory records under that hash, the entry has
+    /// the replay fields of one Result for every leaf in the order of the
+    /// tree, and the Task_Hash of each is that of this machine's print
+    /// with the Partition_Assumptions of its leaf.
+    fn reprint_leaves(&mut self, gid: &str, entry: &DpEntry, tree_hash: Hash) -> Result<Result<(), Outcome>, ReplayError> {
+        let no = |reason: &str| Ok(Err(Outcome::Failed(reason.to_string())));
+        let path = self.config.dir.join(".dp-partitions").join(tree_hash.to_hex());
+        let Ok(bytes) = std::fs::read(&path) else {
+            return no("the recorded Partition tree is missing from the project directory");
+        };
+        let tree = match dp_formats::partition::PartitionTree::parse(&bytes, dp_formats::limits::PARTITION_TREE) {
+            Ok(tree) if tree.hash() == tree_hash => tree,
+            _ => {
+                return Ok(Err(Outcome::HashMismatch(
+                    "the recorded Partition tree is not the one that the entry names".to_string(),
+                )))
+            }
+        };
+        let leaves = tree.leaves();
+        if entry.replay.len() != leaves.len() {
+            return no("the entry does not have the replay fields of one Result for every leaf of the Partition tree");
+        }
+        for (replay, (_, assumptions)) in entry.replay.iter().zip(&leaves) {
+            if let Err(outcome) = self.reprint_with(gid, replay, Some(assumptions))? {
+                return Ok(Err(outcome));
+            }
+        }
+        Ok(Ok(()))
     }
 
     /// Replays a certified Verdict (R7.6 criterion 3): the stored
@@ -531,9 +582,20 @@ impl Replay {
         let no = |reason: &str| Ok(Outcome::Failed(reason.to_string()));
         // The run that reported the proof: its fields are those of every
         // recorded Verdict, and they are for the Goal as printed here.
-        let [replay] = entry.replay.as_slice() else { return no("the entry does not have one set of replay fields") };
-        if let Err(outcome) = self.reprint(gid, replay)? {
-            return Ok(outcome);
+        match (entry.tree, entry.replay.as_slice()) {
+            (None, [replay]) => {
+                if let Err(outcome) = self.reprint(gid, replay)? {
+                    return Ok(outcome);
+                }
+            }
+            (None, _) => return no("the entry does not have one set of replay fields"),
+            // A Verdict from the leaf Results of a partitioned Goal_Version
+            // (R2.3 criterion 6).
+            (Some(tree), _) => {
+                if let Err(outcome) = self.reprint_leaves(gid, entry, tree)? {
+                    return Ok(outcome);
+                }
+            }
         }
         let Some(content) = entry.certificate else { return no("the certified entry names no certificate") };
         // A missing entry is a failure of its own (R5.4 criterion 9).

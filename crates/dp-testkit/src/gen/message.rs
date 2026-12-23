@@ -17,9 +17,14 @@ fn sharing() -> impl Strategy<Value = Option<dp_formats::cluster::JobSharing>> {
     }))
 }
 
+fn partition() -> impl Strategy<Value = Option<dp_formats::cluster::JobPartition>> {
+    proptest::option::of((any::<u64>(), proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..6), 0..3))
+        .prop_map(|(id, assumptions)| dp_formats::cluster::JobPartition { id, assumptions }))
+}
+
 pub fn job() -> impl Strategy<Value = Job> {
-    (any::<bool>(), s(), s(), any::<[u8; 32]>(), s(), hashes(), any::<[u8; 32]>(), s(), any::<u64>(), (any::<Option<u64>>(), configuration(), sharing())).prop_map(
-        |(certify, job_id, goal, goal_hash, prover, binaries, task_hash, extension, micros, (seed, config, sharing))| Job {
+    (any::<bool>(), s(), s(), any::<[u8; 32]>(), s(), hashes(), any::<[u8; 32]>(), s(), any::<u64>(), (any::<Option<u64>>(), configuration(), sharing(), partition())).prop_map(
+        |(certify, job_id, goal, goal_hash, prover, binaries, task_hash, extension, micros, (seed, config, sharing, partition))| Job { partition,
             kind: if certify { JobKind::Certify } else { JobKind::Prove },
             job_id,
             goal,

@@ -124,7 +124,7 @@ fn snapshot(name: &str, text: &str) {
 
 fn result() -> SignedResult {
     SignedResult::sign(
-        ResultFields {
+        ResultFields { partition: None,
             result_id: Hash([0x81; 32]),
             job_id: "session-1/4".into(),
             goal: "arith.mlw/Arith/Easy".into(),
@@ -260,7 +260,7 @@ proptest! {
 // the snapshot reads back to the value.
 #[test]
 fn the_snapshots_of_the_formats_read_back() {
-    let job = Job {
+    let job = Job { partition: None,
         kind: JobKind::Prove,
         job_id: "session-1/4".into(),
         goal: "arith.mlw/Arith/Easy".into(),
@@ -339,7 +339,7 @@ fn the_snapshots_of_the_formats_read_back() {
         place: Place::Worker("w10".into()),
         lemma_dependent: false,
     };
-    let dp = DpEntry {
+    let dp = DpEntry { tree: None,
         label: "proved-standalone".into(),
         imports: Vec::new(),
         replay: vec![ReplayFields {

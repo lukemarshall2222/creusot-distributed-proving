@@ -33,10 +33,11 @@ fn wrong(s: &Settings, error: ConfigError) -> bool {
         ConfigError::CrossGoalWithoutWithinGoal => s.cross_goal_sharing && !s.within_goal_sharing,
         ConfigError::SharingNotBuilt => s.cross_goal_sharing,
         ConfigError::SharingWithoutPool => s.within_goal_sharing && !(s.cluster && s.pool_given),
+        ConfigError::PartitioningNeeds => s.partitioning && !(s.cluster && s.certify),
     }
 }
 
-const ERRORS: [ConfigError; 17] = [
+const ERRORS: [ConfigError; 18] = [
     ConfigError::ClusterAddress,
     ConfigError::ClusterRegistry,
     ConfigError::LocalJobs,
@@ -54,6 +55,7 @@ const ERRORS: [ConfigError; 17] = [
     ConfigError::CrossGoalWithoutWithinGoal,
     ConfigError::SharingNotBuilt,
     ConfigError::SharingWithoutPool,
+    ConfigError::PartitioningNeeds,
 ];
 
 proptest! {
@@ -90,6 +92,7 @@ proptest! {
             portfolio: 0,
             fast_remote: false,
             within_goal_sharing: false,
+            partitioning: false,
             silence_limit: silence,
             beat_period: beat,
             ..s

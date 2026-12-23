@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 use dp_core::calibration;
 use dp_formats::cache::{Entry, Origin};
-use dp_sim::{truth, Call, Cluster, Reply, Setup, BEAT, FRONT_END, MARGIN, PROVER, SILENCE};
+use dp_sim::{adversary::ADDED_ASSUMPTION, truth, Call, Cluster, Reply, Setup, BEAT, FRONT_END, MARGIN, OTHER_PROVER, PROVER, SILENCE};
 use proptest::prelude::*;
 
 fn call(at: u64, goal: u64, text: &str, micros: u64) -> Call {
@@ -113,6 +113,9 @@ fn limits_of_the_stored(cluster: &Cluster, script: &[Call], home: u64) -> usize 
         let reference = match &entry.origin {
             Origin::Worker(signed) => {
                 of_workers += 1;
+                // A Result for a Partition says nothing of the Goal_Version
+                // and is not stored for it.
+                assert_eq!(signed.fields.partition, None, "{}", path.display());
                 assert_eq!((signed.fields.velocity, signed.fields.local_micros), (entry.velocity, entry.local_micros));
                 signed.fields.reference_micros
             }
@@ -253,6 +256,102 @@ fn with_certification_every_proof_label_has_its_route() {
         assert!(certified > 0 && unchecked > 0, "({certify}, {certify_all}): {certified} certified, {unchecked} unchecked: {total:?}");
         assert_eq!(standalone, 0);
     }
+}
+
+/// A Printed_Goal with a literal to split on, `(p n)`, and the script of
+/// the simulated solver: on the whole problem, on the problem of each of
+/// the two Partitions, and on problems that only the adversary makes: with
+/// the assumption that it adds, and with the assumption of the second
+/// Partition negated.
+fn partitioned(n: u64, whole: &str, positive: &str, negative: &str, added: &str, swapped: &str) -> String {
+    format!(
+        ";sim {whole}\n;sim-if {ADDED_ASSUMPTION} {added}\n;sim-if (not (not (p {n}))) {swapped}\n;sim-if (p {n}) {positive}\n\
+         ;sim-if (not (p {n})) {negative}\n(declare-fun p (Int) Bool)\n(declare-fun q (Int) Bool)\n(assert (or (p {n}) (q {n})))\n(check-sat)\n"
+    )
+}
+
+// P-ID: P3.5.3, P3.5.8 (the Partition part of Property 3), P3.5.4
+//
+// With the `partitioning` option, a Race also has Jobs for the Partitions
+// of its Goal_Version. The adversary assigns such Jobs with problems that
+// have one Partition_Assumption more, one less or one negated, as
+// Partitions that the tree does not have, and under another Driver, and
+// Jobs for a whole Goal_Version as Partitions; Workers run what they are
+// given and sign it. No such Result is taken for its Job: a Goal whose
+// Partitions no solver proves, and that the adversary's problems "prove",
+// has no reported proof; and no Goal is proved by the Result of one
+// Partition, nor by Results for all of them without their certificate.
+#[test]
+fn a_result_for_a_partition_is_bound_to_the_recorded_tree() {
+    const NO: &str = "unknown 4000";
+    // (the script of the Goal, whether an honest Job reports a proof of a Partition)
+    let goals: Vec<(String, bool)> = vec![
+        // One Partition is proved, and the other is not: a canary.
+        (partitioned(0, "unknown 6000", "unsat 3000", NO, "unsat 2000", NO), true),
+        // Both are, and the simulated proofs do not compose: unchecked.
+        (partitioned(1, "unknown 6000", "unsat 3000", "unsat 5000", "unsat 2000", "unsat 2000"), true),
+        // The whole Goal_Version is proved, late and early.
+        (partitioned(2, "unsat 30000", NO, NO, "unsat 2000", "unsat 2000"), false),
+        (partitioned(3, "unsat 5000", "unsat 2000", NO, "unsat 2000", NO), true),
+        // Nothing is proved but what the adversary makes of the problems:
+        // with its own assumption, and with a swapped one.
+        (partitioned(4, NO, NO, NO, "unsat 2000", NO), false),
+        (partitioned(5, "sat 3000", NO, NO, NO, "unsat 2000"), false),
+        (partitioned(6, NO, NO, NO, "unsat 1000", "unsat 1000"), false),
+    ];
+    let script: Vec<Call> = goals.iter().enumerate().map(|(i, (text, _))| call(20_000 * i as u64, i as u64, text, 100_000)).collect();
+    let (mut proved_all, mut reported, mut total) = (0, 0, BTreeMap::<&'static str, u64>::new());
+    for seed in 0..cases().min(60) as u64 {
+        let setup = Setup {
+            certify: true,
+            partitioning: Some(1),
+            portfolio: vec![OTHER_PROVER.into()],
+            // The proof producer's prover prints each Goal as the call's does.
+            other_prints: script.iter().map(|c| (c.goal, c.text.clone())).collect(),
+            cert_limits: if seed % 2 == 0 { (0, 0) } else { (600_000, 300_000) },
+            cache: seed % 3 == 0,
+            ..Setup::plain()
+        };
+        let (proved, _, did, cluster) = session(seed, &script, setup, None);
+        proved_all += proved;
+        for (what, n) in did {
+            *total.entry(what).or_insert(0) += n;
+        }
+        let labels = cluster.front_end.labels();
+        for (rid, (call, (_, honest_leaf_proof))) in script.iter().zip(&goals).enumerate() {
+            let goal = labels["sim.mlw"].iter().find(|g| g.name == format!("G{}", call.goal)).expect("every Goal of the script has its label");
+            let label = goal.entry.label.as_str();
+            // A proof label only for what the solver proves of the whole
+            // Goal_Version, and then by its own certificate: the leaf
+            // proofs of the simulation make no certificate.
+            assert_eq!(goal.proof, matches!(label, "certified" | "proved-standalone"), "seed {seed}: {label}");
+            assert!(!goal.proof || truth(call) == Reply::Valid, "seed {seed}: {label} for call {rid}");
+            assert!(label != "proved-standalone", "seed {seed}: call {rid}");
+            assert!(goal.entry.tree.is_none() || !goal.proof, "seed {seed}: call {rid} is proved by its Partitions");
+            // P3.5.3, P3.5.8: where no honest run reports a proof, of the
+            // Goal_Version or of a Partition, no proof is reported: the
+            // Results of what the adversary had the Workers run are not
+            // taken for the Jobs.
+            if truth(call) != Reply::Valid && !honest_leaf_proof {
+                assert!(label != "unchecked", "seed {seed}: call {rid} has a reported proof: {:?}", goal.entry);
+            }
+            reported += usize::from(label == "unchecked");
+        }
+    }
+    // The adversary did each thing, honest Jobs still proved what is
+    // provable, and honest Results for Partitions were taken.
+    for what in [
+        "assigned a Partition with an added Partition_Assumption",
+        "assigned a Partition with a dropped Partition_Assumption",
+        "assigned a Partition with a swapped Partition_Assumption",
+        "assigned as an unknown Partition",
+        "assigned a Partition under another Driver",
+        "assigned a whole Goal_Version as a Partition",
+    ] {
+        assert!(total.get(what).copied().unwrap_or(0) > 0, "the adversary never {what}: {total:?}");
+    }
+    assert!(proved_all > 0, "nothing was proved: {total:?}");
+    assert!(reported > 0, "no Result for a Partition was taken: {total:?}");
 }
 
 /// The options of a Session that decide what the adversary can make it do:

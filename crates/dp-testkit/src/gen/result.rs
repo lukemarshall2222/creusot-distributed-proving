@@ -37,9 +37,9 @@ pub fn key() -> impl Strategy<Value = SigningKey> {
 /// the limits and the import-set hash are fixed here; `mutate` changes each
 /// of them.
 pub fn fields() -> impl Strategy<Value = ResultFields> {
-    (text(), any::<[u8; 32]>(), text(), any::<Option<u64>>(), any::<[u8; 32]>(), text(), (any::<Option<u32>>(), configuration(), proptest::collection::vec(any::<[u8; 32]>().prop_map(Hash), 0..3)), any::<bool>(), blob(), any::<u64>())
-        .prop_map(|(job_id, task_hash, prover, seed, binary_hash, worker, (status, config, imports), timed_out, output, elapsed_micros)| {
-            ResultFields {
+    (text(), any::<[u8; 32]>(), text(), any::<Option<u64>>(), any::<[u8; 32]>(), text(), (any::<Option<u32>>(), configuration(), proptest::collection::vec(any::<[u8; 32]>().prop_map(Hash), 0..3), proptest::option::weighted(0.2, 0u64..4)), any::<bool>(), blob(), any::<u64>())
+        .prop_map(|(job_id, task_hash, prover, seed, binary_hash, worker, (status, config, imports, partition), timed_out, output, elapsed_micros)| {
+            ResultFields { partition,
                 result_id: Hash([4; 32]),
                 job_id,
                 goal: "a:T.g".into(),
@@ -64,7 +64,7 @@ pub fn fields() -> impl Strategy<Value = ResultFields> {
 }
 
 /// The number of fields that `mutate` can change: every signed field.
-pub const FIELDS: u8 = 23;
+pub const FIELDS: u8 = 24;
 
 /// One field of a Result changed: the field `which % FIELDS`.
 pub fn mutate(f: &ResultFields, which: u8) -> ResultFields {
@@ -92,7 +92,8 @@ pub fn mutate(f: &ResultFields, which: u8) -> ResultFields {
         19 => g.config.driver = Some(g.config.driver.map_or(String::new(), |d| d + "x")),
         20 => g.config.pipeline.push("x".into()),
         21 => g.imports.push(Hash([9; 32])),
-        _ => g.imports_hash.0[7] ^= 2,
+        22 => g.imports_hash.0[7] ^= 2,
+        _ => g.partition = Some(g.partition.map_or(1, |p| p + 1)),
     }
     g
 }
@@ -166,7 +167,7 @@ fn registry() -> impl Strategy<Value = (Vec<(String, u8)>, bool)> {
 pub fn arrival() -> impl Strategy<Value = Arrival> {
     let mostly = || prop::bool::weighted(0.93);
     let fields = (0u8..3, mostly(), mostly(), mostly(), mostly(), (mostly(), mostly()), mostly(), prop::sample::select(vec![500_000u64, 1_000_000, 2_000_000]))
-        .prop_map(|(worker, job, task, prover, seed, (limit, reference), imports, velocity)| ResultFields {
+        .prop_map(|(worker, job, task, prover, seed, (limit, reference), imports, velocity)| ResultFields { partition: None,
             result_id: Hash([4; 32]),
             goal: "a:T.g".into(),
             job_id: if job { JOB.into() } else { "s/8/0".into() },
@@ -227,13 +228,107 @@ pub fn arrival() -> impl Strategy<Value = Arrival> {
         })
 }
 
+/// What is wrong with a Result for a Partition (R3.5 criteria 4, 5 and 9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PartitionFault {
+    /// Nothing: the Result is for the problem of its Job's Partition.
+    None,
+    /// The problem that was run has one Partition_Assumption more, one
+    /// less, or the last one negated.
+    Added,
+    Dropped,
+    Swapped,
+    /// The Result names a Partition that the tree does not have, or another
+    /// one than its Job's.
+    Unknown,
+    /// Its Solver_Configuration has another Driver, or another
+    /// Transformation_Pipeline, than the tree records.
+    WrongDriver,
+    WrongPipeline,
+}
+
+/// A Result for a Job for a Partition as it reaches the Front_End: the
+/// recorded tree with the print that was split, the Partition of the Job,
+/// and what the Result names and carries.
+#[derive(Clone, Debug)]
+pub struct PartitionArrival {
+    pub tree: dp_formats::partition::PartitionTree,
+    pub print: Vec<u8>,
+    /// The Partition of the open Job.
+    pub job: u64,
+    /// The Partition that the Result names.
+    pub named: u64,
+    /// The Driver hash and the Transformation_Pipeline hash of the Result's
+    /// Solver_Configuration.
+    pub driver: Vec<u8>,
+    pub pipeline: Vec<u8>,
+    /// The Task_Hash that the Result carries: of the problem that was run.
+    pub task_hash: Hash,
+    pub fault: PartitionFault,
+}
+
+/// Results for Partitions: about half as they must be, the others with one
+/// thing wrong. A fault that the tree has no room for (a
+/// Partition_Assumption dropped where the Partition has none) is the added
+/// assumption.
+pub fn partition_arrival() -> impl Strategy<Value = PartitionArrival> {
+    use dp_formats::partition;
+    let fault = prop_oneof![
+        6 => Just(PartitionFault::None),
+        1 => Just(PartitionFault::Added),
+        1 => Just(PartitionFault::Dropped),
+        1 => Just(PartitionFault::Swapped),
+        1 => Just(PartitionFault::Unknown),
+        1 => Just(PartitionFault::WrongDriver),
+        1 => Just(PartitionFault::WrongPipeline),
+    ];
+    (super::partition::arb_partition_tree(), any::<prop::sample::Index>(), any::<prop::sample::Index>(), fault, any::<bool>()).prop_map(
+        |(tree, pick, other, fault, beyond)| {
+            let print = super::partition::PRINT.as_bytes().to_vec();
+            let leaves = tree.leaves();
+            let (job, assumptions) = leaves[pick.index(leaves.len())].clone();
+            let mut run = assumptions.clone();
+            let fault = match fault {
+                PartitionFault::Dropped | PartitionFault::Swapped if run.is_empty() => PartitionFault::Added,
+                other => other,
+            };
+            match fault {
+                PartitionFault::Added => run.push(b"(= y y)".to_vec()),
+                PartitionFault::Dropped => {
+                    run.pop();
+                }
+                PartitionFault::Swapped => {
+                    let last = run.pop().expect("an assumption");
+                    run.push(partition::negated(&last));
+                }
+                _ => {}
+            }
+            let problem = partition::problem(&print, &run).expect("the print has a check-sat line");
+            let task_hash = hash::task_hash(&problem, &tree.driver_hash, &tree.pipeline_hash);
+            // Another leaf of the tree, or a number that no leaf has.
+            let named = match fault {
+                PartitionFault::Unknown => {
+                    let another = leaves[other.index(leaves.len())].0;
+                    if beyond || another == job { leaves.len() as u64 + 1 + other.index(5) as u64 } else { another }
+                }
+                _ => job,
+            };
+            let changed = |bytes: &[u8]| [bytes, b"x".as_slice()].concat();
+            let driver = if fault == PartitionFault::WrongDriver { changed(&tree.driver_hash) } else { tree.driver_hash.clone() };
+            let pipeline =
+                if fault == PartitionFault::WrongPipeline { changed(&tree.pipeline_hash) } else { tree.pipeline_hash.clone() };
+            PartitionArrival { tree, print, job, named, driver, pipeline, task_hash, fault }
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn every_mutation_changes_exactly_one_thing() {
-        let f = ResultFields {
+        let f = ResultFields { partition: None,
             result_id: Hash([4; 32]),
             job_id: "j".into(),
             goal: "g".into(),

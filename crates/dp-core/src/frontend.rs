@@ -14,17 +14,19 @@ use creusot_std::prelude::{Clone, DeepModel, PartialEq, *};
 
 use crate::{
     calibration::limits_match,
-    certification::{cert_start, deadlines, may_certify, missed, Deadlines, Limits, Overdue},
+    certification::{cert_start, deadlines, may_certify, missed, Deadlines, Limits, Overdue, Tree},
     escalation::{cache_excludes, escalate, FastRun, Route},
     labels::{most_informative, Outcome},
     machine::{LogEntry, Machine, Step},
     race::{
-        best, classify_hard, end_race, form_race, next_submissions, on_certificate, on_deadline, on_job_end, on_restart,
-        End, GoalFacts, HardnessRule, JobEnd, JobStatus, Policy, Race,
+        best, classify_hard, end_race, form_race, leaf_request, leaves_covered, next_submissions, on_certificate,
+        on_deadline, on_job_end, on_leaf_set, on_restart, partition_jobs, whole_request, End, GoalFacts, HardnessRule,
+        JobEnd, JobStatus, Policy, Race,
     },
     trace::TlaAction,
     verdict::{
-        accept_remote, accept_result, ends_job, label, label_from_checker_output, record_verdict, Acceptance, CheckFacts,
+        accept_remote, accept_result, ends_job, label, label_from_checker_output, label_of_leaf_set, record_verdict,
+        Acceptance, CheckFacts,
         Context, Hash, Label, RemoteFacts, ResultFields, UnpatchedSolver, Verdict, Verdicts,
     },
 };
@@ -227,6 +229,10 @@ pub struct Config {
     /// The within-goal sharing option is on: every Job of the Session is
     /// submitted with the import mark (R3.1 criterion 2).
     pub sharing: bool,
+    /// The `partitioning` option is on (R3.5 criterion 10): the Race of a
+    /// Hard_Goal is split into Partitions. Without it no Partition tree is
+    /// asked for and no Job for a Partition is created (P3.5.10).
+    pub partitioning: bool,
 }
 
 /// The Goals whose route is settled (R1.2): each list is strictly
@@ -354,6 +360,12 @@ pub enum Input {
         /// imports that the Result lists (R1.3 criterion 7).
         imports_consistent: bool,
     },
+    /// The shell recorded a Partition tree for the Goal of the call, with
+    /// `leaves` leaves, numbered from 1 in the order of the tree (R3.5
+    /// criterion 1). `config`: an entry of the configuration list of the
+    /// call's Race, with its Driver hash and its Transformation_Pipeline
+    /// hash; there is one such input for each entry.
+    Partitions { now: Time, rid: CallId, leaves: u64, config: u64, tree: Tree, driver: Hash, pipeline: Hash },
     /// The Cluster reported that it did not run a Job.
     JobNotRun { now: Time, rid: CallId, seed: u64 },
     /// The Cluster reported that no Worker is eligible for a Job. The
@@ -400,8 +412,14 @@ pub enum Effect {
     /// Submit a Job of the call to the Cluster. `seed` is its number in the
     /// Race, and `config` the position of its Solver_Configuration in the
     /// configuration list: the Portfolio if `hard`, and otherwise the list
-    /// of the proof strategy.
+    /// of the proof strategy. The Job with that number says whether it is
+    /// for a Partition.
     Submit { rid: CallId, seed: u64, config: u64, hard: bool },
+    /// Split the Goal of the call into Partitions and record the Partition
+    /// tree (R3.5 criterion 1), then send one `Partitions` for each entry
+    /// of the configuration list of its Race; or nothing, for a Goal that
+    /// is not split. Only where the `partitioning` option is on.
+    Split { rid: CallId },
     /// End the call's local solver process tree.
     CancelLocal { rid: CallId },
     /// Cancel a Job on the Cluster.
@@ -1112,6 +1130,67 @@ fn give_up(s: &mut State, k: usize, effects: &mut Vec<Effect>) {
     remember(s, call, End::Settled);
 }
 
+/// The certification that goes on for the call is the one of the
+/// leaf-Result set of its Race (R5.1): it was asked for a Job for a
+/// Partition.
+#[ensures(result ==> call.cert != None)]
+fn certifies_leaves(call: &Call) -> bool {
+    match call.cert {
+        Some(Certification { run: Run::Job(j), .. }) => {
+            if j >= call.race.jobs.len() as u64 {
+                return false;
+            }
+            call.race.jobs[j as usize].partition != 0
+        }
+        _ => false,
+    }
+}
+
+/// No certification goes on for the call, and a run of it awaits one: the
+/// next one starts. One certificate is for the Goal as a whole Result has
+/// it, and the leaf-Result set of a partitioned Goal_Version has one of
+/// its own (R5.1), so a run can be left waiting by a certification that
+/// was not for it and gave no proof label. First the local member, then a
+/// Job for the whole Goal_Version, then the leaf-Result set: when it is
+/// complete, and when it can no more become complete (`leaf_request`),
+/// where the composer aborts for the incomplete cover and the set is
+/// unchecked (R5.2 criterion 12).
+#[requires(k@ < s.calls@.len())]
+#[ensures((^s).goals == s.goals && (^s).verdicts == s.verdicts && (^s).phase == s.phase
+    && (^s).joined == s.joined && (^s).config == s.config && (^s).local_running == s.local_running)]
+#[ensures((^s).calls@.len() == s.calls@.len())]
+fn request_certificate(s: &mut State, k: usize, now: Time, effects: &mut Vec<Effect>) {
+    match s.calls[k].cert {
+        Some(_) => return,
+        None => {}
+    }
+    if !s.config.certify {
+        return;
+    }
+    match s.calls[k].racer {
+        Racer::Awaiting => {
+            let by = deadlines(cert_start(now, None), s.config.cert_limits);
+            start_certificate(s, k, Run::Own, by, effects);
+            return;
+        }
+        _ => {}
+    }
+    match s.calls[k].race.end {
+        Some(_) => return,
+        None => {}
+    }
+    let deadline = s.calls[k].race.deadline;
+    let by = deadlines(cert_start(now, Some(deadline)), s.config.cert_limits);
+    let job = match whole_request(&s.calls[k].race.jobs) {
+        Some(j) => Some(j),
+        None => leaf_request(&s.calls[k].race.jobs, now >= deadline),
+    };
+    match job {
+        Some(j) => start_certificate(s, k, Run::Job(j as u64), by, effects),
+        None => {}
+    }
+}
+
 /// Something of a call on the Cluster ended, and not with a proof: the Race
 /// goes on with the next Job, or it has ended without a winner (R2.2 criteria
 /// 11 and 13) and the call waits for its local member, or it is answered. If
@@ -1120,6 +1199,7 @@ fn give_up(s: &mut State, k: usize, effects: &mut Vec<Effect>) {
 #[requires(k@ < s.calls@.len())]
 #[ensures((^s).goals == s.goals && (^s).verdicts == s.verdicts && (^s).phase == s.phase)]
 pub fn go_on(s: &mut State, k: usize, now: Time, effects: &mut Vec<Effect>) {
+    request_certificate(s, k, now, effects);
     match s.calls[k].race.end {
         None => {
             submit_next(s, k, now, effects);
@@ -1209,14 +1289,22 @@ fn done(state: State, effects: Vec<Effect>, action: TlaAction) -> Step<State, Ef
 }
 
 /// The certificate that one run of the call asked for has this label; every
-/// Result of the Race that awaits one gets it, in Race order.
+/// Result of the Race for the whole Goal_Version that awaits one gets it,
+/// in Race order. `leaves`: the certification was the one of the
+/// leaf-Result set (R3.5 criterion 2), and its Results get the label of the
+/// set; a certificate for the one is none for the other.
 #[ensures(true)]
-fn label_awaiting(race: Race, label: Label, now: Time) -> Race {
+fn label_awaiting(race: Race, label: Label, now: Time, leaves: bool) -> Race {
+    if leaves {
+        return on_leaf_set(race, label, now);
+    }
     let mut race = race;
     let mut k = 0;
     #[invariant(k@ <= race.jobs@.len())]
     while k < race.jobs.len() {
-        race = on_certificate(race, k, label, now);
+        if race.jobs[k].partition == 0 {
+            race = on_certificate(race, k, label, now);
+        }
         k += 1;
     }
     race
@@ -1323,7 +1411,8 @@ fn is_standalone_invalid(outcome: Outcome) -> bool {
 /// A run of a call on the Cluster reported a proof that needs a certificate:
 /// it joins the certification of the Goal that goes on, or starts one.
 #[requires(k@ < s.calls@.len())]
-#[ensures((^s).goals == s.goals && (^s).verdicts == s.verdicts && (^s).phase == s.phase)]
+#[ensures((^s).goals == s.goals && (^s).verdicts == s.verdicts && (^s).phase == s.phase
+    && (^s).joined == s.joined && (^s).config == s.config && (^s).local_running == s.local_running)]
 #[ensures((^s).calls@.len() == s.calls@.len())]
 fn start_certificate(s: &mut State, k: usize, run: Run, by: Deadlines, effects: &mut Vec<Effect>) {
     match s.calls[k].cert {
@@ -1362,6 +1451,13 @@ fn job_end(decision: Decision, certify: bool) -> JobEnd {
 fn conclude_job(mut s: State, k: usize, j: usize, evidence: Evidence, facts: RemoteFacts, now: Time) -> Step<State, Effect> {
     let mut effects = Vec::new();
     let rid = s.calls[k].rid;
+    // A Result of a Job for a Partition is one for a Partition, also when
+    // the shell does not say so: it is never proved-standalone (R7.1
+    // criterion 2), and proves the Goal only in a certified leaf-Result
+    // set. What the shell says of a Result is never taken back.
+    let leaf = s.calls[k].race.jobs[j].partition != 0;
+    let for_partition = leaf || evidence.fields.partition;
+    let evidence = Evidence { fields: ResultFields { partition: for_partition, ..evidence.fields }, ..evidence };
     let ctx = context(s.config.clone(), evidence, true);
     let decision = decide(evidence, &ctx, Some(facts));
     let policy = if s.config.stop_on_invalid { Policy::Stop } else { Policy::Continue };
@@ -1396,7 +1492,9 @@ fn conclude_job(mut s: State, k: usize, j: usize, evidence: Evidence, facts: Rem
         }
         None => {
             match what {
-                JobEnd::NeedsCertificate => start_certificate(&mut s, k, Run::Job(j as u64), by, &mut effects),
+                // The leaf-Result set is certified as one unit, when
+                // `go_on` finds it complete (R5.1).
+                JobEnd::NeedsCertificate if !leaf => start_certificate(&mut s, k, Run::Job(j as u64), by, &mut effects),
                 _ => {}
             }
             go_on(&mut s, k, now, &mut effects);
@@ -1426,6 +1524,8 @@ fn logged_late(call: CallId, decision: Decision) -> Vec<LogEntry> {
 fn conclude_late(mut s: State, k: usize, j: usize, evidence: Evidence, facts: RemoteFacts, now: Time) -> Step<State, Effect> {
     let mut call = s.past.remove(k);
     let rid = call.rid;
+    let for_partition = call.race.jobs[j].partition != 0 || evidence.fields.partition;
+    let evidence = Evidence { fields: ResultFields { partition: for_partition, ..evidence.fields }, ..evidence };
     let ctx = context(s.config.clone(), evidence, true);
     let decision = decide(evidence, &ctx, Some(facts));
     call.race = on_job_end(call.race, j, job_end(decision, s.config.certify), Policy::Continue, now);
@@ -1475,10 +1575,13 @@ fn not_certified(s: &mut State, k: usize, outcome: Outcome, now: Time, effects: 
         effects.push(Effect::Answer { rid: call.rid, reply: reply_of(outcome) });
         return;
     }
+    let leaves = certifies_leaves(&s.calls[k]);
     s.calls[k].cert = None;
-    s.calls[k].race = label_awaiting(s.calls[k].race.clone(), Label::NonProof(outcome), now);
+    s.calls[k].race = label_awaiting(s.calls[k].race.clone(), Label::NonProof(outcome), now, leaves);
     match s.calls[k].racer {
-        Racer::Awaiting => s.calls[k].racer = Racer::Ended(outcome),
+        // The certificate of the leaf-Result set was none for the local
+        // member: `go_on` asks for its own.
+        Racer::Awaiting if !leaves => s.calls[k].racer = Racer::Ended(outcome),
         _ => {}
     }
     go_on(s, k, now, effects);
@@ -1493,11 +1596,15 @@ fn certified(mut s: State, k: usize, label: Label, now: Time) -> Step<State, Eff
     let mut effects = Vec::new();
     let rid = s.calls[k].rid;
     let mut log = Vec::new();
+    // The certificate of a leaf-Result set certifies only a complete set
+    // (R3.5 criterion 2, P3.5.2).
+    let leaves = certifies_leaves(&s.calls[k]);
+    let label = if leaves { label_of_leaf_set(leaves_covered(&s.calls[k].race.jobs), label) } else { label };
     match label {
         // The second route to a proof label (R7.1 criterion 3).
         Label::Certified => {
             log.push(LogEntry::Certified { call: rid });
-            s.calls[k].race = label_awaiting(s.calls[k].race.clone(), label, now);
+            s.calls[k].race = label_awaiting(s.calls[k].race.clone(), label, now, leaves);
             s = win(s, k, Label::Certified, &mut effects);
         }
         other => {
@@ -1626,8 +1733,9 @@ fn end_past(past: &Vec<Call>, now: Time, effects: &mut Vec<Effect>, log: &mut Ve
             Some((run, why)) => {
                 effects.push(Effect::CancelCertificate { rid: call.rid, run });
                 log.push(LogEntry::Uncertified { call: call.rid, run, why, late: true });
+                let leaves = certifies_leaves(&call);
                 call.cert = None;
-                call.race = label_awaiting(call.race, Label::NonProof(Outcome::Unchecked), now);
+                call.race = label_awaiting(call.race, Label::NonProof(Outcome::Unchecked), now, leaves);
                 if leaves_something(&call) {
                     kept.push(call);
                 }
@@ -1720,6 +1828,11 @@ fn open_race(s: &mut State, k: usize, now: Time, effects: &mut Vec<Effect>) {
     if member {
         effects.push(Effect::StartLocal { rid });
     }
+    // R3.5 criterion 10: only where the option is on is a Goal split, and
+    // then the Race of a Hard_Goal.
+    if s.config.partitioning && hard {
+        effects.push(Effect::Split { rid });
+    }
 }
 
 /// The Races whose deadline has passed end, and their open Jobs are cancelled
@@ -1751,8 +1864,9 @@ fn close_races(s: &mut State, now: Time, effects: &mut Vec<Effect>) {
 fn certified_late(mut s: State, k: usize, label: Label, now: Time) -> Step<State, Effect> {
     let mut call = s.past.remove(k);
     let rid = call.rid;
+    let leaves = certifies_leaves(&call);
     call.cert = None;
-    call.race = label_awaiting(call.race, label, now);
+    call.race = label_awaiting(call.race, label, now, leaves);
     if leaves_something(&call) {
         s.past.push(call);
     }
@@ -2050,6 +2164,27 @@ pub fn step(mut s: State, i: Input) -> Step<State, Effect> {
             done(s, effects, TlaAction::ClusterLost)
         }
         Input::Proof { now, rid, run } => proofs_came(s, rid, run, now),
+        Input::Partitions { now, rid, leaves, config, tree, driver, pipeline } => {
+            let k = match find_call(&s.calls, rid) {
+                Some(k) => k,
+                None => return discard(s),
+            };
+            if s.calls[k].place != Place::Remote || !s.calls[k].race.hard || config >= s.config.portfolio {
+                return discard(s);
+            }
+            // R2.2 criterion 21, R3.5 criteria 9 and 10: `partition_jobs`
+            // adds nothing where partitioning is off and nothing for a
+            // Solver_Configuration with another Driver or pipeline.
+            let before = s.calls[k].race.jobs.len();
+            let race =
+                partition_jobs(s.calls[k].race.clone(), s.config.partitioning, tree, leaves, config, driver, pipeline);
+            if race.jobs.len() == before {
+                return discard(s);
+            }
+            s.calls[k].race = race;
+            submit_next(&mut s, k, now, &mut effects);
+            done(s, effects, TlaAction::PrintFacts)
+        }
         Input::Certificate { now, rid, run, facts } => {
             match find_call(&s.calls, rid) {
                 Some(k) => {

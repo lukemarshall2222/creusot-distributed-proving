@@ -205,7 +205,7 @@ fn limits() -> impl Strategy<Value = Limits> {
 }
 
 fn config(limits: Limits, seeds: u64, certify_all: bool, local_racer: bool, policies: (bool, bool)) -> Config {
-    Config {
+    Config { partitioning: false,
         local_jobs: 2,
         seeds,
         portfolio: 0,
@@ -237,6 +237,7 @@ fn at(input: Input, now: u64) -> Input {
         | Input::GoalAnnounced { now: t, .. }
         | Input::ProverCall { now: t, .. }
         | Input::PrintFacts { now: t, .. }
+        | Input::Partitions { now: t, .. }
         | Input::CacheHit { now: t, .. }
         | Input::LocalRun { now: t, .. }
         | Input::RemoteResult { now: t, .. }

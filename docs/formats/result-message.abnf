@@ -24,6 +24,7 @@ result-fields   = "(" hash            ; the identifier of the Result
                       number          ; the local time limit in microseconds
                       "(" *hash ")"   ; the identifiers of what was delivered to the solver, in order
                       hash            ; the hash of that list
+                      optional-number ; the Partition that the Job was for; none: the whole Goal_Version
                   ")"
 ; What a Solver_Configuration says beyond its prover and its seed (R2.1).
 configuration   = "(" text            ; its name
@@ -35,7 +36,7 @@ configuration   = "(" text            ; its name
 
 optional-number = "(" [number] ")"
 end             = %s"9:timed-out" / %s"6:exited"
-signature       = %s"64:" 64OCTET     ; Ed25519, over the print of `("dp/sig/result/v4" result-fields)`
+signature       = %s"64:" 64OCTET     ; Ed25519, over the print of `("dp/sig/result/v5" result-fields)`
 
 ; Shared rules. Every value is a canonical S-expression
 ; (canonical-sexp.abnf): an atom is its length in decimal, a colon and

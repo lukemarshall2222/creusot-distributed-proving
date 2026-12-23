@@ -42,6 +42,7 @@ fn prove(dir: &PathBuf, env: &[(&str, &str)]) -> Output {
         "DP_FIRST_PASS", "DP_CERTIFY", "DP_ETHOS", "DP_CPC_SIGNATURE", "DP_FAST_PASS_SECONDS", "DP_FALLBACK",
         "DP_INVALID_ANSWER", "DP_SHARING_WITHIN_GOAL", "DP_SHARING_CROSS_GOAL", "DP_CHECK_SECONDS", "DP_PROOF_MEGABYTES",
         "DP_LOCAL_MEMBER", "DP_PORTFOLIO", "DP_PROOF_DEADLINE_SECONDS", "DP_LABEL_DEADLINE_SECONDS", "DP_PROOF_PRODUCERS",
+        "DP_PARTITIONING", "DP_PARTITION_DEPTH",
     ] {
         command.env_remove(name);
     }
@@ -285,6 +286,48 @@ fn values_that_an_option_does_not_have_are_named_and_start_nothing() {
     )
     .unwrap();
     accepted(&prove(&dir, &[]));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+// P-ID: P3.5.10
+//
+// The `partitioning` option of R3.5 criterion 10: unset and off start a
+// Session as before; on, it needs the Cluster and certification, and a
+// value that the option does not have is named with exit status 2.
+#[test]
+fn the_partitioning_option_is_off_unless_it_is_set_and_can_be_served() {
+    for (text, expected) in [
+        (
+            "[partitioning]\nenabled = true\n",
+            "partitioning.enabled (dp.toml) = true: partitioning needs the cluster option, whose Workers run the Jobs of the Partitions, and certification.enabled (DP_CERTIFY)",
+        ),
+        ("[partitioning]\ndepth = 0\n", "partitioning.depth (dp.toml) = 0: a Partition tree has from 1 to 12 splits on a path"),
+        ("[partitioning]\ndepth = 13\n", "partitioning.depth (dp.toml) = 13: a Partition tree has from 1 to 12 splits on a path"),
+        ("[partitioning]\nenabled = \"deep\"\n", "enabled"),
+        ("[partitioning]\nsplits = 2\n", "splits"),
+    ] {
+        let dir = project("partitioning", Some(text));
+        rejected(&dir, &prove(&dir, &[]), expected);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    let dir = project("partitioning-env", None);
+    for (env, expected) in [
+        (("DP_PARTITIONING", "true"), "partitioning.enabled (DP_PARTITIONING) = true: partitioning needs the cluster option"),
+        (("DP_PARTITIONING", "deep"), "partitioning.enabled (DP_PARTITIONING) = \"deep\""),
+        (("DP_PARTITION_DEPTH", "0"), "partitioning.depth (DP_PARTITION_DEPTH) = 0"),
+        (("DP_PARTITION_DEPTH", "13"), "partitioning.depth (DP_PARTITION_DEPTH) = 13"),
+        (("DP_PARTITION_DEPTH", "two"), "partitioning.depth (DP_PARTITION_DEPTH) = \"two\""),
+    ] {
+        rejected(&dir, &prove(&dir, &[env]), expected);
+    }
+    // Unset, and off: accepted, in the file and in the environment.
+    for env in [vec![], vec![("DP_PARTITIONING", "false")], vec![("DP_PARTITIONING", "false"), ("DP_PARTITION_DEPTH", "12")]] {
+        accepted(&prove(&dir, &env));
+    }
+    fs::write(dir.join("dp.toml"), "[partitioning]\nenabled = false\ndepth = 3\n").unwrap();
+    accepted(&prove(&dir, &[]));
+    // The variable goes before the file.
+    rejected(&dir, &prove(&dir, &[("DP_PARTITIONING", "true")]), "partitioning.enabled (DP_PARTITIONING) = true");
     fs::remove_dir_all(dir).unwrap();
 }
 

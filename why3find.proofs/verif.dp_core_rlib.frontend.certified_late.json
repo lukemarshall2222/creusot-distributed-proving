@@ -3,6 +3,7 @@
   "proofs": {
     "Coma": {
       "vc_certified_late": { "prover": "alt-ergo", "time": 0.076 },
+      "vc_certifies_leaves": { "prover": "alt-ergo", "time": 0.014 },
       "vc_label_awaiting": { "prover": "alt-ergo", "time": 0.018 },
       "vc_leaves_something": { "prover": "alt-ergo", "time": 0.018 },
       "vc_new_Effect": { "prover": "alt-ergo", "time": 0.018 },

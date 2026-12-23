@@ -17,7 +17,8 @@
 //! | `arb_printed_goal` | `printed_goal` | Printed_Goals of one pool of declarations, in many styles of text, with the goal marker right and wrong |
 //! | `arb_lemma` | `lemma` | Lemma texts over one vocabulary with what a reader must say of each: hygienic ones, ones with a solver-style name, a binder, an annotation, a free variable or a wrong sort, oversized ones, and bytes that are no term |
 //! | `arb_provenance` | `provenance` | Provenance_Records with single-field mutations and disagreeing flags; tampered Lemma messages; cases of `admit` with each check failing; arrivals of Lemmas whose used-Lemma edges have cycles and a Job's own exports |
-//! | `arb_hint`, `arb_partition_tree`, `arb_raw_eval` | | stages 6 to 8 |
+//! | `arb_partition_tree` | `partition` | Partition trees over a small pool of literals, their leaves numbered in tree order |
+//! | `arb_hint`, `arb_raw_eval` | | stages 6 to 8 |
 
 pub mod cache_entry;
 pub mod checker_tuple;
@@ -28,6 +29,7 @@ pub mod dispatch;
 pub mod fault_schedule;
 pub mod lemma;
 pub mod message;
+pub mod partition;
 pub mod printed_goal;
 pub mod proofjson;
 pub mod proofs;

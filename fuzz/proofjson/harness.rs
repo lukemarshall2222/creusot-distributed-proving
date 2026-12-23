@@ -52,7 +52,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
         place: Place::Local,
         lemma_dependent: false,
     };
-    let proved = DpEntry {
+    let proved = DpEntry { tree: None,
         label: "proved-standalone".into(),
         replay: vec![replay.clone()],
         imports: Vec::new(),

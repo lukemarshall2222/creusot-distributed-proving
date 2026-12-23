@@ -468,6 +468,7 @@ mod easy_goals;
 mod fallback;
 mod faults;
 mod operator;
+mod partition;
 mod peer;
 mod race;
 mod sharing;

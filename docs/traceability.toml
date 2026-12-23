@@ -1147,7 +1147,7 @@ jobs = [
 [[row]]
 req = "R3.5"
 class = "Soundness-critical"
-scope = "deferred"
+scope = "in scope"
 properties = [
     "P3.5.1",
     "P3.5.2",
@@ -1815,7 +1815,7 @@ jobs = ["sched/eval"]
 [[row]]
 req = "R5.2"
 class = "Soundness-critical"
-scope = "deferred"
+scope = "in scope"
 properties = [
     "P5.2.1",
     "P5.2.2",

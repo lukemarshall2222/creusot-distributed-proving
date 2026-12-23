@@ -9,6 +9,15 @@
 //! A Race that has ended goes on as a record: `on_job_end` labels a late
 //! Result of it and changes nothing else.
 //!
+//! With the `partitioning` option a Race of a Hard_Goal also has Jobs for
+//! the Partitions of the Goal_Version (R3.5): `partition_jobs` adds one per
+//! leaf of the recorded Partition tree and per Portfolio entry that the
+//! tree is for, and marks each with the leaf (`RaceJob::partition`, 0 for a
+//! Job for the whole Goal_Version). A proof-reporting Result for a leaf
+//! proves nothing of the Goal alone: the Race ends by the leaves only when
+//! the certificate of a complete leaf-Result set is certified
+//! (`leaves_covered`, `leaf_request`, `on_leaf_set`; criteria 4 and 5).
+//!
 //! The parameters of the requirement, the hardness rule (`<TBD-10>`), the
 //! bound on open Jobs (`<TBD-8>`) and the Race deadline (`<TBD-9>`), are
 //! arguments; this module has no value for any of them.
@@ -19,10 +28,13 @@ use creusot_std::prelude::{Clone, DeepModel, PartialEq, *};
 
 #[cfg(creusot)]
 use crate::escalation::proof_label;
+#[cfg(creusot)]
+use crate::verdict::leaf_set_label;
 use crate::{
+    certification::Tree,
     frontend::Time,
     labels::{most_informative, Outcome},
-    verdict::Label,
+    verdict::{label_of_leaf_set, same_hash, Hash, Label},
 };
 
 /// The configured hardness rule (criterion 1).
@@ -85,13 +97,20 @@ pub enum JobStatus {
 pub struct RaceJob {
     /// The position of its Solver_Configuration in the configuration list.
     pub config: u64,
+    /// The Partition that the Job is for (criterion 21): its identifier in
+    /// the recorded Partition tree, from 1. Zero: the Job is for the whole
+    /// Goal_Version.
+    pub partition: u64,
     pub status: JobStatus,
 }
 
 /// How a Race ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, DeepModel)]
 pub enum End {
-    /// A Result of this Job got a proof label first (criterion 8).
+    /// A Result of this Job got a proof label first (criterion 8). For a
+    /// Job for a Partition: the leaf-Result set of the Race was labelled
+    /// certified (R3.5 criterion 7), and `job` is the first Job of the set
+    /// in the order of the Race.
     Won { job: usize, label: Label },
     /// Without a winner, under criterion 11, 13 or 16, with the most
     /// informative outcome (criterion 14).
@@ -229,7 +248,8 @@ pub fn same_but(a: Race, b: Race, job: Int) -> bool {
     pearlite! {
         a.hard == b.hard && a.deadline == b.deadline && a.cancelled == b.cancelled
         && a.jobs@.len() == b.jobs@.len()
-        && (forall<i> 0 <= i && i < a.jobs@.len() ==> a.jobs[i].config == b.jobs[i].config)
+        && (forall<i> 0 <= i && i < a.jobs@.len() ==> a.jobs[i].config == b.jobs[i].config
+            && a.jobs[i].partition == b.jobs[i].partition)
         && (forall<i> 0 <= i && i < a.jobs@.len() && i != job ==> a.jobs[i] == b.jobs[i])
     }
 }
@@ -257,6 +277,62 @@ pub fn decided(old: Race, new: Race, job: usize, label: Option<Label>, stop: boo
                 Some(_) => false,
             })
     }
+}
+
+// ---- Partitions (R2.2 criterion 21, R3.5) ------------------------------------
+
+/// The most leaves of a Partition tree that a Race takes Jobs for.
+pub const MAX_LEAVES: u64 = 4096;
+
+/// A Result for the Partition `p` awaits certification.
+#[logic(open)]
+pub fn leaf_awaits(jobs: Seq<RaceJob>, p: u64) -> bool {
+    pearlite! { exists<i> 0 <= i && i < jobs.len() && jobs[i].partition == p && jobs[i].status == JobStatus::Awaiting }
+}
+
+/// The leaf-Result set of the Race is complete: the Race has Jobs for
+/// Partitions, and a Result that reports a proof awaits certification for
+/// every Partition that it has a Job for.
+#[logic(open)]
+pub fn covered(jobs: Seq<RaceJob>) -> bool {
+    pearlite! {
+        (exists<i> 0 <= i && i < jobs.len() && jobs[i].partition@ != 0)
+        && forall<i> 0 <= i && i < jobs.len() && jobs[i].partition@ != 0 ==> leaf_awaits(jobs, jobs[i].partition)
+    }
+}
+
+/// A Job for a Partition can still bring a Result.
+#[logic(open)]
+pub fn leaf_pending(jobs: Seq<RaceJob>) -> bool {
+    pearlite! {
+        exists<i> 0 <= i && i < jobs.len() && jobs[i].partition@ != 0
+            && (jobs[i].status == JobStatus::Waiting || jobs[i].status == JobStatus::Open)
+    }
+}
+
+/// The Race has a Job for a Partition with the Solver_Configuration
+/// `config`.
+#[logic(open)]
+pub fn split_for(jobs: Seq<RaceJob>, config: u64) -> bool {
+    pearlite! { exists<i> 0 <= i && i < jobs.len() && jobs[i].partition@ != 0 && jobs[i].config == config }
+}
+
+/// How a Result ends the Job `j` (P3.5.5): a Result for a Partition proves
+/// no Goal by itself, whatever label it comes with, and awaits the
+/// certification of its leaf-Result set.
+#[logic(open)]
+pub fn end_of(j: RaceJob, what: JobEnd) -> JobEnd {
+    pearlite! { match what {
+        JobEnd::Labelled(l) => if j.partition@ != 0 && proof_label(l) { JobEnd::NeedsCertificate } else { what },
+        _ => what,
+    } }
+}
+
+/// The label that a certificate for the Result of the Job `j` alone gives
+/// it: none certifies the Result of a Partition (P3.5.5).
+#[logic(open)]
+pub fn single_label(j: RaceJob, label: Label) -> Label {
+    pearlite! { if j.partition@ != 0 && proof_label(label) { Label::NonProof(Outcome::Unchecked) } else { label } }
 }
 
 // ---- The functions -----------------------------------------------------------
@@ -385,7 +461,7 @@ fn settle(race: Race, now: Time) -> Race {
 #[ensures(result.deadline@ == if now@ + limit@ <= u64::MAX@ { now@ + limit@ } else { u64::MAX@ })]
 #[ensures(result.jobs@.len() == if hard { portfolio@ } else { derived@ })]
 #[ensures(forall<i> 0 <= i && i < result.jobs@.len()
-    ==> result.jobs[i].config@ == i && result.jobs[i].status == JobStatus::Waiting)]
+    ==> result.jobs[i].config@ == i && result.jobs[i].partition@ == 0 && result.jobs[i].status == JobStatus::Waiting)]
 #[ensures(fallen_back ==> result.end == Some(End::Fallback))]
 #[ensures(!fallen_back && limit@ > 0 && now@ < u64::MAX@ && result.jobs@.len() > 0 ==> result.end == None)]
 pub fn form_race(hard: bool, portfolio: u64, derived: u64, now: Time, limit: Time, fallen_back: bool) -> Race {
@@ -394,9 +470,9 @@ pub fn form_race(hard: bool, portfolio: u64, derived: u64, now: Time, limit: Tim
     let mut config = 0;
     #[invariant(config@ <= count@ && jobs@.len() == config@)]
     #[invariant(forall<i> 0 <= i && i < jobs@.len()
-        ==> jobs[i].config@ == i && jobs[i].status == JobStatus::Waiting)]
+        ==> jobs[i].config@ == i && jobs[i].partition@ == 0 && jobs[i].status == JobStatus::Waiting)]
     while config < count {
-        jobs.push(RaceJob { config, status: JobStatus::Waiting });
+        jobs.push(RaceJob { config, partition: 0, status: JobStatus::Waiting });
         config += 1;
     }
     let deadline = if now > u64::MAX - limit { u64::MAX } else { now + limit };
@@ -462,6 +538,7 @@ pub fn submits(race: Race, now: Time, connected: bool) -> bool {
     && race.jobs[result.1[k]@].status == JobStatus::Waiting
     && result.0.jobs[result.1[k]@].status == JobStatus::Open)]
 #[ensures(forall<i> 0 <= i && i < race.jobs@.len() ==> result.0.jobs[i].config == race.jobs[i].config
+    && result.0.jobs[i].partition == race.jobs[i].partition
     && (result.0.jobs[i] == race.jobs[i]
         || race.jobs[i].status == JobStatus::Waiting && result.0.jobs[i].status == JobStatus::Open))]
 #[ensures(open_among(result.0.jobs@, result.0.jobs@.len()) <= max_open@
@@ -489,6 +566,7 @@ pub fn next_submissions(race: Race, now: Time, max_open: usize, connected: bool)
         && _old.jobs[chosen[k]@].status == JobStatus::Waiting
         && race.jobs[chosen[k]@].status == JobStatus::Open)]
     #[invariant(forall<i> 0 <= i && i < _old.jobs@.len() ==> race.jobs[i].config == _old.jobs[i].config
+        && race.jobs[i].partition == _old.jobs[i].partition
         && (race.jobs[i] == _old.jobs[i]
             || _old.jobs[i].status == JobStatus::Waiting && race.jobs[i].status == JobStatus::Open))]
     #[invariant(open@ == open_among(race.jobs@, race.jobs@.len()))]
@@ -518,7 +596,7 @@ pub fn next_submissions(race: Race, now: Time, max_open: usize, connected: bool)
 #[requires(job@ < race.jobs@.len())]
 #[ensures(race.jobs[job@].status != JobStatus::Open ==> result == race)]
 #[ensures(same_but(race, result, job@))]
-#[ensures(race.jobs[job@].status == JobStatus::Open ==> result.jobs[job@].status == match what {
+#[ensures(race.jobs[job@].status == JobStatus::Open ==> result.jobs[job@].status == match end_of(race.jobs[job@], what) {
     JobEnd::Failed => JobStatus::Ended(Label::NonProof(Outcome::Failed)),
     JobEnd::Labelled(l) => JobStatus::Ended(l),
     // P2.2.19: a Result that comes after the end is unchecked, and nothing
@@ -527,13 +605,22 @@ pub fn next_submissions(race: Race, now: Time, max_open: usize, connected: bool)
         else { JobStatus::Ended(Label::NonProof(Outcome::Unchecked)) },
 })]
 #[ensures(race.jobs[job@].status == JobStatus::Open ==> decided(race, result, job,
-    match what { JobEnd::Labelled(l) => Some(l), _ => None },
+    match end_of(race.jobs[job@], what) { JobEnd::Labelled(l) => Some(l), _ => None },
     policy == Policy::Stop && what == JobEnd::Labelled(Label::NonProof(Outcome::StandaloneInvalid)), now))]
+// P3.5.5: no single Result for a Partition is the winner.
+#[ensures(race.end == None && race.jobs[job@].partition@ != 0 ==> match result.end {
+    Some(End::Won { .. }) => false,
+    _ => true,
+})]
 pub fn on_job_end(race: Race, job: usize, what: JobEnd, policy: Policy, now: Time) -> Race {
     match race.jobs[job].status {
         JobStatus::Open => {}
         _ => return race,
     }
+    let what = match what {
+        JobEnd::Labelled(label) if race.jobs[job].partition != 0 && is_proof(label) => JobEnd::NeedsCertificate,
+        other => other,
+    };
     let mut race = race;
     let going = match race.end {
         None => true,
@@ -571,13 +658,20 @@ pub fn on_job_end(race: Race, job: usize, what: JobEnd, policy: Policy, now: Tim
 #[requires(job@ < race.jobs@.len())]
 #[ensures(race.jobs[job@].status != JobStatus::Awaiting ==> result == race)]
 #[ensures(same_but(race, result, job@))]
-#[ensures(race.jobs[job@].status == JobStatus::Awaiting ==> result.jobs[job@].status == JobStatus::Ended(label)
-    && decided(race, result, job, Some(label), false, now))]
+#[ensures(race.jobs[job@].status == JobStatus::Awaiting
+    ==> result.jobs[job@].status == JobStatus::Ended(single_label(race.jobs[job@], label))
+    && decided(race, result, job, Some(single_label(race.jobs[job@], label)), false, now))]
+// P3.5.5: no single Result for a Partition is the winner.
+#[ensures(race.end == None && race.jobs[job@].partition@ != 0 ==> match result.end {
+    Some(End::Won { .. }) => false,
+    _ => true,
+})]
 pub fn on_certificate(race: Race, job: usize, label: Label, now: Time) -> Race {
     match race.jobs[job].status {
         JobStatus::Awaiting => {}
         _ => return race,
     }
+    let label = if race.jobs[job].partition != 0 && is_proof(label) { Label::NonProof(Outcome::Unchecked) } else { label };
     let mut race = race;
     race.jobs[job].status = JobStatus::Ended(label);
     match race.end {
@@ -629,6 +723,7 @@ pub fn on_deadline(race: Race, now: Time) -> (Race, bool) {
 #[ensures(race.end == None ==> !has_open(result.jobs@))]
 #[ensures(race.end == None ==> forall<i> 0 <= i && i < race.jobs@.len()
     ==> result.jobs[i].config == race.jobs[i].config
+        && result.jobs[i].partition == race.jobs[i].partition
         && result.jobs[i].status == if race.jobs[i].status == JobStatus::Open {
             JobStatus::Ended(Label::NonProof(Outcome::Failed))
         } else {
@@ -637,7 +732,8 @@ pub fn on_deadline(race: Race, now: Time) -> (Race, bool) {
 #[ensures(forall<i> race.jobs@.len() <= i && i < result.jobs@.len()
     ==> result.jobs[i].status == JobStatus::Waiting
         && exists<j> 0 <= j && j < race.jobs@.len() && race.jobs[j].status == JobStatus::Open
-            && race.jobs[j].config == result.jobs[i].config)]
+            && race.jobs[j].config == result.jobs[i].config
+            && race.jobs[j].partition == result.jobs[i].partition)]
 pub fn on_restart(race: Race) -> Race {
     match race.end {
         Some(_) => return race,
@@ -652,6 +748,7 @@ pub fn on_restart(race: Race) -> Race {
         && race.cancelled == _old.cancelled)]
     #[invariant(forall<i> k@ <= i && i < before@ ==> race.jobs[i] == _old.jobs[i])]
     #[invariant(forall<i> 0 <= i && i < k@ ==> race.jobs[i].config == _old.jobs[i].config
+        && race.jobs[i].partition == _old.jobs[i].partition
         && race.jobs[i].status == if _old.jobs[i].status == JobStatus::Open {
             JobStatus::Ended(Label::NonProof(Outcome::Failed))
         } else {
@@ -660,19 +757,284 @@ pub fn on_restart(race: Race) -> Race {
     #[invariant(forall<i> before@ <= i && i < race.jobs@.len()
         ==> race.jobs[i].status == JobStatus::Waiting
             && exists<j> 0 <= j && j < k@ && _old.jobs[j].status == JobStatus::Open
-                && _old.jobs[j].config == race.jobs[i].config)]
+                && _old.jobs[j].config == race.jobs[i].config
+                && _old.jobs[j].partition == race.jobs[i].partition)]
     while k < before {
         match race.jobs[k].status {
             JobStatus::Open => {
-                let config = race.jobs[k].config;
+                let (config, partition) = (race.jobs[k].config, race.jobs[k].partition);
                 race.jobs[k].status = JobStatus::Ended(Label::NonProof(Outcome::Failed));
-                race.jobs.push(RaceJob { config, status: JobStatus::Waiting });
+                race.jobs.push(RaceJob { config, partition, status: JobStatus::Waiting });
             }
             _ => {}
         }
         k += 1;
     }
     race
+}
+
+// ---- The Jobs and the Results of Partitions (criterion 21, R3.5) ---------------
+
+#[ensures(result == split_for(jobs@, config))]
+fn is_split_for(jobs: &Vec<RaceJob>, config: u64) -> bool {
+    let mut k = 0;
+    #[invariant(k@ <= jobs@.len())]
+    #[invariant(forall<i> 0 <= i && i < k@ ==> !(jobs[i].partition@ != 0 && jobs[i].config == config))]
+    while k < jobs.len() {
+        if jobs[k].partition != 0 && jobs[k].config == config {
+            return true;
+        }
+        k += 1;
+    }
+    false
+}
+
+/// The Jobs of the Partitions of the Race's Goal_Version join the Race
+/// (criterion 21): one for each of the `leaves` leaves of the recorded
+/// Partition tree, numbered from 1 in the order of the tree, with the
+/// Solver_Configuration at `config` of the configuration list, whose Driver
+/// hash is `driver` and whose Transformation_Pipeline hash is `pipeline`.
+/// They wait for `next_submissions`, so the bound on open Jobs holds for
+/// them too.
+///
+/// - P3.5.10: with partitioning not enabled, no Job for a Partition is
+///   created.
+/// - P3.5.8 (R3.5 criterion 9): none is created with a Solver_Configuration
+///   whose Driver hash or Transformation_Pipeline hash is not the one that
+///   the tree records; the caller logs the configuration as skipped.
+/// - Nothing is added to a Race that has ended, for a tree without a split
+///   or with more than `MAX_LEAVES` leaves, or for a Solver_Configuration
+///   that the Race has Jobs for Partitions of already; and no Job of the
+///   Race changes.
+#[ensures(!enabled ==> result == race)]
+#[ensures(!(tree.driver == driver && tree.pipeline == pipeline) ==> result == race)]
+#[ensures(race.end != None || split_for(race.jobs@, config) ==> result == race)]
+#[ensures(result.hard == race.hard && result.deadline == race.deadline
+    && result.cancelled == race.cancelled && result.end == race.end)]
+#[ensures(result.jobs@.len() == race.jobs@.len() || result.jobs@.len() == race.jobs@.len() + leaves@)]
+#[ensures(forall<i> 0 <= i && i < race.jobs@.len() ==> result.jobs[i] == race.jobs[i])]
+#[ensures(forall<i> race.jobs@.len() <= i && i < result.jobs@.len()
+    ==> result.jobs[i].config == config && result.jobs[i].status == JobStatus::Waiting
+        && result.jobs[i].partition@ == i - race.jobs@.len() + 1)]
+#[ensures(enabled && tree.driver == driver && tree.pipeline == pipeline && race.end == None
+    && !split_for(race.jobs@, config) && 2 <= leaves@ && leaves@ <= MAX_LEAVES@
+    ==> result.jobs@.len() == race.jobs@.len() + leaves@)]
+pub fn partition_jobs(race: Race, enabled: bool, tree: Tree, leaves: u64, config: u64, driver: Hash, pipeline: Hash) -> Race {
+    if !enabled || !(same_hash(tree.driver, driver) && same_hash(tree.pipeline, pipeline)) {
+        return race;
+    }
+    match race.end {
+        Some(_) => return race,
+        None => {}
+    }
+    if leaves < 2 || leaves > MAX_LEAVES || is_split_for(&race.jobs, config) {
+        return race;
+    }
+    let mut race = race;
+    let _old = snapshot! { race };
+    let mut p: u64 = 0;
+    #[invariant(p@ <= leaves@ && race.jobs@.len() == _old.jobs@.len() + p@)]
+    #[invariant(race.hard == _old.hard && race.deadline == _old.deadline
+        && race.cancelled == _old.cancelled && race.end == _old.end)]
+    #[invariant(forall<i> 0 <= i && i < _old.jobs@.len() ==> race.jobs[i] == _old.jobs[i])]
+    #[invariant(forall<i> _old.jobs@.len() <= i && i < race.jobs@.len()
+        ==> race.jobs[i].config == config && race.jobs[i].status == JobStatus::Waiting
+            && race.jobs[i].partition@ == i - _old.jobs@.len() + 1)]
+    while p < leaves {
+        p += 1;
+        race.jobs.push(RaceJob { config, partition: p, status: JobStatus::Waiting });
+    }
+    race
+}
+
+#[ensures(result == leaf_awaits(jobs@, p))]
+fn leaf_has_result(jobs: &Vec<RaceJob>, p: u64) -> bool {
+    let mut k = 0;
+    #[invariant(k@ <= jobs@.len())]
+    #[invariant(forall<i> 0 <= i && i < k@ ==> !(jobs[i].partition == p && jobs[i].status == JobStatus::Awaiting))]
+    while k < jobs.len() {
+        if jobs[k].partition == p {
+            match jobs[k].status {
+                JobStatus::Awaiting => return true,
+                _ => {}
+            }
+        }
+        k += 1;
+    }
+    false
+}
+
+/// The leaf-Result set of the Race is complete (R5.1 criterion 10): a
+/// Result that reports a proof awaits certification for every Partition.
+#[ensures(result == covered(jobs@))]
+pub fn leaves_covered(jobs: &Vec<RaceJob>) -> bool {
+    let mut any = false;
+    let mut k = 0;
+    #[invariant(k@ <= jobs@.len())]
+    #[invariant(any == exists<i> 0 <= i && i < k@ && jobs[i].partition@ != 0)]
+    #[invariant(forall<i> 0 <= i && i < k@ && jobs[i].partition@ != 0 ==> leaf_awaits(jobs@, jobs[i].partition))]
+    while k < jobs.len() {
+        if jobs[k].partition != 0 {
+            if !leaf_has_result(jobs, jobs[k].partition) {
+                return false;
+            }
+            any = true;
+        }
+        k += 1;
+    }
+    any
+}
+
+/// The first Job for the whole Goal_Version whose Result awaits
+/// certification.
+#[ensures(match result {
+    Some(k) => k@ < jobs@.len() && jobs[k@].partition@ == 0 && jobs[k@].status == JobStatus::Awaiting,
+    None => forall<i> 0 <= i && i < jobs@.len() ==> !(jobs[i].partition@ == 0 && jobs[i].status == JobStatus::Awaiting),
+})]
+pub fn whole_request(jobs: &Vec<RaceJob>) -> Option<usize> {
+    let mut k = 0;
+    #[invariant(k@ <= jobs@.len())]
+    #[invariant(forall<i> 0 <= i && i < k@ ==> !(jobs[i].partition@ == 0 && jobs[i].status == JobStatus::Awaiting))]
+    while k < jobs.len() {
+        if jobs[k].partition == 0 {
+            match jobs[k].status {
+                JobStatus::Awaiting => return Some(k),
+                _ => {}
+            }
+        }
+        k += 1;
+    }
+    None
+}
+
+/// Whether the one certification of the leaf-Result set starts now, and for
+/// which Job it is asked: the first Job for a Partition whose Result awaits
+/// it (R5.1, certification start). It starts when the set is complete; and
+/// when it cannot become complete any more, so that its Results get their
+/// label: at the Race deadline (`late`), or when no Job for a Partition
+/// waits or is open.
+#[ensures(match result {
+    Some(k) => k@ < jobs@.len() && jobs[k@].partition@ != 0 && jobs[k@].status == JobStatus::Awaiting
+        && (covered(jobs@) || late || !leaf_pending(jobs@)),
+    None => !covered(jobs@),
+})]
+pub fn leaf_request(jobs: &Vec<RaceJob>, late: bool) -> Option<usize> {
+    let mut first: Option<usize> = None;
+    let mut pending = false;
+    let mut k = 0;
+    #[invariant(k@ <= jobs@.len())]
+    #[invariant(match first {
+        Some(f) => f@ < k@ && jobs[f@].partition@ != 0 && jobs[f@].status == JobStatus::Awaiting,
+        None => forall<i> 0 <= i && i < k@ ==> !(jobs[i].partition@ != 0 && jobs[i].status == JobStatus::Awaiting),
+    })]
+    #[invariant(pending == exists<i> 0 <= i && i < k@ && jobs[i].partition@ != 0
+        && (jobs[i].status == JobStatus::Waiting || jobs[i].status == JobStatus::Open))]
+    while k < jobs.len() {
+        if jobs[k].partition != 0 {
+            match jobs[k].status {
+                JobStatus::Awaiting => {
+                    first = match first {
+                        Some(f) => Some(f),
+                        None => Some(k),
+                    };
+                }
+                JobStatus::Waiting | JobStatus::Open => pending = true,
+                JobStatus::Ended(_) => {}
+            }
+        }
+        k += 1;
+    }
+    match first {
+        Some(f) => {
+            if late || !pending || leaves_covered(jobs) {
+                Some(f)
+            } else {
+                None
+            }
+        }
+        None => None,
+    }
+}
+
+/// The one certification of the leaf-Result set of the Race gave the label
+/// `label` (R3.5 criteria 2, 6 and 7): every Result for a Partition that
+/// awaits certification gets the label of the set, which is certified only
+/// for a complete set (`leaf_set_label`), and a Race that has not ended is
+/// won by the set then, with its first Job as the winner's name. The Jobs
+/// for the whole Goal_Version are as they were.
+///
+/// P3.5.5: a Race is won here only by a complete leaf-Result set with the
+/// label certified, and such a set wins a Race that has not ended.
+#[ensures(result.hard == race.hard && result.deadline == race.deadline && result.cancelled == race.cancelled)]
+#[ensures(result.jobs@.len() == race.jobs@.len())]
+#[ensures(forall<i> 0 <= i && i < race.jobs@.len() ==> result.jobs[i].config == race.jobs[i].config
+    && result.jobs[i].partition == race.jobs[i].partition
+    && result.jobs[i].status == if race.jobs[i].partition@ != 0 && race.jobs[i].status == JobStatus::Awaiting {
+        JobStatus::Ended(leaf_set_label(covered(race.jobs@), label))
+    } else {
+        race.jobs[i].status
+    })]
+#[ensures(race.end != None ==> result.end == race.end)]
+#[ensures(race.end == None ==> match result.end {
+    Some(End::Won { job, label: l }) => covered(race.jobs@) && label == Label::Certified && l == Label::Certified
+        && job@ < race.jobs@.len() && race.jobs[job@].partition@ != 0
+        && race.jobs[job@].status == JobStatus::Awaiting,
+    Some(End::Lost(best)) => best_of(result.jobs@, best) && may_end(result.jobs@, result.deadline, now),
+    None => !may_end(result.jobs@, result.deadline, now),
+    Some(_) => false,
+})]
+#[ensures(race.end == None && covered(race.jobs@) && label == Label::Certified
+    ==> match result.end {
+        Some(End::Won { label: l, .. }) => l == Label::Certified,
+        _ => false,
+    })]
+pub fn on_leaf_set(race: Race, label: Label, now: Time) -> Race {
+    let label = label_of_leaf_set(leaves_covered(&race.jobs), label);
+    let mut race = race;
+    let _old = snapshot! { race };
+    let mut first: Option<usize> = None;
+    let mut k = 0;
+    #[invariant(k@ <= race.jobs@.len() && race.jobs@.len() == _old.jobs@.len())]
+    #[invariant(race.hard == _old.hard && race.deadline == _old.deadline
+        && race.cancelled == _old.cancelled && race.end == _old.end)]
+    #[invariant(forall<i> k@ <= i && i < race.jobs@.len() ==> race.jobs[i] == _old.jobs[i])]
+    #[invariant(forall<i> 0 <= i && i < k@ ==> race.jobs[i].config == _old.jobs[i].config
+        && race.jobs[i].partition == _old.jobs[i].partition
+        && race.jobs[i].status == if _old.jobs[i].partition@ != 0 && _old.jobs[i].status == JobStatus::Awaiting {
+            JobStatus::Ended(label)
+        } else {
+            _old.jobs[i].status
+        })]
+    #[invariant(match first {
+        Some(f) => f@ < k@ && _old.jobs[f@].partition@ != 0 && _old.jobs[f@].status == JobStatus::Awaiting,
+        None => forall<i> 0 <= i && i < k@
+            ==> !(_old.jobs[i].partition@ != 0 && _old.jobs[i].status == JobStatus::Awaiting),
+    })]
+    while k < race.jobs.len() {
+        if race.jobs[k].partition != 0 {
+            match race.jobs[k].status {
+                JobStatus::Awaiting => {
+                    race.jobs[k].status = JobStatus::Ended(label);
+                    first = match first {
+                        Some(f) => Some(f),
+                        None => Some(k),
+                    };
+                }
+                _ => {}
+            }
+        }
+        k += 1;
+    }
+    match race.end {
+        Some(_) => race,
+        None => match first {
+            Some(job) if is_proof(label) => {
+                race.end = Some(End::Won { job, label });
+                race
+            }
+            _ => settle(race, now),
+        },
+    }
 }
 
 /// The Session fell back (criterion 20), the per-goal deadline gave the Goal

@@ -7,7 +7,10 @@
 //! a Job itself with a Result that it signs with a key of its own, under
 //! the name of a registered Worker or of a Worker that it invented; it
 //! forwards a Worker's Result unchanged, twice, with a changed answer or
-//! under another Job; it replays old Results; it reports Jobs as failed;
+//! under another Job; it assigns a Job for a Partition with a problem that
+//! has other Partition_Assumptions, as a Partition that the tree does not
+//! have, or under another Driver, and a Job for a whole Goal_Version as a
+//! Partition; it replays old Results; it reports Jobs as failed;
 //! it names itself another start of the Coordinator; it sends registries
 //! and revocations that the operator did not sign, and commands in the
 //! operator's name; and it sends every kind of message of the grammar to
@@ -42,6 +45,12 @@ use ed25519_dalek::SigningKey;
 
 /// The kinds of `Adversary::message`.
 const KINDS: u64 = 19;
+
+/// The Partition_Assumption that the adversary adds to the problem of a
+/// Partition. A script of the simulated solver may prove the problem with
+/// it (`;sim-if`), as a real solver would with an assumption that
+/// contradicts the others.
+pub const ADDED_ASSUMPTION: &str = "(adversary)";
 
 pub struct Adversary<E> {
     env: E,
@@ -123,7 +132,7 @@ impl<E: Env> Adversary<E> {
     fn invented(job: &Job, worker: &str) -> SignedResult {
         // The pinned binary, as the Job names it.
         let binary_hash = job.binaries.first().copied().unwrap_or(BINARY_HASH);
-        let fields = ResultFields {
+        let fields = ResultFields { partition: None,
             result_id: hash::result_id(worker, &job.job_id, &Hash([0xad; 32]), 1),
             job_id: job.job_id.clone(),
             goal: job.goal.clone(),
@@ -159,8 +168,79 @@ impl<E: Env> Adversary<E> {
         self.env.send(peer, &Message::Assign { job, local_micros, velocity });
     }
 
+    /// A Job for a Partition, assigned as another one than the Front_End
+    /// made (R3.5 criteria 4, 5 and 9): with a problem that has one
+    /// Partition_Assumption more, one less or the last one negated, as a
+    /// Partition that the tree does not have, or under another Driver.
+    /// The Worker signs what it ran. `false`: nothing was done, for the
+    /// Printed_Goal of the Job is not known.
+    fn assign_other_partition(&mut self, job: &Job) -> bool {
+        let (Some(named), Some(blob)) = (job.partition.clone(), self.blobs.get(&job.task_hash).cloned()) else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&blob.goal).into_owned();
+        // The Partition_Assumptions are the assertions right before the
+        // `check-sat` line (`partition::problem`).
+        let lines: Vec<&str> = text.lines().collect();
+        let Some(at) = lines.iter().position(|l| l.starts_with("(check-sat")) else { return false };
+        let last = at.checked_sub(1).filter(|_| !named.assumptions.is_empty());
+        let rebuilt = |lines: Vec<String>| lines.iter().map(|l| format!("{l}\n")).collect::<String>().into_bytes();
+        let owned = || lines.iter().map(|l| l.to_string()).collect::<Vec<String>>();
+        let mut assumptions = named.assumptions.clone();
+        let (what, id, blob): (&'static str, u64, TaskBlob) = match (self.random(5), last) {
+            (0, _) => {
+                let mut changed = owned();
+                changed.insert(at, format!("(assert {ADDED_ASSUMPTION})"));
+                assumptions.push(ADDED_ASSUMPTION.as_bytes().to_vec());
+                ("assigned a Partition with an added Partition_Assumption", named.id, TaskBlob { goal: rebuilt(changed), ..blob })
+            }
+            (1, Some(last)) => {
+                let mut changed = owned();
+                changed.remove(last);
+                assumptions.pop();
+                ("assigned a Partition with a dropped Partition_Assumption", named.id, TaskBlob { goal: rebuilt(changed), ..blob })
+            }
+            (2, Some(last)) => {
+                let mut changed = owned();
+                let swapped = dp_formats::partition::negated(assumptions.last().expect("an assumption"));
+                changed[last] = format!("(assert {})", String::from_utf8_lossy(&swapped));
+                *assumptions.last_mut().expect("an assumption") = swapped;
+                ("assigned a Partition with a swapped Partition_Assumption", named.id, TaskBlob { goal: rebuilt(changed), ..blob })
+            }
+            (3, _) => ("assigned as an unknown Partition", named.id + 1_000, blob),
+            _ => {
+                let driver = [blob.driver.as_slice(), b"-of-another"].concat();
+                ("assigned a Partition under another Driver", named.id, TaskBlob { driver, ..blob })
+            }
+        };
+        self.count(what);
+        let task_hash = blob.task_hash();
+        self.blobs.insert(task_hash, blob);
+        let partition = Some(dp_formats::cluster::JobPartition { id, assumptions });
+        self.assign(Job { task_hash, partition, ..job.clone() }, 1);
+        true
+    }
+
     fn submitted(&mut self, job: Job) {
         self.jobs.push(job.clone());
+        // A Job for a Partition: every second one as another Partition.
+        // (No random number is taken for a Job that is for none, so the
+        // schedule of a Session without Partitions is as it was.)
+        if job.partition.is_some() && self.random(2) == 0 && self.assign_other_partition(&job) {
+            return;
+        }
+        // A Job for the whole Goal_Version, where a Job for a Partition of
+        // the Goal is known: now and then assigned as that Partition, so
+        // that the Worker's Result is one for the Partition under the Job
+        // for the whole.
+        let leaf = self.jobs.iter().rev().find(|j| j.partition.is_some() && j.goal == job.goal).cloned();
+        if let (None, Some(leaf)) = (&job.partition, leaf) {
+            if self.random(3) == 0 {
+                self.count("assigned a whole Goal_Version as a Partition");
+                self.assign(Job { task_hash: leaf.task_hash, partition: leaf.partition, ..job }, 1);
+                return;
+            }
+        }
         match self.random(10) {
             0..=3 => {
                 self.count("assigned honestly");

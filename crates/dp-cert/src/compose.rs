@@ -76,13 +76,18 @@ impl std::error::Error for ComposeError {}
 
 const NO_LEAF: &str = "a Partition_Assumption needs the scope of its leaf";
 
-fn not(term: Term) -> Term {
+pub(crate) fn not(term: Term) -> Term {
     Term::list([Term::atom("not"), term])
 }
 
-/// The names of a format: `@` starts the names of a CPC proof.
-struct Names {
-    sigil: &'static str,
+/// The names of a format: `@` starts the names of a CPC proof. `leaf`
+/// stands before the names of the justifications and of the target of one
+/// leaf Partition (`partition.rs`), so that the names of two leaves cannot
+/// meet; it is empty for a Goal_Version that is not partitioned. The
+/// Assertions of the local print have one name in every leaf.
+pub(crate) struct Names {
+    pub(crate) sigil: &'static str,
+    pub(crate) leaf: String,
 }
 
 impl Names {
@@ -90,17 +95,17 @@ impl Names {
         format!("{}a{k}", self.sigil)
     }
     fn lemma(&self, id: u64) -> String {
-        format!("{}l{id}", self.sigil)
+        format!("{}{}l{id}", self.sigil, self.leaf)
     }
     fn hint(&self, id: u64) -> String {
-        format!("{}h{id}", self.sigil)
+        format!("{}{}h{id}", self.sigil, self.leaf)
     }
     /// The prefix of the step names of one body.
     fn inside(&self, of: &str) -> String {
         format!("{of}.")
     }
     fn target(&self) -> String {
-        format!("{}t.", self.sigil)
+        format!("{}{}t.", self.sigil, self.leaf)
     }
     /// A step name of a received proof under a prefix.
     fn prefixed(&self, prefix: &str, name: &str) -> String {
@@ -110,9 +115,9 @@ impl Names {
 
 /// The Assertions that the certificate assumes, each with its name.
 #[derive(Default)]
-struct Assertions {
+pub(crate) struct Assertions {
     names: BTreeMap<String, String>,
-    order: Vec<(String, Term)>,
+    pub(crate) order: Vec<(String, Term)>,
 }
 
 impl Assertions {
@@ -143,19 +148,23 @@ impl Earlier<'_> {
     }
 }
 
-/// The name that stands for an open assumption in a body.
+/// The name that stands for an open assumption in a body. `assumed`: the
+/// Partition_Assumptions of the leaf scope that the body stands in, by the
+/// canonical form of each, with the name of the scope's assumption (R5.2
+/// criterion 10); none outside a leaf scope.
 fn stand_in(
     names: &Names,
     assertions: &mut Assertions,
     earlier: &Earlier<'_>,
     scope: Option<&str>,
+    assumed: &BTreeMap<String, String>,
     source: Option<&Source>,
     formula: &Term,
 ) -> Result<String, ComposeError> {
     match source {
         None => Err(ComposeError("a proof has more assumptions than the plan has sources")),
         Some(Source::Local) => Ok(assertions.add(names, formula)),
-        Some(Source::Assumed) => Err(ComposeError(NO_LEAF)),
+        Some(Source::Assumed) => assumed.get(&key(formula)).cloned().ok_or(ComposeError(NO_LEAF)),
         Some(Source::Earlier(id)) => earlier.name(names, *id),
         Some(Source::Negation) => {
             scope.map(str::to_string).ok_or(ComposeError("the target proof has no scope that discharges a negation"))
@@ -180,6 +189,7 @@ fn cpc_body(
     sources: &[Source],
     prefix: &str,
     scope: Option<&str>,
+    assumed: &BTreeMap<String, String>,
     assertions: &mut Assertions,
     earlier: &Earlier<'_>,
     out: &mut Vec<CpcCommand>,
@@ -192,7 +202,7 @@ fn cpc_body(
     for command in &proof.0 {
         let new = match command {
             CpcCommand::Assume { name, formula } => {
-                let new = stand_in(names, assertions, earlier, scope, sources.get(used), formula)?;
+                let new = stand_in(names, assertions, earlier, scope, assumed, sources.get(used), formula)?;
                 used += 1;
                 map.insert(name.clone(), new.clone());
                 new
@@ -225,20 +235,30 @@ fn cpc_body(
     last.ok_or(ComposeError("a proof without a command"))
 }
 
-fn cpc_rule(name: String, conclusion: Option<Term>, rule: &str, premises: Vec<String>, args: Option<Vec<Term>>) -> CpcStep {
+pub(crate) fn cpc_rule(name: String, conclusion: Option<Term>, rule: &str, premises: Vec<String>, args: Option<Vec<Term>>) -> CpcStep {
     CpcStep { name, conclusion, rule: rule.into(), premises: Some(premises.into_iter().map(Term::Atom).collect()), args }
 }
 
-fn compose_cpc(parts: &Parts<'_>, target: &CpcProof, proofs: &[&CpcProof]) -> Result<CpcProof, ComposeError> {
-    let names = Names { sigil: "@" };
-    let mut assertions = Assertions::default();
-    let mut body = Vec::new();
+/// The justifications of a plan and its target proof, as commands after
+/// `body`: what stands between the `assume` commands of a certificate and
+/// its end. The Assertions that they assume are added to `assertions`.
+/// Gives the name of the last conclusion, which is that of the target
+/// proof. `assumed`: as for `stand_in`.
+pub(crate) fn cpc_justified(
+    names: &Names,
+    parts: &Parts<'_>,
+    assumed: &BTreeMap<String, String>,
+    assertions: &mut Assertions,
+    body: &mut Vec<CpcCommand>,
+) -> Result<String, ComposeError> {
+    let Proof::Cpc(target) = parts.target;
+    let proofs: Vec<&CpcProof> = parts.proofs.iter().map(|Proof::Cpc(p)| p).collect();
     for (at, step) in parts.plan.steps.iter().enumerate() {
         let earlier = Earlier { plan: parts.plan, upto: at };
         match step.kind {
             Kind::Hint => {
                 let hint = parts.hints.get(&step.id).ok_or(ComposeError("the plan has a hint that was not given"))?;
-                let from = assertions.add(&names, &in_cpc(&hint.assertion));
+                let from = assertions.add(names, &in_cpc(&hint.assertion));
                 let mut list = vec![Term::atom("@list")];
                 list.extend(hint.terms.iter().map(in_cpc));
                 body.push(CpcCommand::Step(cpc_rule(
@@ -256,7 +276,7 @@ fn compose_cpc(parts: &Parts<'_>, target: &CpcProof, proofs: &[&CpcProof]) -> Re
                 let prefix = names.inside(&lemma);
                 let scope = format!("{prefix}n");
                 body.push(CpcCommand::AssumePush { name: scope.clone(), formula: not(in_cpc(text)) });
-                let last = cpc_body(&names, proof, &step.sources, &prefix, Some(&scope), &mut assertions, &earlier, &mut body)?;
+                let last = cpc_body(names, proof, &step.sources, &prefix, Some(&scope), assumed, assertions, &earlier, body)?;
                 // (=> (not L) false), then (not (not L)), then L.
                 let closed = format!("{prefix}s");
                 let double = format!("{prefix}d");
@@ -267,7 +287,14 @@ fn compose_cpc(parts: &Parts<'_>, target: &CpcProof, proofs: &[&CpcProof]) -> Re
         }
     }
     let earlier = Earlier { plan: parts.plan, upto: parts.plan.steps.len() };
-    cpc_body(&names, target, &parts.plan.target, &names.target(), None, &mut assertions, &earlier, &mut body)?;
+    cpc_body(names, target, &parts.plan.target, &names.target(), None, assumed, assertions, &earlier, body)
+}
+
+fn compose_cpc(parts: &Parts<'_>) -> Result<CpcProof, ComposeError> {
+    let names = Names { sigil: "@", leaf: String::new() };
+    let mut assertions = Assertions::default();
+    let mut body = Vec::new();
+    cpc_justified(&names, parts, &BTreeMap::new(), &mut assertions, &mut body)?;
     let mut out: Vec<CpcCommand> =
         assertions.order.into_iter().map(|(name, formula)| CpcCommand::Assume { name, formula }).collect();
     out.append(&mut body);
@@ -280,10 +307,7 @@ fn compose_cpc(parts: &Parts<'_>, target: &CpcProof, proofs: &[&CpcProof]) -> Re
 /// anything is for the checker to say.
 pub fn compose(parts: &Parts<'_>) -> Result<Proof, ComposeError> {
     match (parts.plan.format, parts.target) {
-        (Format::Cpc, Proof::Cpc(target)) => {
-            let proofs: Vec<&CpcProof> = parts.proofs.iter().map(|Proof::Cpc(p)| p).collect();
-            compose_cpc(parts, target, &proofs).map(Proof::Cpc)
-        }
+        (Format::Cpc, Proof::Cpc(_)) => compose_cpc(parts).map(Proof::Cpc),
     }
 }
 

@@ -29,6 +29,7 @@
       "vc_elim_JobNotRun": { "prover": "alt-ergo", "time": 0.011 },
       "vc_elim_LocalRun": { "prover": "alt-ergo", "time": 0.011 },
       "vc_elim_NoEligibleWorker": { "prover": "alt-ergo", "time": 0.011 },
+      "vc_elim_Partitions": { "prover": "alt-ergo", "time": 0.011 },
       "vc_elim_PrintFacts": { "prover": "alt-ergo", "time": 0.01 },
       "vc_elim_Proof": { "prover": "alt-ergo", "time": 0.01 },
       "vc_elim_ProverCall": { "prover": "alt-ergo", "time": 0.013 },

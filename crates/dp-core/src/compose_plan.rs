@@ -77,6 +77,9 @@ pub enum Abort {
     ProvenanceMismatch,
     /// The proof deadline has come.
     CompositionTimeout,
+    /// The leaf Partitions with a proof-reporting Result are not exactly
+    /// the leaves of the recorded Partition tree (R5.2 criterion 12).
+    IncompleteCover,
 }
 
 /// Where an open assumption comes from.
@@ -785,6 +788,8 @@ pub fn planned(
         Abort::LemmaMismatch => true,
         Abort::ProvenanceMismatch => true,
         Abort::CompositionTimeout => at@ >= deadline@,
+        // Of `cover_plan` only.
+        Abort::IncompleteCover => false,
     },
 })]
 pub fn compose_plan(
@@ -830,4 +835,66 @@ pub fn compose_plan(
     }
     proof_assert! { forall<x> placed(steps@, x) == among(order@, x) };
     Ok(Plan { format: target.format, steps, target: sources })
+}
+
+// ---- Step 7: the cover of a partitioned Goal_Version (R5.2 criterion 12) ------
+
+/// The leaf Partitions with a proof-reporting Result, `proved`, are exactly
+/// the leaves of the recorded Partition tree, `leaves`.
+#[logic(open)]
+pub fn exact_cover(leaves: Seq<u64>, proved: Seq<u64>) -> bool {
+    pearlite! {
+        (forall<i> 0 <= i && i < leaves.len() ==> among(proved, leaves[i]))
+        && (forall<i> 0 <= i && i < proved.len() ==> among(leaves, proved[i]))
+    }
+}
+
+#[ensures(result == among(s@, x))]
+fn is_among(s: &[u64], x: u64) -> bool {
+    let mut k = 0;
+    #[invariant(k@ <= s@.len())]
+    #[invariant(forall<i> 0 <= i && i < k@ ==> s[i] != x)]
+    while k < s.len() {
+        if s[k] == x {
+            return true;
+        }
+        k += 1;
+    }
+    false
+}
+
+#[ensures(result == forall<i> 0 <= i && i < a@.len() ==> among(b@, a[i]))]
+fn all_among(a: &[u64], b: &[u64]) -> bool {
+    let mut k = 0;
+    #[invariant(k@ <= a@.len())]
+    #[invariant(forall<i> 0 <= i && i < k@ ==> among(b@, a[i]))]
+    while k < a.len() {
+        if !is_among(b, a[k]) {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
+/// Step 7 of the composition plan, where partitioning is enabled (R5.2
+/// criterion 12, P3.5.2): composition for a partitioned Goal_Version goes
+/// on only if a proof-reporting Result was accepted for every leaf of the
+/// recorded Partition tree, and for no Partition that the tree does not
+/// have. Otherwise it aborts with the reason incomplete cover, and the
+/// Results of the leaf-Result set are unchecked.
+///
+/// The plan of each leaf is `compose_plan` of that leaf's Result, with the
+/// Partition_Assumptions of the leaf as `assumed`: an open assumption that
+/// is one of them has the source `Source::Assumed`, which the printer
+/// discharges in the scope of that leaf, where the sub-proofs of the
+/// leaf's Lemmas stand too (criteria 10 and 21).
+#[ensures((result == None) == exact_cover(leaves@, proved@))]
+#[ensures(result == None || result == Some(Abort::IncompleteCover))]
+pub fn cover_plan(leaves: &[u64], proved: &[u64]) -> Option<Abort> {
+    if all_among(leaves, proved) && all_among(proved, leaves) {
+        None
+    } else {
+        Some(Abort::IncompleteCover)
+    }
 }

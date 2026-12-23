@@ -60,12 +60,26 @@ pub const SCRIPT_LINE: &str = ";sim ";
 /// the solver that runs on that node only.
 pub const EXPORT_LINE: &str = ";sim-export";
 
+/// The mark of a line that scripts the solver for the problem with one
+/// more assertion: `;sim-if <term> <answer> <micros>` is the behaviour on
+/// an input that has the line `(assert <term>)`, as the problem of a
+/// Partition has one for each of its Partition_Assumptions. The first such
+/// line that applies decides.
+pub const SCRIPT_IF_LINE: &str = ";sim-if ";
+
 /// The scripted solver. An input is `<answer> <micros>`: the run prints the
 /// answer after that time. Anything else runs for ever. An input that is a
-/// problem says the same in a line `;sim <answer> <micros>`.
+/// problem says the same in a line `;sim <answer> <micros>`, and what holds
+/// with one more assertion in lines `;sim-if <term> <answer> <micros>`.
 pub fn script(input: &[u8]) -> Behaviour {
     let text = String::from_utf8_lossy(input);
-    let line = text.lines().find_map(|line| line.strip_prefix(SCRIPT_LINE));
+    let with_assertion = text.lines().filter_map(|line| line.strip_prefix(SCRIPT_IF_LINE)).find_map(|line| {
+        let (rest, micros) = line.trim_end().rsplit_once(' ')?;
+        let (term, answer) = rest.rsplit_once(' ')?;
+        let asserted = format!("(assert {})", term.trim());
+        text.lines().any(|l| l == asserted).then(|| format!("{answer} {micros}"))
+    });
+    let line = with_assertion.as_deref().or_else(|| text.lines().find_map(|line| line.strip_prefix(SCRIPT_LINE)));
     let mut words = line.unwrap_or(&text).split_whitespace();
     match (words.next(), words.next().and_then(|w| w.parse().ok())) {
         (Some(answer), Some(micros)) => {
@@ -96,9 +110,16 @@ pub fn scripted_exports(input: &[u8], node: Node) -> Vec<(u64, Vec<u8>)> {
 
 /// The certificate that the scripted proof producer writes for an input,
 /// and that the scripted checker accepts for that input as its reference.
+/// A certificate is one line (`dp_cert::extract_proof` reads lines), so
+/// for an input of several lines, a problem, it names the hash of the
+/// input.
 pub fn scripted_proof(input: &[u8]) -> Vec<u8> {
     let mut proof = format!("(step proof-of :rule {SCRIPTED_RULE} :args (").into_bytes();
-    proof.extend_from_slice(input);
+    if input.contains(&b'\n') {
+        proof.extend_from_slice(dp_formats::hash::sha256(input).to_hex().as_bytes());
+    } else {
+        proof.extend_from_slice(input);
+    }
     proof.extend_from_slice(b"))\n");
     proof
 }

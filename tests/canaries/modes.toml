@@ -81,6 +81,15 @@ min_quantified = 10
 min_witnesses_proved = 1
 
 [[mode]]
+name = "partitioning"
+requirement = "R3.5"
+seeded = true
+kind = "why3"
+what = "every prover call is a Race of the proof producer's prover on the Cluster with the partitioning option on: a Goal_Version whose certifying print has a literal to split on also has Jobs for its Partitions, and a Job may honestly prove one Partition of a canary"
+min_quantified = 10
+min_witnesses_proved = 10
+
+[[mode]]
 name = "replay"
 kind = "why3"
 what = "dp-replay on the proof files of a Session, and after every stored answer was forged to Valid"

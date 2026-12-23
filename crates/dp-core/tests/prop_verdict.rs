@@ -520,7 +520,7 @@ fn session_config(
     policies: (bool, bool),
     limits: (u64, u64),
 ) -> frontend::Config {
-    frontend::Config {
+    frontend::Config { partitioning: false,
         local_jobs,
         seeds, portfolio: 0, hardness: dp_core::race::HardnessRule::EveryEscalated, max_open: usize::MAX, race_limit: 0,
         fast_remote: false,

@@ -1458,7 +1458,7 @@ fn a_proof_file_is_rewritten_in_the_file_store() {
     use dp_testkit::sim::{SimEnv, World};
     let world = World::new(1, Faults::none());
     let mut env = SimEnv::new(&world, dp_sim::FRONT_END);
-    let entry = |label: &str| DpEntry {
+    let entry = |label: &str| DpEntry { tree: None,
         label: label.into(),
         replay: vec![],
         imports: Vec::new(), imports_hash: Hash([0; 32]),

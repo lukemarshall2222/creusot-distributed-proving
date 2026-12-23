@@ -443,9 +443,54 @@ pub fn check_targets(root: &Path, targets: &Targets) -> Result<Vec<String>, Stri
                     problems.push(format!("{}: its function `{f}` ({file}) is no target", row.req));
                 }
             }
+            // A function that no target package defines and another crate
+            // does, by its name or as the module of that name (the
+            // canonical check of dp-formats is `canonical_check::check`):
+            // its crate is judged as a whole.
+            if sources.iter().any(|(_, s)| s.contains(&format!("pub fn {f}("))) {
+                continue;
+            }
+            for (name, file) in elsewhere(root, &targets.packages, f) {
+                if !targets.crates.iter().any(|c| c.name == name) {
+                    problems.push(format!("{}: its function `{f}` ({file}) is of the crate {name}, which is not judged as a whole", row.req));
+                }
+            }
         }
     }
     Ok(problems)
+}
+
+/// The crates of `crates/`, the target packages aside, that define the
+/// public function `f` in a file of their `src/`, or have the module `f`
+/// there; each with the file.
+fn elsewhere(root: &Path, packages: &[String], f: &str) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut crates: Vec<String> = fs::read_dir(root.join("crates"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| !packages.contains(name))
+        .collect();
+    crates.sort();
+    for name in crates {
+        let dir = format!("crates/{name}/src");
+        let mut files: Vec<String> = fs::read_dir(root.join(&dir))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        files.sort();
+        for file in files {
+            let defines = fs::read_to_string(root.join(&dir).join(&file)).is_ok_and(|s| s.contains(&format!("pub fn {f}(")));
+            if defines || file == format!("{f}.rs") {
+                found.push((name.clone(), format!("{dir}/{file}")));
+                break;
+            }
+        }
+    }
+    found
 }
 
 pub fn read_targets(root: &Path) -> Result<(Targets, Exclusions), String> {

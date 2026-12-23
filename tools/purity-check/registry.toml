@@ -59,6 +59,16 @@ kind = "decision"
 decides = "the label that a checker run gives (R5.3)"
 
 [[function]]
+path = "verdict::accept_partition"
+kind = "decision"
+decides = "whether a Result for a Partition is bound to the recorded Partition tree, and the reason if it is not (R3.5 criteria 4 and 5)"
+
+[[function]]
+path = "verdict::label_of_leaf_set"
+kind = "decision"
+decides = "the label of a leaf-Result set from the label of the checker run on its Composed_Certificate (R3.5 criteria 2 and 6, R5.2 criterion 12)"
+
+[[function]]
 path = "verdict::same_hash"
 kind = "helper"
 
@@ -262,6 +272,31 @@ kind = "decision"
 decides = "how the fallback and the per-goal deadline end a Race (R2.2 criteria 20 and 22)"
 
 [[function]]
+path = "race::partition_jobs"
+kind = "decision"
+decides = "which Jobs for Partitions join a Race: none without the option, and none for a Solver_Configuration with another Driver or pipeline than the recorded tree (R2.2 criterion 21, R3.5 criteria 9 and 10)"
+
+[[function]]
+path = "race::leaves_covered"
+kind = "decision"
+decides = "whether the leaf-Result set of a Race has a Result for every Partition (R5.1 criterion 10)"
+
+[[function]]
+path = "race::whole_request"
+kind = "decision"
+decides = "which whole-Goal_Version Result of a Race is certified next (R5.1)"
+
+[[function]]
+path = "race::leaf_request"
+kind = "decision"
+decides = "whether the one certification of the leaf-Result set of a Race starts now (R5.1, certification start)"
+
+[[function]]
+path = "race::on_leaf_set"
+kind = "decision"
+decides = "the label of the Results of a leaf-Result set, and whether the set wins its Race (R3.5 criteria 2, 6 and 7)"
+
+[[function]]
 path = "race::verdict"
 kind = "decision"
 decides = "the Verdict that the end of a Race gives (R2.2 criteria 9 and 14)"
@@ -409,6 +444,11 @@ kind = "helper"
 path = "compose_plan::compose_plan"
 kind = "decision"
 decides = "the composition plan of a Composed_Certificate, or the reason for which there is none (R5.2)"
+
+[[function]]
+path = "compose_plan::cover_plan"
+kind = "decision"
+decides = "whether the leaf Partitions with a proof are exactly the leaves of the recorded Partition tree: step 7 of the composition plan (R5.2 criterion 12)"
 
 [[function]]
 path = "fragment::fragment_ok"

@@ -105,7 +105,7 @@ fn options() -> impl Strategy<Value = Options> {
 }
 
 fn config(o: Options) -> Config {
-    Config {
+    Config { partitioning: false,
         local_jobs: o.local_jobs,
         seeds: o.seeds, portfolio: 0, hardness: dp_core::race::HardnessRule::EveryEscalated, max_open: usize::MAX, race_limit: 0,
         fast_remote: false,

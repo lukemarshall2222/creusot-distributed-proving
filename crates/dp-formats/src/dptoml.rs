@@ -25,6 +25,8 @@ pub struct ProjectConfig {
     pub portfolio: PortfolioOptions,
     #[serde(default)]
     pub sharing: SharingOptions,
+    #[serde(default)]
+    pub partitioning: PartitioningOptions,
     /// The Solver_Configurations that a Portfolio can name (R2.1).
     #[serde(default)]
     pub solver: Vec<SolverOption>,
@@ -77,6 +79,17 @@ impl InvalidAnswer {
 pub struct SharingOptions {
     pub within_goal: Option<bool>,
     pub cross_goal: Option<bool>,
+}
+
+/// The `partitioning` option (R3.5 criterion 10, D-19): off unless the
+/// project configuration sets it on.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PartitioningOptions {
+    pub enabled: Option<bool>,
+    /// The most splits on a path of a Partition tree. A working knob, not
+    /// a proposal for an open parameter.
+    pub depth: Option<u64>,
 }
 
 /// A declared Solver_Configuration (R2.1 criterion 1).
@@ -380,6 +393,8 @@ impl ProjectConfig {
         ]);
         let s = &self.sharing;
         table(&mut out, "[sharing]", &[("within_goal", flag(s.within_goal)), ("cross_goal", flag(s.cross_goal))]);
+        let p = &self.partitioning;
+        table(&mut out, "[partitioning]", &[("enabled", flag(p.enabled)), ("depth", number(p.depth))]);
         let some_list = |items: &[String]| (!items.is_empty()).then(|| list(items));
         for s in &self.solver {
             table(&mut out, "[[solver]]", &[

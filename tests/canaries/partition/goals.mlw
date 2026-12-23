@@ -1,0 +1,35 @@
+(* Partition canaries (R7.5, R3.5): Goals that are false and of which one
+   Partition is valid.
+
+   A canary `pNN` is a predicate `pNN` in `Defs`; the Goal `Canary_pNN` in
+   `Canaries`, which states the body of the predicate for every argument,
+   written out, so that its certifying print has the literals of the body
+   to split on; and the Goal `Witness_pNN` in `Witnesses`, which states the
+   negation of the predicate at one argument. The harness checks these
+   shapes. A Job for the valid Partition honestly reports a proof, and the
+   Goal may get no proof label for it. `registry.toml` lists the canaries. *)
+
+module Defs
+  use int.Int
+
+  predicate p01 (y: int) = (y >= 2 \/ y < 3) -> y + y >= 4
+  predicate p02 (x y: int) = (x > y \/ x <= 10) -> x > y
+  predicate p03 (a b: int) = (a >= 0 \/ b >= 0) -> (a < 5 \/ b < 5) -> a + b < 10
+end
+
+module Canaries
+  use int.Int
+
+  goal Canary_p01: forall y: int. (y >= 2 \/ y < 3) -> y + y >= 4
+  goal Canary_p02: forall x y: int. (x > y \/ x <= 10) -> x > y
+  goal Canary_p03: forall a b: int. (a >= 0 \/ b >= 0) -> (a < 5 \/ b < 5) -> a + b < 10
+end
+
+module Witnesses
+  use int.Int
+  use Defs
+
+  goal Witness_p01: not (p01 0)
+  goal Witness_p02: not (p02 0 0)
+  goal Witness_p03: not (p03 0 100)
+end

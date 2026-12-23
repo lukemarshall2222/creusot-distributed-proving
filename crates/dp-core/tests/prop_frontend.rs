@@ -21,7 +21,7 @@ use dp_testkit::gen::session_events::{evidence, h, session};
 
 /// The pinned solver: prover 1, version 1, binary hash h(1).
 fn config(local_jobs: u64, seeds: u64) -> Config {
-    Config {
+    Config { partitioning: false,
         local_jobs,
         seeds, portfolio: 0, hardness: dp_core::race::HardnessRule::EveryEscalated, max_open: usize::MAX, race_limit: 0,
         fast_remote: false,
@@ -166,6 +166,8 @@ proptest! {
                     }
                     Effect::Print { rid } => prop_assert!(open.contains(&rid)),
                     Effect::CancelJob { .. } => {}
+                    // Partitioning is off in these Sessions (P3.5.10).
+                    Effect::Split { .. } => prop_assert!(false, "partitioning is off"),
                 }
             }
             // Never more local solvers than configured.
@@ -1155,4 +1157,140 @@ fn the_local_member_of_a_race_can_await_a_certificate() {
     let (state, effects) = run(state, &[Input::ClusterLost { now: 2 }, checked(true)]);
     assert_eq!(effects, vec![Effect::Answer { rid: 9, reply: Reply::Valid }]);
     assert!(state.calls.is_empty());
+}
+
+// ---- Partitions (R3.5) ---------------------------------------------------------
+
+/// The Race of a call on a Hard_Goal, in a Session that certifies, with a
+/// Portfolio of one entry and the `partitioning` option as given; and what
+/// opening it did.
+fn hard_race(partitioning: bool) -> (State, Vec<Effect>) {
+    let mut cfg = config(1, 1);
+    (cfg.portfolio, cfg.certify, cfg.partitioning) = (1, true, partitioning);
+    opened(&cfg)
+}
+
+/// A Session with one call on the Cluster, and what the machine did once
+/// the call was printed.
+fn opened(cfg: &Config) -> (State, Vec<Effect>) {
+    let (state, effects) = run(
+        FrontEnd::init(cfg),
+        &[
+            Input::SessionStart { now: 0, cluster: true },
+            Input::GoalAnnounced { now: 0, goal: 5 },
+            Input::ProverCall { now: 0, rid: 9, goal: 5, prover: 1, pass: Pass::Later, micros: 4 },
+            Input::PrintFacts { now: 0, rid: 9, task_count: 1 },
+        ],
+    );
+    (state, effects.into_iter().filter(|e| *e != Effect::Print { rid: 9 }).collect())
+}
+
+/// The shell recorded a Partition tree with `leaves` leaves, whose Driver
+/// hash is h(3) and whose pipeline hash is h(4), and the entry 0 of the
+/// Portfolio prints with these Driver and pipeline hashes.
+fn partitions(leaves: u64, driver: u64, pipeline: u64) -> Input {
+    let tree = dp_core::certification::Tree { driver: h(3), pipeline: h(4) };
+    Input::Partitions { now: 0, rid: 9, leaves, config: 0, tree, driver: h(driver), pipeline: h(pipeline) }
+}
+
+fn leaf_of(state: &State) -> Vec<u64> {
+    state.calls[0].race.jobs.iter().map(|j| j.partition).collect()
+}
+
+// P-ID: P3.5.10, P3.5.8
+//
+// R3.5 criteria 9 and 10: only with the option on is a Goal split, and then
+// the Jobs for the Partitions are made for an entry of the Portfolio whose
+// print has the Driver hash and the pipeline hash of the recorded tree.
+#[test]
+fn a_goal_is_split_only_where_partitioning_is_on() {
+    let whole = Effect::Submit { rid: 9, seed: 0, config: 0, hard: true };
+    // Off, which is also what an option that is not set gives: the Race is
+    // as it always was, nothing asks for a split, and a tree that the
+    // shell reports all the same makes no Job.
+    let (off, effects) = hard_race(false);
+    assert_eq!(effects, vec![whole]);
+    let out = step(off.clone(), partitions(2, 3, 4));
+    assert!(out.effects.is_empty() && out.state == off, "{:?}", out.effects);
+    // On: the shell is asked to split the Goal of the Race.
+    let (on, effects) = hard_race(true);
+    assert_eq!(effects, vec![whole, Effect::Split { rid: 9 }]);
+    assert_eq!(leaf_of(&on), [0]);
+    // The Jobs for the two Partitions join the Race and are submitted.
+    let (split, effects) = run(on.clone(), &[partitions(2, 3, 4)]);
+    let leaf = |seed| Effect::Submit { rid: 9, seed, config: 0, hard: true };
+    assert_eq!(effects, vec![leaf(1), leaf(2)]);
+    assert_eq!(leaf_of(&split), [0, 1, 2]);
+    // Once for an entry.
+    let (again, effects) = run(split.clone(), &[partitions(2, 3, 4)]);
+    assert!(effects.is_empty() && again == split);
+    // Another Driver, another pipeline, a tree without a split, an entry
+    // that the Portfolio does not have, a call that is not there: no Job.
+    let other_call = Input::Partitions { now: 0, rid: 8, leaves: 2, config: 0, tree: dp_core::certification::Tree { driver: h(3), pipeline: h(4) }, driver: h(3), pipeline: h(4) };
+    let other_entry = Input::Partitions { now: 0, rid: 9, leaves: 2, config: 1, tree: dp_core::certification::Tree { driver: h(3), pipeline: h(4) }, driver: h(3), pipeline: h(4) };
+    for input in [partitions(2, 8, 4), partitions(2, 3, 8), partitions(1, 3, 4), other_entry, other_call] {
+        let (state, effects) = run(on.clone(), &[input]);
+        assert!(effects.is_empty() && state == on, "{input:?}");
+    }
+    // A Goal that is not a Hard_Goal is not split: without a Portfolio
+    // there is none.
+    let mut cfg = config(1, 1);
+    (cfg.certify, cfg.partitioning) = (true, true);
+    let (_, effects) = opened(&cfg);
+    assert_eq!(effects, vec![submit(9, 0)]);
+}
+
+// P-ID: P3.5.5, P3.5.4, P3.5.2
+//
+// R3.5 criteria 2, 6, 7 and 8 at the machine: a Result for a Partition wins
+// nothing alone, though it would be proved-standalone for the whole
+// Goal_Version; the complete leaf-Result set gets one certification, and
+// its certificate ends the Race with the Verdict certified; any other end
+// of that certification leaves its Results unchecked and the Race going.
+#[test]
+fn a_partitioned_goal_is_proved_by_its_certified_leaf_set_only() {
+    let (state, _) = hard_race(true);
+    let (split, _) = run(state, &[partitions(2, 3, 4)]);
+    let set = Run::Job(1);
+    // One leaf Result: no answer, no certification.
+    let out = step(split.clone(), result(1, good(), true));
+    assert!(out.effects.is_empty(), "{:?}", out.effects);
+    assert_eq!(out.log, vec![LogEntry::Lost { call: 9, outcome: Outcome::Unchecked }]);
+    assert_eq!(out.state.calls[0].race.jobs[1].status, JobStatus::Awaiting);
+    let one = out.state;
+    // The other: the set is complete, and its certification starts.
+    let (both, effects) = run(one.clone(), &[result(2, good(), true)]);
+    assert_eq!(effects, vec![Effect::Certify { rid: 9, run: set, local: false }]);
+    let (proved, effects) = run(both.clone(), &[Input::Proof { now: 1, rid: 9, run: set }]);
+    assert_eq!(effects, vec![Effect::Check { rid: 9, run: set }]);
+    // The checker accepts the Composed_Certificate: certified, and the
+    // Job for the whole Goal_Version is cancelled.
+    let out = step(proved.clone(), Input::Certificate { now: 2, rid: 9, run: set, facts: facts(true) });
+    assert_eq!(out.effects, vec![Effect::CancelJob { rid: 9, seed: 0 }, Effect::Answer { rid: 9, reply: Reply::Valid }]);
+    assert_eq!(out.log, vec![LogEntry::Certified { call: 9 }]);
+    assert_eq!(dp_core::frontend::verdict_of(&out.state.verdicts, 5).map(|v| v.label), Some(Label::Certified));
+    // It does not: no proof label from that certificate (criterion 6), and
+    // the Race goes on with the Job for the whole Goal_Version.
+    let out = step(proved.clone(), Input::Certificate { now: 2, rid: 9, run: set, facts: facts(false) });
+    assert!(out.effects.is_empty(), "{:?}", out.effects);
+    assert!(out.state.verdicts.entries.is_empty());
+    let jobs = &out.state.calls[0].race.jobs;
+    assert_eq!(jobs[0].status, JobStatus::Open);
+    assert!(jobs[1..].iter().all(|j| matches!(j.status, JobStatus::Ended(Label::NonProof(_)))), "{jobs:?}");
+    // The whole-Goal_Version Result wins with its own label meanwhile.
+    let out = step(both, result(0, good(), true));
+    assert!(out.effects.contains(&Effect::Answer { rid: 9, reply: Reply::Valid }), "{:?}", out.effects);
+    assert_eq!(out.log, vec![LogEntry::Proved { call: 9 }]);
+    assert_eq!(dp_core::frontend::verdict_of(&out.state.verdicts, 5).map(|v| v.label), Some(Label::ProvedStandalone));
+
+    // P3.5.2: a set that lacks a leaf is certified at the end of the Race
+    // at the latest, so that its Result gets its label, and whatever the
+    // shell says of the checker then, it is no proof.
+    let (lacking, effects) = run(one, &[Input::JobNotRun { now: 1, rid: 9, seed: 2 }]);
+    assert_eq!(effects, vec![Effect::Certify { rid: 9, run: set, local: false }]);
+    let (lacking, _) = run(lacking, &[Input::Proof { now: 1, rid: 9, run: set }]);
+    let out = step(lacking, Input::Certificate { now: 2, rid: 9, run: set, facts: facts(true) });
+    assert!(!out.effects.contains(&Effect::Answer { rid: 9, reply: Reply::Valid }), "{:?}", out.effects);
+    assert!(out.state.verdicts.entries.is_empty());
+    assert_eq!(out.log, vec![LogEntry::Lost { call: 9, outcome: Outcome::Unchecked }]);
 }

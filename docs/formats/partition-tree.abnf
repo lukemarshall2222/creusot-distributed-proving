@@ -1,0 +1,36 @@
+; The Partition tree (R3.5 criterion 1): what the Scheduler records for a
+; Goal_Version that it splits. Codec: crates/dp-formats/src/partition.rs.
+; An input is taken only if it is the canonical print of the tree that it
+; parses to. The hash of that print (`tree_hash`) is what `proof.json`
+; names (R2.3 criterion 6).
+
+partition-tree  = "(" %s"14:partition-tree"
+                      text                 ; the goal path of the Goal_Version
+                      hash                 ; its Goal_Hash
+                      bytes                ; the Driver hash of every Partition of the tree
+                      bytes                ; their Transformation_Pipeline hash
+                      node ")"
+node            = leaf / split
+leaf            = "(" %s"4:leaf" number ")"                  ; a Partition, by its identifier
+split           = "(" %s"5:split" literal node node ")"      ; the branch that adds the literal, then the
+                                                             ; branch that adds its negation
+literal         = bytes                    ; the text of a term in the names of the Printed_Goal, on one
+                                           ; line: one or more octets from %x20 to %x7E
+
+; No two leaves have one identifier, and no path from the root has more
+; than 12 splits. The Partition_Assumptions of a leaf are the literals on
+; its path, in the order of the path, each as it is on the first branch
+; and as `(not literal)` on the second.
+
+; Shared rules. Every value is a canonical S-expression
+; (canonical-sexp.abnf): an atom is its length in decimal, a colon and
+; that many octets; a list has no whitespace between its items.
+
+hash    = %s"32:" 32OCTET
+number  = atom                        ; its octets are a decimal number below 2^64 without leading zeros
+text    = atom                        ; its octets are UTF-8
+bytes   = atom
+atom    = length ":" *OCTET           ; exactly <length> octets follow the colon
+length  = "0" / (%x31-39 *DIGIT)
+DIGIT   = %x30-39
+OCTET   = %x00-FF

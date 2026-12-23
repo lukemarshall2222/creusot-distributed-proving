@@ -20,6 +20,7 @@ use std::{
 pub mod check;
 pub mod compose;
 pub mod fragment;
+pub mod partition;
 pub mod proof;
 pub mod reference;
 

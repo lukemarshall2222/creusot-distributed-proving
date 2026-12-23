@@ -38,19 +38,20 @@ use dp_core::fragment::Format;
 use dp_core::{
     cache_key::{self, LookupFields, Validation, ValidationFacts},
     calibration,
-    certification::{Limits, Overdue},
+    certification::{Limits, Overdue, Tree},
     frontend::{self, CallId, Effect, Evidence, Input, Reply, Run, State},
     labels::{Outcome, ProverAnswer},
     machine::{LogEntry, Machine},
-    race::HardnessRule,
-    verdict::{self, Label, RemoteFacts, ResultFields, UnpatchedSolver},
+    race::{HardnessRule, JobStatus},
+    verdict::{self, Label, PartitionCheck, RemoteFacts, ResultFields, UnpatchedSolver},
 };
 use dp_formats::{
     cache::{Entry, Origin},
-    cluster::{Configuration, Job, JobKind, Message, Registry, SignedResult, TaskBlob},
+    cluster::{Configuration, Job, JobKind, JobPartition, Message, Registry, SignedResult, TaskBlob},
     dispatch::{DriverAnswer, FromWhy3find, ProverInfo, ProverResult, StrategyStep, ToWhy3find},
     hash::{self, Hash},
     lockfile::{current_platform, Kind, LockFile},
+    partition::{self, PartitionTree},
     proofjson::{ConflictEntry, DpEntry, Place, ReplayFields, RunEntry},
     trace::MessageRef,
 };
@@ -60,6 +61,7 @@ use crate::{
     extended::Extended,
     imports::{self, Resolution},
     proofs::{self, GoalLabel},
+    split,
 };
 use dp_shell::{
     env::{Env, NetEvent, OsEnv, Peer, RunSpec},
@@ -207,6 +209,10 @@ pub struct Config {
     /// The within-goal sharing option (R3.1): the Jobs of the Session are
     /// submitted for the exchange of Lemmas, with the import mark.
     pub sharing: bool,
+    /// The `partitioning` option (R3.5 criterion 10): when it is on, the
+    /// most splits on a path of a Partition tree. `None`: off; no Goal is
+    /// split and no Partition tree is recorded.
+    pub partitioning: Option<usize>,
     /// The time from the start of a certification to its proof deadline
     /// (`<TBD-14>`), and from there to its certification deadline
     /// (`<TBD-15>`); zero: no such deadline.
@@ -334,6 +340,24 @@ struct Goal {
     certificate: Option<Hash>,
     /// The import list of the certified Result (R2.3 criterion 3).
     imports: Vec<Hash>,
+    /// For a Goal whose certificate is the one of its leaf-Result set: the
+    /// hash of the recorded Partition tree and the replay fields of every
+    /// leaf Result in the order of the tree (R2.3 criterion 6).
+    tree: Option<Hash>,
+    leaves: Vec<ReplayFields>,
+}
+
+/// The split of a Goal_Version into Partitions (R3.5 criterion 1): the
+/// Partition tree that the Scheduler recorded for it, and the print that
+/// was split.
+struct Split {
+    tree: PartitionTree,
+    tree_hash: Hash,
+    /// The prover whose Driver printed it: the proof producer.
+    prover: String,
+    /// The certifying print of the Goal. The problem of a Partition is
+    /// this print with the Partition_Assumptions of the tree.
+    print: Vec<u8>,
 }
 
 /// A prover call of why3find that has not been answered.
@@ -373,6 +397,8 @@ struct OpenJob {
     planned: Planned,
     /// The goal path that it names.
     goal: String,
+    /// The Partition that it is for (R2.2 criterion 21).
+    partition: Option<u64>,
     /// The Coordinator was told to cancel it. A Result that was on its way
     /// is still taken: a late one (R2.2 criteria 18 and 26).
     cancelled: bool,
@@ -531,6 +557,18 @@ pub struct Session<E: Env, W: Why3find> {
     reported: BTreeMap<CertKey, (ReplayFields, RunEntry)>,
     /// The classified Goals, and the Hard_Goals among them.
     classified: (u64, u64),
+    /// The depth of the splits, where partitioning is enabled (R3.5
+    /// criterion 10); `None`: no Partition tree is recorded.
+    partitioning: Option<usize>,
+    /// The Partition trees that this Session recorded, by Goal.
+    splits: BTreeMap<String, Split>,
+    /// The Partition of every Job for one, by its call and its number in
+    /// the race.
+    leaf_jobs: BTreeMap<(CallId, u64), u64>,
+    /// The leaf-Result set of a call (R5.1 criterion 10): for each leaf
+    /// Partition the first Result that reported a proof and has no
+    /// certificate yet.
+    leaf_results: BTreeMap<(CallId, u64), (ReplayFields, RunEntry)>,
 }
 
 /// The mark local, where the identifier of a Result or of a Calibration has
@@ -548,6 +586,10 @@ enum CertStage {
     /// The target proof came and assumes imported Lemmas: the proof producer
     /// runs on the Lemma problems of the obligation (R5.1 criterion 2).
     Lemmas { target: Vec<u8>, waiting: Vec<LemmaRun>, proofs: Vec<(Hash, Vec<u8>)> },
+    /// The certification of a leaf-Result set: the proof producer runs on
+    /// the problem of every leaf Partition of the recorded tree (R5.2
+    /// criterion 10). `proofs` has those that came, by leaf.
+    Leaves { tree: PartitionTree, waiting: Vec<LeafRun>, proofs: BTreeMap<u64, Vec<u8>> },
     /// The proof came, and the machine was asked whether it came in time.
     Proved { proof: Vec<u8> },
     /// The checker runs on the certificate.
@@ -558,6 +600,15 @@ enum CertStage {
 /// (`job`, until `deadline`) or on this machine (`run`).
 struct LemmaRun {
     id: Hash,
+    run: Option<u64>,
+    job: Option<String>,
+    deadline: u64,
+}
+
+/// A proof-producing run on the problem of one leaf Partition: on a Worker
+/// (`job`, until `deadline`) or on this machine (`run`).
+struct LeafRun {
+    leaf: u64,
     run: Option<u64>,
     job: Option<String>,
     deadline: u64,
@@ -866,14 +917,24 @@ impl<E: Env, W: Why3find> Session<E, W> {
         result_prover: &str,
         binary_hash: Hash,
         mismatch: bool,
+        partition: Option<u64>,
     ) -> Result<Evidence, SessionError> {
         let Some(gid) = self.call(call).map(|c| c.gid.clone()) else {
             return Err(SessionError::Bridge(BridgeError::Protocol(format!("a run of the unknown call {call}"))));
         };
-        // The local print for what was to run.
-        let (tasks, local_task_hash) = match self.print_after(&gid, &planned.prover, &planned.config.pipeline)? {
-            Some((printed, hash)) => (u64::from(printed.tasks), hash),
-            None => (0, Hash([0; 32])),
+        // The local print for what was to run. For a Job for a Partition
+        // it is the print that was split with the Partition_Assumptions
+        // of the recorded tree (R3.5 criterion 4), and nothing that the
+        // Result says of them.
+        let (tasks, local_task_hash) = match partition {
+            None => match self.print_after(&gid, &planned.prover, &planned.config.pipeline)? {
+                Some((printed, hash)) => (u64::from(printed.tasks), hash),
+                None => (0, Hash([0; 32])),
+            },
+            Some(p) => match self.splits.get(&gid).and_then(|s| accept::partition_task_hash(&s.tree, &s.print, p)) {
+                Some(hash) => (1, hash),
+                None => (0, Hash([0; 32])),
+            },
         };
         // The prover and version of the Result's Solver_Configuration: the
         // pinned ones of the prover that the Result names, if the project
@@ -888,7 +949,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
             fields: ResultFields {
                 answer,
                 task_hash: core_hash(task_hash),
-                partition: false,
+                partition: partition.is_some(),
                 imports: 0,
                 imports_hash: core_hash(empty),
                 prover: name_id,
@@ -1106,7 +1167,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
             }
         };
         let evidence =
-            self.evidence(call, core_answer(entry.answer), task_hash, planned, &result_prover, entry.binary_hash, false)?;
+            self.evidence(call, core_answer(entry.answer), task_hash, planned, &result_prover, entry.binary_hash, false, None)?;
         let finished = Finished {
             call,
             planned: planned.clone(),
@@ -1237,7 +1298,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
     }
 
     /// The Coordinator needs a Printed_Goal again: one of this Session's
-    /// prints, or the reference of a certification.
+    /// prints, the problem of a Partition, or the reference of a
+    /// certification.
     fn blob_requested(&mut self, peer: Peer, wanted: Hash) {
         let print = self.prints.iter().find_map(|((_, prover, pipeline), print)| {
             let (printed, _) = print.as_ref().filter(|(_, hash)| *hash == wanted)?;
@@ -1254,7 +1316,18 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 })
                 .find(|blob| blob.task_hash() == wanted)
         };
-        if let Some(blob) = print.or_else(certified) {
+        // The problem of a Partition of a recorded tree.
+        let leaf = || {
+            self.splits.values().find_map(|s| {
+                s.tree.leaves().into_iter().find_map(|(_, assumptions)| {
+                    let goal = partition::problem(&s.print, &assumptions)?;
+                    let blob =
+                        TaskBlob { driver: s.tree.driver_hash.clone(), pipeline: s.tree.pipeline_hash.clone(), goal };
+                    (blob.task_hash() == wanted).then_some(blob)
+                })
+            })
+        };
+        if let Some(blob) = print.or_else(leaf).or_else(certified) {
             self.trace.send(&mut self.env, peer, &Message::Blob(blob));
         }
     }
@@ -1274,17 +1347,44 @@ impl<E: Env, W: Why3find> Session<E, W> {
             (c.gid.clone(), c.prover.clone(), c.micros)
         };
         let planned = self.planned(&call_prover, config, hard);
+        // The Partition that the machine made the Job for (R2.2 criterion
+        // 21); zero: the whole Goal_Version.
+        let leaf = self
+            .state
+            .as_ref()
+            .and_then(|s| s.calls.iter().find(|c| c.rid == call))
+            .and_then(|c| c.race.jobs.get(seed as usize))
+            .map_or(0, |j| j.partition);
         let print = self.print_after(&gid, &planned.prover, &planned.config.pipeline)?;
-        let Some((printed, task_hash)) = print.filter(|(printed, _)| printed.tasks == 1) else {
-            // This member does not print the Goal as one task.
+        let print = match (leaf, print.filter(|(printed, _)| printed.tasks == 1)) {
+            (0, print) => print.map(|(printed, task_hash)| (printed.bytes, task_hash, None)),
+            // The problem of the Partition: the print that was split, which
+            // is this Solver_Configuration's print (R3.5 criterion 9),
+            // with the Partition_Assumptions of the recorded tree.
+            (p, Some((printed, _))) => self.splits.get(&gid).filter(|s| s.print == printed.bytes).and_then(|s| {
+                let assumptions = s.tree.assumptions(p)?;
+                let problem = partition::problem(&s.print, &assumptions)?;
+                let task_hash = accept::partition_task_hash(&s.tree, &s.print, p)?;
+                Some((problem, task_hash, Some(JobPartition { id: p, assumptions })))
+            }),
+            (_, None) => None,
+        };
+        let Some((printed, task_hash, partition)) = print else {
+            // This member does not print the Goal as one task, or there is
+            // no such Partition of its print.
             let now = self.now();
             self.inputs.push_back((Input::JobNotRun { now, rid: call, seed }, None));
             return Ok(());
         };
+        let of_leaf = partition.as_ref().map(|p| p.id);
+        if let Some(p) = of_leaf {
+            self.leaf_jobs.insert((call, seed), p);
+        }
         let (goal, goal_hash) = self.goal_version(&gid);
         let prover = self.prover(&planned.prover)?;
         let driver = prover.info.digest.clone().into_bytes();
         let job = Job {
+            partition,
             kind: JobKind::Prove,
             job_id: format!("{}/{call}/{seed}", self.session_id),
             goal: goal.clone(),
@@ -1303,11 +1403,14 @@ impl<E: Env, W: Why3find> Session<E, W> {
             // The option of this build lists every Solver_Configuration as
             // importing; a Job of Alt-Ergo has no import mark all the same
             // and is submitted as a Job without exchange (criterion 18).
-            sharing: dp_core::forward::import_mark(
-                self.sharing,
-                true,
-                dp_formats::cluster::names_alt_ergo(&planned.prover),
-            )
+            // So is a Job for a Partition in this build: no Lemma with a
+            // Partition_Assumption in its Dependency_Set is ever offered.
+            sharing: (of_leaf.is_none()
+                && dp_core::forward::import_mark(
+                    self.sharing,
+                    true,
+                    dp_formats::cluster::names_alt_ergo(&planned.prover),
+                ))
             .then(|| dp_formats::cluster::JobSharing {
                 session: self.session_id.clone(),
                 base_task_hash: task_hash,
@@ -1319,10 +1422,105 @@ impl<E: Env, W: Why3find> Session<E, W> {
         // A failed send shows up as a closed connection.
         if let Some(peer) = self.coordinator() {
             let pipeline = planned.config.pipeline_hash();
-            self.send_job(peer, job, &driver, pipeline, &printed.bytes);
-            self.jobs.insert(job_id, OpenJob { call, seed, config, planned, goal, cancelled: false });
+            self.send_job(peer, job, &driver, pipeline, &printed);
+            self.jobs.insert(job_id, OpenJob { call, seed, config, planned, goal, partition: of_leaf, cancelled: false });
         }
         Ok(())
+    }
+
+    /// Splits the Goal of a call into Partitions (R3.5 criterion 1) and
+    /// tells the machine, for every entry of the Portfolio, the Driver
+    /// hash and the Transformation_Pipeline hash of its print beside those
+    /// of the recorded tree: the machine makes the Jobs for the Partitions
+    /// only for an entry that has the tree's (criterion 9), and an entry
+    /// that is skipped for that reason is logged here.
+    fn split(&mut self, call: CallId) -> Result<(), SessionError> {
+        let Some(depth) = self.partitioning else { return Ok(()) };
+        let Some((gid, call_prover)) = self.calls.get(&call).map(|c| (c.gid.clone(), c.prover.clone())) else {
+            return Ok(());
+        };
+        if !self.splits.contains_key(&gid) {
+            let Some(split) = self.split_goal(&gid, depth)? else { return Ok(()) };
+            self.splits.insert(gid.clone(), split);
+        }
+        let split = &self.splits[&gid];
+        let (tree_driver, tree_pipeline) = (split.tree.driver_hash.clone(), split.tree.pipeline_hash.clone());
+        let leaves = split.tree.leaves().len() as u64;
+        let of = |bytes: &[u8]| core_hash(hash::sha256(bytes));
+        let tree = Tree { driver: of(&tree_driver), pipeline: of(&tree_pipeline) };
+        let now = self.now();
+        for config in 0..self.portfolio.len() as u64 {
+            let planned = self.planned(&call_prover, config, true);
+            let driver = self
+                .provers
+                .as_ref()
+                .and_then(|p| p.get(&planned.prover))
+                .map(|p| p.info.digest.clone().into_bytes())
+                .unwrap_or_default();
+            let pipeline = planned.config.pipeline_hash();
+            if driver != tree_driver || pipeline != tree_pipeline {
+                eprintln!(
+                    "dp-frontend: goal {gid}: the Solver_Configuration {:?} is skipped for the Partition tree: its \
+                     Driver or its Transformation_Pipeline is not the one that the tree records",
+                    planned.config.name
+                );
+            }
+            self.inputs.push_back((
+                Input::Partitions { now, rid: call, leaves, config, tree, driver: of(&driver), pipeline: of(&pipeline) },
+                None,
+            ));
+        }
+        Ok(())
+    }
+
+    /// The Partition tree of a Goal, recorded (R3.5 criterion 1): on the
+    /// certifying print of the proof producer, so that the leaf proofs
+    /// and the Composed_Certificate are about one text. The tree is also
+    /// written to the directory `.dp-partitions` of the project, under its
+    /// hash, which `proof.json` names (R2.3 criterion 6). Nothing for a
+    /// Goal that is not split; the reason is logged.
+    fn split_goal(&mut self, gid: &str, depth: usize) -> Result<Option<Split>, SessionError> {
+        let listed = self.certification.as_ref().map(|c| c.producers.clone()).unwrap_or_default();
+        self.load_provers()?;
+        let provers = self.provers.as_ref().expect("loaded");
+        let producer = listed.iter().find_map(|entry| {
+            provers.values().find(|p| {
+                let prover = p.info.prover.as_str();
+                prover == entry.prover || prover.split_once('@').is_some_and(|(name, _)| name == entry.prover)
+            })
+        });
+        let Some((prover, driver)) = producer.map(|p| (p.info.prover.clone(), p.info.digest.clone().into_bytes())) else {
+            eprintln!("dp-frontend: goal {gid}: not split: no prover of the proof-producer list is a prover of the project");
+            return Ok(None);
+        };
+        let print = self.print_after(gid, &prover, &dp_cert::pipeline())?;
+        let Some((printed, _)) = print.filter(|(printed, _)| printed.tasks == 1) else {
+            eprintln!("dp-frontend: goal {gid}: not split: it has no certifying print of one task");
+            return Ok(None);
+        };
+        let limit = self.certification.as_ref().map_or(dp_cert::PROOF_LIMIT as usize, |c| c.proof_limit);
+        let literals = split::literals(&printed.bytes, depth, limit);
+        let (goal, goal_hash) = self.goal_version(gid);
+        let tree = split::tree(&goal, goal_hash, &driver, &dp_cert::pipeline_hash(), &literals)
+            // Every Partition has a problem: the print has a `check-sat`
+            // line, where the Partition_Assumptions go.
+            .filter(|_| partition::problem(&printed.bytes, &[]).is_some());
+        let Some(tree) = tree else {
+            eprintln!("dp-frontend: goal {gid}: not split: its print has no literal to split on");
+            return Ok(None);
+        };
+        let tree_hash = tree.hash();
+        let path = self.dir.join(".dp-partitions").join(tree_hash.to_hex());
+        if let Err(e) = self.env.write_file(&path, &tree.print()) {
+            eprintln!("dp-frontend: goal {gid}: the Partition tree could not be written to {}: {e}", path.display());
+        }
+        eprintln!(
+            "dp-frontend: goal {gid}: split into {} Partitions on {}; Partition tree {}",
+            tree.leaves().len(),
+            literals.iter().map(|l| String::from_utf8_lossy(l).into_owned()).collect::<Vec<_>>().join(", "),
+            tree_hash.to_hex()
+        );
+        Ok(Some(Split { tree, tree_hash, prover, print: printed.bytes }))
     }
 
     fn hello(&mut self, peer: Peer) {
@@ -1412,6 +1610,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
             }
             Effect::StartLocal { rid } => self.start_local(rid),
             Effect::Submit { rid, seed, config, hard } => self.submit(rid, seed, config, hard),
+            Effect::Split { rid } => self.split(rid),
             Effect::CancelLocal { rid } => {
                 if self.local.remove(&rid).is_some() {
                     self.env.kill(rid);
@@ -1506,6 +1705,11 @@ impl<E: Env, W: Why3find> Session<E, W> {
     /// `local`: the proof producer runs on this machine, also when there is
     /// a Cluster (R1.2 criterion 8).
     fn cert_begin(&mut self, call: CallId, asked_by: Run, local: bool) -> Result<(), SessionError> {
+        // The one certification of the leaf-Result set of the call is
+        // asked for by a Job for a Partition (R5.1).
+        if matches!(asked_by, Run::Job(job) if self.leaf_jobs.contains_key(&(call, job))) {
+            return self.cert_leaves(call, asked_by, local);
+        }
         match self.imported.remove(&cert_key(call, asked_by)) {
             Some(of) => self.resolve_begin(call, asked_by, local, of),
             None => self.cert_start(call, asked_by, local, None),
@@ -1728,27 +1932,11 @@ impl<E: Env, W: Why3find> Session<E, W> {
             imports: imports.map(|r| r.imports().to_vec()).unwrap_or_default(),
             sent: Vec::new(),
         };
-        // A certificate that an earlier Session stored for this very print
-        // saves the production, not the check: the store is not trusted.
-        let index = self.cert_index(cert.index);
-        let store = self.dir.join(".dp-certs");
-        let env = &mut self.env;
-        let stored = env
-            .read_file(&index)
-            .ok()
-            .and_then(|hex| dp_formats::cluster::from_hex::<32>(&String::from_utf8(hex).ok()?))
-            .and_then(|content| {
-                dp_cert::Certificate::load_with(&store, Hash(content), &mut |path| env.read_file(path)).ok()
-            })
-            // R5.3 criterion 8: the input that the stored certificate
-            // records is this print, by Task_Hash and byte for byte.
-            .filter(|stored| {
-                stored.task_hash == cert.task_hash && stored.goal == cert.goal && stored.prover == cert.prover
-            });
+        let stored = self.cert_stored(&cert);
         match stored {
-            Some(stored) => {
+            Some(proof) => {
                 *self.cert_sources.entry("from the store").or_insert(0) += 1;
-                self.cert_proved(cert, stored.proof)
+                self.cert_proved(cert, proof)
             }
             None => {
                 // One request for each Result: a proof Job while the Session
@@ -1763,22 +1951,45 @@ impl<E: Env, W: Why3find> Session<E, W> {
         }
     }
 
+    /// A certificate that an earlier Session stored for the problem of a
+    /// certification saves the production, not the check: the store is
+    /// not trusted.
+    fn cert_stored(&mut self, cert: &Cert) -> Option<Vec<u8>> {
+        let index = self.cert_index(cert.index);
+        let store = self.dir.join(".dp-certs");
+        let env = &mut self.env;
+        env.read_file(&index)
+            .ok()
+            .and_then(|hex| dp_formats::cluster::from_hex::<32>(&String::from_utf8(hex).ok()?))
+            .and_then(|content| {
+                dp_cert::Certificate::load_with(&store, Hash(content), &mut |path| env.read_file(path)).ok()
+            })
+            // R5.3 criterion 8: the input that the stored certificate
+            // records is this print, by Task_Hash and byte for byte.
+            .filter(|stored| {
+                stored.task_hash == cert.task_hash && stored.goal == cert.goal && stored.prover == cert.prover
+            })
+            .map(|stored| stored.proof)
+    }
+
     /// Starts the proof producer of a certification on its problem.
     fn cert_produce(&mut self, cert: &mut Cert, on_cluster: bool) -> Result<(), SessionError> {
         let problem = cert.problem.clone();
-        let (run, job, deadline) = self.produce(cert, &problem, None, on_cluster)?;
+        let (run, job, deadline) = self.produce(cert, &problem, "", on_cluster)?;
         cert.stage = CertStage::Producing { run, job, deadline };
         Ok(())
     }
 
     /// Starts the proof producer on a problem of a certification: on a
-    /// Worker, or on this machine. `lemma`: the problem is the Lemma
-    /// problem of the Lemma with this number in the obligation.
+    /// Worker, or on this machine. `part` ends the identifier of the proof
+    /// Job: nothing for the problem of the certification itself,
+    /// `/lemma/k` for the Lemma problem of the Lemma with number `k` in
+    /// the obligation, `/leaf/p` for the problem of the leaf Partition `p`.
     fn produce(
         &mut self,
         cert: &mut Cert,
         problem: &[u8],
-        lemma: Option<usize>,
+        part: &str,
         on_cluster: bool,
     ) -> Result<(Option<u64>, Option<String>, u64), SessionError> {
         if let (true, Some(peer)) = (on_cluster, self.coordinator()) {
@@ -1787,10 +1998,11 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 Run::Own => format!("{}/cert/{}", self.session_id, cert.call),
                 Run::Job(job) => format!("{}/cert/{}/{job}", self.session_id, cert.call),
             };
-            if let Some(k) = lemma {
-                job_id.push_str(&format!("/lemma/{k}"));
-            }
+            job_id.push_str(part);
             let job = Job {
+                // A proof Job is for a problem as it is; that it is the
+                // problem of a Partition is the Front_End's own business.
+                partition: None,
                 kind: JobKind::Certify,
                 job_id,
                 goal,
@@ -1854,7 +2066,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
         let mut waiting = Vec::new();
         for (k, id) in obligation.iter().enumerate() {
             let started = match extended.lemma_problem(id) {
-                Some(problem) => self.produce(&mut cert, &problem, Some(k), on_cluster).map(Some),
+                Some(problem) => self.produce(&mut cert, &problem, &format!("/lemma/{k}"), on_cluster).map(Some),
                 None => Ok(None),
             };
             match started {
@@ -1879,12 +2091,166 @@ impl<E: Env, W: Why3find> Session<E, W> {
 
     /// Stops the proof-producing runs on Lemma problems.
     fn lemma_runs_stop(&mut self, waiting: Vec<LemmaRun>) {
-        for lemma in waiting {
-            if let Some(run) = lemma.run {
+        self.runs_stop(waiting.into_iter().map(|l| (l.run, l.job)).collect());
+    }
+
+    /// Stops proof-producing runs: those on this machine, and the proof
+    /// Jobs.
+    fn runs_stop(&mut self, runs: Vec<(Option<u64>, Option<String>)>) {
+        for (run, job) in runs {
+            if let Some(run) = run {
                 self.env.kill(run);
             }
-            if let (Some(job_id), Some(peer)) = (lemma.job, &self.cluster) {
+            if let (Some(job_id), Some(peer)) = (job, &self.cluster) {
                 self.trace.send(&mut self.env, *peer, &Message::Cancel { job_id });
+            }
+        }
+    }
+
+    /// Starts the one certification of the leaf-Result set of a call (R5.1;
+    /// R3.5 criterion 2): the proof producer proves the problem of every
+    /// leaf Partition of the recorded tree, each built from this Session's
+    /// own print and the tree and from nothing that a Result carries (R5.1
+    /// criterion 3), and the composer joins the proofs by the case
+    /// analysis over the tree (R5.2 criteria 10 and 11). The reference of
+    /// the check is the print of the Goal, with no Partition_Assumption.
+    fn cert_leaves(&mut self, call: CallId, asked_by: Run, local: bool) -> Result<(), SessionError> {
+        let facts = verdict::CheckFacts {
+            produced: false,
+            checker_pinned: false,
+            signature_pinned: false,
+            bound_to_local_print: false,
+            accepted: false,
+            complete: false,
+            stored: false,
+            options_listed: false,
+            assumptions_asserted: false,
+            in_fragment: false,
+        };
+        let now = self.now();
+        let refuse = |session: &mut Self| {
+            session.inputs.push_back((Input::Certificate { now, rid: call, run: asked_by, facts }, None));
+            Ok(())
+        };
+        let Some((gid, micros)) = self.calls.get(&call).map(|c| (c.gid.clone(), c.micros)) else {
+            return refuse(self);
+        };
+        let Some(split) = self.splits.get(&gid) else {
+            return refuse(self);
+        };
+        let (tree, prover, goal) = (split.tree.clone(), split.prover.clone(), split.print.clone());
+        // R5.2 criterion 12, step 7 of the composition plan: the leaf
+        // Partitions with a Result that reports a proof are exactly the
+        // leaves of the recorded tree. Otherwise no proof is asked for.
+        let leaves = tree.leaves();
+        let of_tree: Vec<u64> = leaves.iter().map(|(id, _)| *id).collect();
+        let proved: BTreeSet<u64> = self
+            .state()
+            .calls
+            .iter()
+            .find(|c| c.rid == call)
+            .map(|c| {
+                let awaiting = c.race.jobs.iter().filter(|j| j.partition != 0 && j.status == JobStatus::Awaiting);
+                awaiting.map(|j| j.partition).collect()
+            })
+            .unwrap_or_default();
+        let proved: Vec<u64> = proved.into_iter().collect();
+        if dp_core::compose_plan::cover_plan(&of_tree, &proved).is_some() {
+            eprintln!(
+                "dp-frontend: goal {gid}: no certificate for its leaf Results: {}: the Partition tree has the leaves \
+                 {of_tree:?}, and a Result reports a proof for {proved:?}",
+                dp_cert::partition::INCOMPLETE_COVER
+            );
+            *self.cert_sources.entry("refused for an incomplete cover").or_insert(0) += 1;
+            return refuse(self);
+        }
+        let (exe, program, extension, driver) = {
+            let p = self.prover(&prover)?;
+            (p.exe.clone(), p.program.clone(), p.info.extension.clone(), p.info.digest.clone().into_bytes())
+        };
+        // What the certificate is stored under: the print with the tree.
+        let problem = [goal.as_slice(), tree.print().as_slice()].concat();
+        let mut cert = Cert {
+            call,
+            asked_by,
+            gid: gid.clone(),
+            prover,
+            exe,
+            program,
+            task_hash: hash::task_hash(&goal, &driver, &dp_cert::pipeline_hash()),
+            index: hash::task_hash(&problem, &driver, &dp_cert::pipeline_hash()),
+            goal,
+            extension,
+            driver,
+            micros: micros.max(1_000_000),
+            stage: NO_STAGE,
+            // The reference of the check is the print of the Goal.
+            facts: verdict::CheckFacts { bound_to_local_print: true, ..facts },
+            problem,
+            extended: None,
+            imports: Vec::new(),
+            sent: Vec::new(),
+        };
+        if let Some(proof) = self.cert_stored(&cert) {
+            *self.cert_sources.entry("from the store").or_insert(0) += 1;
+            return self.cert_proved(cert, proof);
+        }
+        let on_cluster = !local && self.coordinator().is_some() && !self.state().fell_back;
+        let mut waiting: Vec<LeafRun> = Vec::new();
+        for (leaf, assumptions) in &leaves {
+            let started = match partition::problem(&cert.goal, assumptions) {
+                Some(problem) => self.produce(&mut cert, &problem, &format!("/leaf/{leaf}"), on_cluster).map(Some),
+                None => Ok(None),
+            };
+            match started {
+                Ok(Some((run, job, deadline))) => waiting.push(LeafRun { leaf: *leaf, run, job, deadline }),
+                Ok(None) | Err(_) => {
+                    eprintln!("dp-frontend: goal {gid}: no certificate, no proof can be asked for the Partition {leaf}");
+                    self.runs_stop(waiting.into_iter().map(|l| (l.run, l.job)).collect());
+                    self.cert_finish(cert);
+                    return started.map(|_| ());
+                }
+            }
+        }
+        *self.cert_sources.entry("for leaf-Result sets").or_insert(0) += 1;
+        cert.stage = CertStage::Leaves { tree, waiting, proofs: BTreeMap::new() };
+        self.certs.push(cert);
+        Ok(())
+    }
+
+    /// A proof-producing run on the problem of a leaf Partition ended:
+    /// `output` is what the producer printed, if it ran to its end. With
+    /// the last leaf proof the certificate is composed (R5.2 criteria 10
+    /// and 11); without one of them the leaf-Result set is unchecked (R5.1
+    /// criterion 4).
+    fn leaf_proof_ended(&mut self, mut cert: Cert, at: usize, output: Option<Vec<u8>>) -> Result<(), SessionError> {
+        let CertStage::Leaves { tree, mut waiting, mut proofs } = std::mem::replace(&mut cert.stage, NO_STAGE) else {
+            unreachable!("a certification that waits for leaf proofs")
+        };
+        let leaf = waiting.remove(at);
+        let limit = self.certification.as_ref().map_or(dp_cert::PROOF_LIMIT as usize, |c| c.proof_limit);
+        let Some(proof) = output.as_deref().filter(|o| o.len() < limit).and_then(dp_cert::extract_proof) else {
+            eprintln!(
+                "dp-frontend: goal {}: no certificate, {} produced no proof for the Partition {} (missing proof)",
+                cert.gid, cert.prover, leaf.leaf
+            );
+            self.runs_stop(waiting.into_iter().map(|l| (l.run, l.job)).collect());
+            self.cert_finish(cert);
+            return Ok(());
+        };
+        proofs.insert(leaf.leaf, proof);
+        if !waiting.is_empty() {
+            cert.stage = CertStage::Leaves { tree, waiting, proofs };
+            self.certs.push(cert);
+            return Ok(());
+        }
+        match dp_cert::partition::compose_leaves(&tree, &proofs, limit) {
+            Ok(certificate) => self.cert_proved(cert, certificate),
+            Err(reason) => {
+                eprintln!("dp-frontend: goal {}: no certificate for its leaf Results, {reason}", cert.gid);
+                *self.cert_sources.entry("refused in composition").or_insert(0) += 1;
+                self.cert_finish(cert);
+                Ok(())
             }
         }
     }
@@ -2077,17 +2443,24 @@ impl<E: Env, W: Why3find> Session<E, W> {
             CertStage::Producing { run: r, .. } => *r == Some(run),
             CertStage::Checking { run: r, .. } => *r == run,
             CertStage::Lemmas { waiting, .. } => waiting.iter().any(|l| l.run == Some(run)),
+            CertStage::Leaves { waiting, .. } => waiting.iter().any(|l| l.run == Some(run)),
             CertStage::Proved { .. } => false,
         }) else {
             return Ok(());
         };
         let mut cert = self.certs.remove(at);
+        if let CertStage::Leaves { waiting, .. } = &cert.stage {
+            let leaf = waiting.iter().position(|l| l.run == Some(run)).expect("found above");
+            return self.leaf_proof_ended(cert, leaf, (!done.timed_out).then_some(done.output));
+        }
         if let CertStage::Lemmas { waiting, .. } = &cert.stage {
             let lemma = waiting.iter().position(|l| l.run == Some(run)).expect("found above");
             return self.lemma_proof_ended(cert, lemma, (!done.timed_out).then_some(done.output));
         }
         match std::mem::replace(&mut cert.stage, NO_STAGE) {
-            CertStage::Proved { .. } | CertStage::Lemmas { .. } => unreachable!("no run of this stage"),
+            CertStage::Proved { .. } | CertStage::Lemmas { .. } | CertStage::Leaves { .. } => {
+                unreachable!("no run of this stage")
+            }
             CertStage::Producing { .. } => {
                 *self.cert_sources.entry("produced here").or_insert(0) += 1;
                 self.cert_produced(cert, (!done.timed_out).then_some(done.output))
@@ -2194,6 +2567,15 @@ impl<E: Env, W: Why3find> Session<E, W> {
             self.lemma_proof_ended(cert, lemma, output)?;
             return Ok(true);
         }
+        let of_leaf = |c: &Cert| match &c.stage {
+            CertStage::Leaves { waiting, .. } => waiting.iter().position(|l| l.job.as_deref() == Some(job_id)),
+            _ => None,
+        };
+        if let Some((at, leaf)) = self.certs.iter().enumerate().find_map(|(at, c)| Some((at, of_leaf(c)?))) {
+            let cert = self.certs.remove(at);
+            self.leaf_proof_ended(cert, leaf, output)?;
+            return Ok(true);
+        }
         let Some(at) = self.certs.iter().position(
             |c| matches!(&c.stage, CertStage::Producing { job: Some(j), .. } if j == job_id),
         ) else {
@@ -2230,6 +2612,9 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 CertStage::Lemmas { waiting, .. } => {
                     waiting.iter().filter(|l| all || now >= l.deadline).filter_map(|l| l.job.clone()).collect()
                 }
+                CertStage::Leaves { waiting, .. } => {
+                    waiting.iter().filter(|l| all || now >= l.deadline).filter_map(|l| l.job.clone()).collect()
+                }
                 _ => Vec::new(),
             })
             .collect();
@@ -2259,6 +2644,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 }
             }
             CertStage::Lemmas { waiting, .. } => self.lemma_runs_stop(waiting),
+            CertStage::Leaves { waiting, .. } => self.runs_stop(waiting.into_iter().map(|l| (l.run, l.job)).collect()),
             CertStage::Proved { .. } => {}
             CertStage::Checking { run, .. } => self.env.kill(run),
         }
@@ -2511,11 +2897,24 @@ impl<E: Env, W: Why3find> Session<E, W> {
         first
     }
 
+    /// The leaf-Result set that a certificate is for, where `run` is a Job
+    /// for a Partition: the Results of the set in the order of the tree.
+    /// They wait no more. Nothing for another run.
+    fn certified_leaves(&mut self, call: CallId, run: Run) -> Option<Vec<(ReplayFields, RunEntry)>> {
+        let Run::Job(job) = run else { return None };
+        self.leaf_jobs.get(&(call, job))?;
+        // By leaf, and the leaves of a tree are numbered in its order.
+        let keys: Vec<(CallId, u64)> = self.leaf_results.keys().filter(|(c, _)| *c == call).copied().collect();
+        Some(keys.iter().filter_map(|key| self.leaf_results.remove(key)).collect())
+    }
+
     /// A certification ended at one of its deadlines: the runs that waited
     /// for it are unchecked (R5.1 criteria 4 and 7).
     fn uncertified(&mut self, call: CallId, run: Run, why: Overdue, late: bool) {
         *self.counts.entry(if late { "late unchecked" } else { "unchecked" }.to_string()).or_insert(0) += 1;
-        let _ = self.certified_run(call, run);
+        if self.certified_leaves(call, run).is_none() {
+            let _ = self.certified_run(call, run);
+        }
         let Some(gid) = self.call(call).map(|c| c.gid.clone()) else { return };
         eprintln!(
             "dp-frontend: goal {gid}: labelled unchecked: {}",
@@ -2583,7 +2982,14 @@ impl<E: Env, W: Why3find> Session<E, W> {
         // A certification ended: the label is for the runs that waited.
         if let Input::Certificate { run, .. } = input {
             let content = self.stored.remove(&cert_key(call, *run));
-            let reported = self.certified_run(call, *run);
+            // The certificate of a leaf-Result set is for every Result of
+            // the set (R3.5 criterion 8).
+            let leaves = self.certified_leaves(call, *run);
+            let reported = match &leaves {
+                Some(set) => set.first().cloned(),
+                None => self.certified_run(call, *run),
+            };
+            let tree = leaves.as_ref().and_then(|_| self.splits.get(&gid)).map(|s| s.tree_hash);
             let Some(goal) = self.goals.get_mut(&gid) else { return Ok(()) };
             match label {
                 Some(Label::Certified) => {
@@ -2596,6 +3002,9 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     if !late {
                         goal.imports = content.as_ref().map(|(_, imports)| imports.clone()).unwrap_or_default();
                         goal.certificate = content.map(|(content, _)| content);
+                        // R2.3 criterion 6: the tree and every leaf Result.
+                        goal.tree = tree;
+                        goal.leaves = leaves.unwrap_or_default().into_iter().map(|(replay, _)| replay).collect();
                     }
                 }
                 // checked-incomplete when the checker accepted with a step
@@ -2658,14 +3067,31 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     }
                 }
                 if outcome == Outcome::Unchecked {
+                    let job = match &finished.source {
+                        Source::Worker { seed, .. } => Some(*seed),
+                        _ => None,
+                    };
+                    let leaf = job.and_then(|seed| self.leaf_jobs.get(&(call, seed)).copied());
                     if let (Some(described), false) = (described, late) {
-                        let job = match &finished.source {
-                            Source::Worker { seed, .. } => Some(*seed),
-                            _ => None,
-                        };
-                        self.reported.insert((call, job), described);
+                        match leaf {
+                            // R5.1 criterion 10: the first Result that
+                            // reports a proof for the leaf is the one of
+                            // the leaf-Result set.
+                            Some(p) => {
+                                self.leaf_results.entry((call, p)).or_insert(described);
+                            }
+                            None => {
+                                self.reported.insert((call, job), described);
+                            }
+                        }
                     }
-                    if !pending {
+                    if let Some(p) = leaf {
+                        eprintln!(
+                            "dp-frontend: {} reports a proof of the Partition {p} of goal {gid}: it counts only in a \
+                             certified leaf-Result set",
+                            finished.planned.prover
+                        );
+                    } else if !pending {
                         eprintln!(
                             "dp-frontend: {prover} reports a proof of goal {gid}, labelled unchecked \
                              (its binary is not an Unpatched_Solver of the Lock_File)"
@@ -2681,7 +3107,10 @@ impl<E: Env, W: Why3find> Session<E, W> {
             }
             _ => {}
         }
-        if label.is_some() {
+        // A Result for a Partition is no Result for the Goal_Version: the
+        // Result_Cache gets none of it.
+        let of_leaf = matches!(&finished.source, Source::Worker { seed, .. } if self.leaf_jobs.contains_key(&(call, *seed)));
+        if label.is_some() && !of_leaf {
             self.cache_store(finished, answer)?;
         }
         if let Some(path) = self.record.clone() {
@@ -2753,10 +3182,12 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     &finished.planned.prover,
                     *binary_hash,
                     *mismatch,
+                    None,
                 )?;
                 Input::LocalRun { now, rid: finished.call, evidence }
             }
             Source::Worker { seed, signed, facts, prover_id, .. } => {
+                let partition = self.leaf_jobs.get(&(finished.call, *seed)).copied();
                 let evidence = self.evidence(
                     finished.call,
                     answer,
@@ -2765,6 +3196,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     &signed.fields.prover,
                     signed.fields.binary_hash,
                     false,
+                    partition,
                 )?;
                 Input::RemoteResult {
                     now,
@@ -2802,11 +3234,45 @@ impl<E: Env, W: Why3find> Session<E, W> {
         // this call; for dp-core, a Result for the Job's own
         // Solver_Configuration carries the call's prover.
         let f = &signed.fields;
-        let submitted = f.prover == job.planned.prover
+        let mut submitted = f.prover == job.planned.prover
             && f.seed == job.planned.seed
             && f.config == job.planned.config
             && f.goal == job.goal;
-        let (call, seed, config, planned) = (job.call, job.seed, job.config, job.planned.clone());
+        let (call, seed, config, planned, leaf) = (job.call, job.seed, job.config, job.planned.clone(), job.partition);
+        // R3.5 criteria 4 and 5: a Result for a Partition, or for a Job for
+        // one, is bound to the Partition tree that this Session recorded.
+        // One that names a Partition that the tree does not have, or not
+        // the Job's, or whose Solver_Configuration has another Driver or
+        // Transformation_Pipeline than the tree records, names no open
+        // Job. One with another Task_Hash than the recomputed one goes to
+        // dp-core with that hash, which discards it and ends its Job as
+        // failed (R2.2 criterion 24).
+        let mut unbound = None;
+        if leaf.is_some() || f.partition.is_some() {
+            let gid = self.call(call).map(|c| c.gid.clone()).unwrap_or_default();
+            let driver = self
+                .provers
+                .as_ref()
+                .and_then(|p| p.get(&f.prover))
+                .map(|p| p.info.digest.clone().into_bytes())
+                .unwrap_or_default();
+            let recorded = self.splits.get(&gid).map(|s| (&s.tree, s.print.as_slice()));
+            let facts =
+                accept::partition_facts(recorded, leaf, f.partition, &driver, &f.config.pipeline_hash(), f.task_hash);
+            match verdict::accept_partition(facts) {
+                PartitionCheck::Bound => {}
+                PartitionCheck::WrongTaskHash => eprintln!(
+                    "dp-frontend: Result for {:?}: its Task_Hash is not that of the Partition {} of the recorded \
+                     Partition tree",
+                    f.job_id,
+                    leaf.unwrap_or_default()
+                ),
+                check => {
+                    submitted = false;
+                    unbound = Some(check);
+                }
+            }
+        }
         let call_prover = self.call(call).map(|c| c.prover.clone()).unwrap_or_default();
         let prover_id = if submitted { self.intern(&format!("call-prover:{call_prover}")) } else { u64::MAX };
         let facts = accept::result_facts(&signed, &self.authority, submitted);
@@ -2823,7 +3289,14 @@ impl<E: Env, W: Why3find> Session<E, W> {
                 } else if facts.revoked {
                     "its Worker is revoked"
                 } else {
-                    "the Job was submitted with another goal or Solver_Configuration"
+                    match unbound {
+                        Some(PartitionCheck::WrongDriver) => {
+                            "its Solver_Configuration has another Driver or Transformation_Pipeline than the \
+                             recorded Partition tree"
+                        }
+                        Some(_) => "it names a Partition that is not in the recorded Partition tree, or not its Job's",
+                        None => "the Job was submitted with another goal or Solver_Configuration",
+                    }
                 },
                 signed.fields.worker
             );
@@ -2834,7 +3307,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
         let f = signed.fields.clone();
         // R3.4 criterion 9: what the Job imported is resolved and admitted
         // again before the Result is certified.
-        if self.sharing && ends && !facts.revoked && !f.imports.is_empty() {
+        if self.sharing && leaf.is_none() && ends && !facts.revoked && !f.imports.is_empty() {
             self.imported.insert(
                 (call, Some(seed)),
                 Imported {
@@ -2978,6 +3451,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
                         proofs: Vec::new(),
                         certificate: None,
                         imports: Vec::new(),
+                        tree: None,
+                        leaves: Vec::new(),
                     },
                 );
                 self.inputs.push_back((Input::GoalAnnounced { now, goal: id }, None));
@@ -3413,6 +3888,10 @@ impl<E: Env, W: Why3find> Session<E, W> {
             stored: BTreeMap::new(),
             reported: BTreeMap::new(),
             classified: (0, 0),
+            partitioning: config.partitioning,
+            splits: BTreeMap::new(),
+            leaf_jobs: BTreeMap::new(),
+            leaf_results: BTreeMap::new(),
             matrix: Matrix {
                 limit: config.matrix.map(|d| d.as_micros() as u64),
                 jobs: config.jobs.max(1),
@@ -3422,6 +3901,7 @@ impl<E: Env, W: Why3find> Session<E, W> {
         };
         let unpatched = session.pins(&[Kind::UnpatchedSolver]);
         session.state = Some(frontend::FrontEnd::init(&frontend::Config {
+            partitioning: config.partitioning.is_some(),
             local_jobs: config.jobs.max(1) as u64,
             seeds,
             portfolio: config.portfolio.len() as u64,
@@ -3511,8 +3991,16 @@ fn goal_labels(state: &State, goals: &BTreeMap<String, Goal>) -> BTreeMap<String
             name: goal.name.clone(),
             steps: goal.steps.clone(),
             entry: DpEntry {
+                // R2.3 criterion 6: for a Verdict from the leaf Results of
+                // a partitioned Goal_Version, the hash of the recorded
+                // Partition tree and the fields of every leaf Result.
+                tree: if label == Label::Certified { goal.tree } else { None },
                 label: label_name(label).to_string(),
-                replay: if proof { goal.replay.clone().into_iter().collect() } else { Vec::new() },
+                replay: match (proof, label == Label::Certified && goal.tree.is_some()) {
+                    (false, _) => Vec::new(),
+                    (true, true) => goal.leaves.clone(),
+                    (true, false) => goal.replay.clone().into_iter().collect(),
+                },
                 // R2.3 criterion 3: what the certified Result imported.
                 imports: if label == Label::Certified { goal.imports.clone() } else { Vec::new() },
                 imports_hash: hash::imports_hash(if label == Label::Certified { &goal.imports } else { &[] }),
@@ -3535,7 +4023,7 @@ fn final_write(
     lock_hash: Hash,
     files: BTreeMap<String, Vec<GoalLabel>>,
 ) -> Result<(BTreeMap<String, u64>, u64), SessionError> {
-    let unresolved = DpEntry {
+    let unresolved = DpEntry { tree: None,
         label: "unresolved".to_string(),
         replay: Vec::new(),
         imports: Vec::new(),

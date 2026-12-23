@@ -56,6 +56,9 @@ pub struct Options {
     pub certify_all: bool,
     /// The within-goal sharing option (R3.1).
     pub sharing: bool,
+    /// The `partitioning` option (R3.5 criterion 10): when it is on, the
+    /// most splits on a path of a Partition tree; `None`: off, the default.
+    pub partitioning: Option<usize>,
     /// The time limit of one checker run, when the configuration sets one,
     /// and the largest certificate taken, in bytes.
     pub check_limit: Option<Duration>,
@@ -359,6 +362,13 @@ pub fn load_with(
     };
     let within = pick(source, "sharing.within_goal", "DP_SHARING_WITHIN_GOAL", |t| t.parse().ok(), file.sharing.within_goal, false)?;
     let cross = pick(source, "sharing.cross_goal", "DP_SHARING_CROSS_GOAL", |t| t.parse().ok(), file.sharing.cross_goal, false)?;
+    // R3.5 criterion 10: off unless the configuration sets it on.
+    let partitioning =
+        pick(source, "partitioning.enabled", "DP_PARTITIONING", |t| t.parse().ok(), file.partitioning.enabled, false)?;
+    let depth = pick(source, "partitioning.depth", "DP_PARTITION_DEPTH", |t| t.parse().ok(), file.partitioning.depth, 1)?;
+    if !(1..=dp_formats::partition::MAX_DEPTH as u64).contains(&depth.value) {
+        return Err(format!("{}: a Partition tree has from 1 to {} splits on a path", depth.shown, dp_formats::partition::MAX_DEPTH));
+    }
 
     // To the nearest microsecond: 16.124 seconds are 16124000 of them.
     let micros = |s: f64| (s * 1e6).round() as u64;
@@ -386,6 +396,7 @@ pub fn load_with(
         fast_budget: micros(fast.value),
         within_goal_sharing: within.value,
         cross_goal_sharing: cross.value,
+        partitioning: partitioning.value,
     };
     if let Some(error) = validate_config(&settings) {
         let shown = |v: &Option<Value<String>>| v.as_ref().map_or(String::new(), |v| v.shown.clone());
@@ -437,6 +448,10 @@ pub fn load_with(
             ConfigError::SharingWithoutPool => format!(
                 "{}: within-goal sharing needs the cluster option and cluster.pool (DP_LEMMA_POOL), the Lemma_Pool",
                 within.shown
+            ),
+            ConfigError::PartitioningNeeds => format!(
+                "{}: partitioning needs the cluster option, whose Workers run the Jobs of the Partitions, and certification.enabled (DP_CERTIFY), which gives a partitioned Goal its only proof label",
+                partitioning.shown
             ),
         });
     }
@@ -509,6 +524,7 @@ pub fn load_with(
         checker: if certify.value { checker } else { None },
         certify_all: certify_all.value,
         sharing: within.value,
+        partitioning: partitioning.value.then_some(depth.value as usize),
         cert_limits: (
             Duration::from_secs_f64(proof_deadline.value),
             Duration::from_secs_f64(label_deadline.value),

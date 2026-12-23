@@ -9,7 +9,9 @@ lookup-field    = "(" %s"1:b" bytes ")" / "(" %s"1:n" number ")"
 run             = "(" hash            ; the hash of the solver binary
                       number          ; the Calibration of the machine that ran
                       number          ; the local time limit in microseconds
-                      hash            ; the hash of the import set
+                      "(" *hash ")"   ; the identifiers of what was delivered to the solver, in order
+                      hash            ; the hash of that list
+                      optional-number ; the Partition that the Job was for; none: the whole Goal_Version
                   ")"
 answer          = "(" answer-name number ")"   ; with the time of the run in microseconds
 answer-name     = %s"5:valid" / %s"7:invalid" / %s"7:timeout" / %s"11:outofmemory"

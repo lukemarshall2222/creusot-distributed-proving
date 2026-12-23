@@ -1,0 +1,11 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_is_split_for": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_partition_jobs": { "prover": "alt-ergo", "time": 0.053 },
+      "vc_push_RaceJob": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_same_hash": { "prover": "alt-ergo", "time": 0.012 }
+    }
+  }
+}

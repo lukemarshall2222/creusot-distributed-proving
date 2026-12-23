@@ -125,6 +125,7 @@ fn main() -> ExitCode {
         },
         certify_all: options.certify_all,
         sharing: options.sharing,
+        partitioning: options.partitioning,
         cert_limits: options.cert_limits,
         export: std::env::var_os("DP_EXPORT_DIR").map(PathBuf::from),
         // The Corpus_Exporter and the Experiment_Runner (R6.1, R6.3); not

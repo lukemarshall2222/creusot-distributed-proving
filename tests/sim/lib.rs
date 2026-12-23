@@ -419,6 +419,9 @@ pub struct Setup {
     pub sharing: bool,
     /// The bounds of the exchange of a Job on a Worker.
     pub bounds: dp_worker::sharing::Bounds,
+    /// The depth of the splits, where partitioning is enabled (R3.5
+    /// criterion 10).
+    pub partitioning: Option<usize>,
 }
 
 impl Setup {
@@ -450,6 +453,7 @@ impl Setup {
             pool: PoolSetup::None,
             sharing: false,
             bounds: dp_worker::sharing::WORKING,
+            partitioning: None,
         }
     }
 }
@@ -633,7 +637,7 @@ impl Cluster {
     fn build(seed: u64, faults: Faults, workers: u32, strangers: u32, script: Vec<Call>, setup: Setup) -> Cluster {
         let Setup {
             seeds, speeds, portfolio, hard_after, max_open, race_limit, first_pass_on_cluster, fast, other_prints, offered, certify, certify_all, cert_limits, producers, local_member, cache,
-            fallback_unresolved, stop_on_invalid, fast_budget, goal_limit, traced, kept, second, pool, sharing, bounds,
+            fallback_unresolved, stop_on_invalid, fast_budget, goal_limit, traced, kept, second, pool, sharing, bounds, partitioning,
         } = setup;
         // P1.6.15, for the configuration of this run.
         assert!(BEAT + faults.max_delay < SILENCE, "P1.6.15: {BEAT} + {} < {SILENCE}", faults.max_delay);
@@ -676,11 +680,21 @@ impl Cluster {
                     version: "1".into(),
                     options: vec![format!("--member={i}")],
                     driver: None,
-                    pipeline: if i % 2 == 1 { vec!["inline_trivial".into()] } else { Vec::new() },
+                    // With partitioning, the proof producer's prover has
+                    // the pipeline of the certifying print: the Partition
+                    // tree is for that member.
+                    pipeline: if partitioning.is_some() && p == OTHER_PROVER {
+                        dp_cert::pipeline()
+                    } else if i % 2 == 1 {
+                        vec!["inline_trivial".into()]
+                    } else {
+                        Vec::new()
+                    },
                 },
             })
             .collect();
         let config = session::Config {
+            partitioning,
             why3find: Default::default(),
             lock,
             // Without `cache`, no Result_Cache: every call is run.

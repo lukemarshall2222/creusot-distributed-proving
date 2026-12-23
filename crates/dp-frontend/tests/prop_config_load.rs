@@ -1,5 +1,5 @@
 // Feature: creusot-distributed-proving, Property 5: Invalid configurations and pin mismatches fail closed
-// P-ID: P1.1.6, P1.6.9, P2.1.3, P2.1.4, P2.2.13, P2.2.18, P5.5.6
+// P-ID: P1.1.6, P1.6.9, P2.1.3, P2.1.4, P2.2.13, P2.2.18, P5.5.6, P3.5.10
 
 //! The configuration of a Session, from generated `dp.toml` files and
 //! environments, through the loader that the Front_End runs before it
@@ -63,6 +63,9 @@ struct Valid {
     deadlines: (Option<u64>, Option<u64>),
     /// Per option, whether it is set in the environment (else in the file).
     in_env: [bool; 17],
+    /// The `partitioning` option: not set, set off, or on with the most
+    /// splits on a path; on only with a Cluster and certification.
+    partitioning: Option<Option<u64>>,
 }
 
 fn valid() -> impl Strategy<Value = Valid> {
@@ -78,10 +81,12 @@ fn valid() -> impl Strategy<Value = Valid> {
             prop::option::of(0u64..60_000).prop_map(|proof| (proof, None)),
             (1u64..60_000, 0u64..60_000).prop_map(|(proof, label)| (Some(proof), Some(label))),
         ],
+        prop::option::of(prop::option::of(1u64..=12)),
     )
-        .prop_map(|((cluster, jobs, seeds, beat_ms, slack, margin_ms), (certify, all, megabytes, check_ms), (bounded, keep, race, fast, local_member), in_env, (fast_ms, unresolved, stop), racing, deadlines)| {
+        .prop_map(|((cluster, jobs, seeds, beat_ms, slack, margin_ms), (certify, all, megabytes, check_ms), (bounded, keep, race, fast, local_member), in_env, (fast_ms, unresolved, stop), racing, deadlines, partitioning)| {
             let seeds = if cluster { seeds } else { 1 };
             Valid {
+                partitioning: partitioning.map(|on| on.filter(|_| cluster && certify)),
                 cluster,
                 jobs,
                 seeds,
@@ -228,6 +233,12 @@ fn write(v: &Valid, project: &Project) -> Written {
     if let Some(ms) = race {
         w.set(e[16], "portfolio", "race_seconds", "DP_RACE_SECONDS", seconds(ms), false);
     }
+    if let Some(on) = v.partitioning {
+        w.set(e[6], "partitioning", "enabled", "DP_PARTITIONING", on.is_some().to_string(), false);
+        if let Some(depth) = on {
+            w.set(e[9], "partitioning", "depth", "DP_PARTITION_DEPTH", depth.to_string(), false);
+        }
+    }
     if v.race > 0 {
         w.set(e[15], "portfolio", "use", "DP_PORTFOLIO", "the-race".into(), true);
         for i in 0..v.race {
@@ -282,8 +293,16 @@ fn breaks(v: &Valid) -> Vec<(&'static str, Box<dyn Fn(&mut Written)>, Vec<String
         ("cross-goal sharing alone", Box::new(|w| { w.file.insert(("sharing", "cross_goal"), "true".into()); }), vec!["sharing.cross_goal".into(), "sharing.within_goal".into()]),
         ("sharing, which is not built", Box::new(|w| { w.env.insert("DP_SHARING_WITHIN_GOAL", "true".into()); }), vec!["sharing.within_goal (DP_SHARING_WITHIN_GOAL)".into(), "true".into()]),
         ("a certify-all that is neither on nor off", Box::new(|w| { w.env.insert("DP_CERTIFY_ALL", "maybe".into()); }), vec!["certification.certify_all (DP_CERTIFY_ALL)".into(), "maybe".into()]),
+        ("a Partition tree of no split", Box::new(|w| { w.env.insert("DP_PARTITION_DEPTH", "0".into()); }), vec!["partitioning.depth (DP_PARTITION_DEPTH)".into(), "= 0".into()]),
+        ("a Partition tree too deep", Box::new(|w| { w.env.remove("DP_PARTITION_DEPTH"); w.file.insert(("partitioning", "depth"), "13".into()); }), vec!["partitioning.depth".into(), "= 13".into()]),
+        ("a partitioning that is neither on nor off", Box::new(|w| { w.env.insert("DP_PARTITIONING", "deep".into()); }), vec!["partitioning.enabled (DP_PARTITIONING)".into(), "deep".into()]),
         ("a time that is negative", Box::new(|w| { w.file.insert(("cluster", "beat_seconds"), "-1.0".into()); w.env.remove("DP_BEAT_SECONDS"); }), vec!["cluster.beat_seconds".into(), "-1".into()]),
     ];
+    if !(v.cluster && v.certify) {
+        // R3.5 criterion 10: the option is served by the Cluster and by
+        // certification, and is refused where one is lacking.
+        out.push(("partitioning without a Cluster or certification", Box::new(|w| { w.env.insert("DP_PARTITIONING", "true".into()); }), vec!["partitioning.enabled (DP_PARTITIONING)".into(), "cluster option".into(), "certification.enabled".into()]));
+    }
     if v.bounded {
         out.push(("a bounded trace of nothing", Box::new(|w| put(w, "tracing", "keep", "DP_TRACE_KEEP", "0")), vec!["tracing.keep".into(), "= 0".into()]));
     }
@@ -361,6 +380,9 @@ fn rules(o: &Options) -> Result<(), TestCaseError> {
     prop_assert!(o.check_limit.is_none_or(|limit| !limit.is_zero()) || o.checker.is_none());
     // A budget of the first pass is a positive time (R1.2 criterion 7).
     prop_assert!(o.fast_budget.is_none_or(|budget| !budget.is_zero()));
+    // Partitioning only with the Cluster and a checker, and a tree of 1 to
+    // 12 splits on a path (R3.5 criterion 10).
+    prop_assert!(o.partitioning.is_none_or(|depth| (1..=12).contains(&depth) && o.cluster.is_some() && o.checker.is_some()));
     Ok(())
 }
 
@@ -415,6 +437,8 @@ proptest! {
         prop_assert_eq!(options.fast_budget.map(|d| d.as_millis() as u64), v.fast_ms);
         prop_assert_eq!(options.fallback_unresolved, v.unresolved);
         prop_assert_eq!(options.stop_on_invalid, v.stop);
+        // Partitioning is off unless it is set on (R3.5 criterion 10, P3.5.10).
+        prop_assert_eq!(options.partitioning, v.partitioning.flatten().map(|depth| depth as usize));
         if let Some(cluster) = &options.cluster {
             prop_assert_eq!(cluster.address.as_str(), "coordinator.example:7000");
             prop_assert_eq!(cluster.registry.workers.len(), 1);
@@ -457,7 +481,7 @@ proptest! {
                 "DP_PROOF_MEGABYTES", "DP_TRACE", "DP_TRACE_RETENTION", "DP_TRACE_KEEP", "DP_FIRST_PASS", "DP_LOCAL_MEMBER",
                 "DP_FAST_PASS_SECONDS", "DP_FALLBACK", "DP_INVALID_ANSWER", "DP_SHARING_WITHIN_GOAL", "DP_SHARING_CROSS_GOAL",
                 "DP_PORTFOLIO", "DP_HARD_AFTER_TIMEOUTS", "DP_MAX_OPEN_JOBS", "DP_RACE_SECONDS",
-                "DP_PROOF_DEADLINE_SECONDS", "DP_LABEL_DEADLINE_SECONDS",
+                "DP_PROOF_DEADLINE_SECONDS", "DP_LABEL_DEADLINE_SECONDS", "DP_PARTITIONING", "DP_PARTITION_DEPTH",
             ]),
             prop_oneof!["[0-9]{1,3}", "[0-9]{1,2}\\.[0-9]{1,3}", Just("true".to_string()), Just("false".to_string()),
                         Just("cluster".to_string()), Just("bounded".to_string()), Just("tcp://h:1".to_string()),
@@ -485,7 +509,7 @@ proptest! {
             Ok(options) => rules(options)?,
             // An error says which option, or that the file is at fault.
             Err(message) => prop_assert!(
-                ["cluster.", "local.", "portfolio.", "certification.", "tracing.", "sharing.", "dp.toml", "[[solver]]"].iter().any(|part| message.contains(part)),
+                ["cluster.", "local.", "portfolio.", "certification.", "tracing.", "sharing.", "partitioning.", "dp.toml", "[[solver]]"].iter().any(|part| message.contains(part)),
                 "an error that names nothing: {:?}", message
             ),
         }

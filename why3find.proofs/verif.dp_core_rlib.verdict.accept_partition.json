@@ -1,0 +1,9 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_accept_partition": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_same_hash": { "prover": "alt-ergo", "time": 0.012 }
+    }
+  }
+}

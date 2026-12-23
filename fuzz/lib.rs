@@ -51,6 +51,8 @@ pub mod result_message;
 pub mod sexp;
 #[path = "solver_channel/harness.rs"]
 pub mod solver_channel;
+#[path = "partition_tree/harness.rs"]
+pub mod partition_tree;
 #[path = "solver_names/harness.rs"]
 pub mod solver_names;
 #[path = "status_report/harness.rs"]
@@ -68,7 +70,7 @@ pub const LIMIT: usize = 1 << 16;
 /// A harness and its seeds, by the name of its directory.
 pub type Target = (&'static str, fn(&[u8]), fn() -> Vec<Vec<u8>>);
 
-pub const TARGETS: [Target; 25] = [
+pub const TARGETS: [Target; 26] = [
     ("cjson", cjson::run, cjson::seeds),
     ("dispatch", dispatch::run, dispatch::seeds),
     ("trace_record", trace_record::run, trace_record::seeds),
@@ -94,4 +96,5 @@ pub const TARGETS: [Target; 25] = [
     ("provenance", provenance::run, provenance::seeds),
     ("lemma_pool_ingest", lemma_pool_ingest::run, lemma_pool_ingest::seeds),
     ("solver_channel", solver_channel::run, solver_channel::seeds),
+    ("partition_tree", partition_tree::run, partition_tree::seeds),
 ];

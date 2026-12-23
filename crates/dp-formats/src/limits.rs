@@ -70,9 +70,12 @@ pub const LEMMA_MESSAGE: usize = 1 << 22;
 /// One message of the solver channel: a Lemma text, or the terms of an
 /// Instantiation_Hint.
 pub const SOLVER_CHANNEL: usize = 1 << 21;
+/// A recorded Partition tree (R3.5 criterion 1): its literals are terms of
+/// one Printed_Goal. A working value, not a proposal.
+pub const PARTITION_TREE: usize = 1 << 20;
 
 /// The formats of the registry by name, with their limits.
-pub const REGISTERED: [(&str, usize); 24] = [
+pub const REGISTERED: [(&str, usize); 25] = [
     ("result-message", RESULT_MESSAGE),
     ("cache-entry", CACHE_ENTRY),
     ("proofjson-extension", PROOFJSON_EXTENSION),
@@ -97,6 +100,7 @@ pub const REGISTERED: [(&str, usize); 24] = [
     ("provenance-record", PROVENANCE_RECORD),
     ("lemma-message", LEMMA_MESSAGE),
     ("solver-channel", SOLVER_CHANNEL),
+    ("partition-tree", PARTITION_TREE),
 ];
 
 // Formats that the registry lists as pending, and files that only the

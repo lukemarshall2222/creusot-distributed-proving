@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b67e38f6250972ae0bed3b68bfa0ecdfd7206cfddad5cfb178bcd778cb7f960b # shrinks to portfolio = 1, leaves = 2, both = false, events = [Ends(9, Labelled(ProvedStandalone)), Ends(0, Certify(Certified))]

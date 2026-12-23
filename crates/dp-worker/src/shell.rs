@@ -421,6 +421,9 @@ impl<E: Env> Shell<E> {
                     let nonce = self.start_nonce.unwrap_or(Hash([0; 32]));
                     let worker = &self.config.id;
                     let fields = ResultFields {
+                        // The Partition that the Job was for (R3.5): the
+                        // Front_End checks it against the Job it submitted.
+                        partition: current.job.partition.as_ref().map(|p| p.id),
                         result_id: hash::result_id(worker, &current.job.job_id, &nonce, self.results),
                         // The run was on bytes with this hash.
                         task_hash: current.job.task_hash,

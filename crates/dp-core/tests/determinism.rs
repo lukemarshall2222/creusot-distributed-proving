@@ -391,6 +391,8 @@ fn some_label(r: &mut Rng) -> Label {
 fn a_race(r: &mut Rng) -> race::Race {
     let jobs = (0..1 + r.below(4))
         .map(|_| race::RaceJob {
+            // Every third Job is for one of three Partitions.
+            partition: if r.below(3) == 0 { 1 + r.below(3) } else { 0 },
             config: r.below(3),
             status: match r.below(5) {
                 0 => race::JobStatus::Waiting,
@@ -410,7 +412,7 @@ fn a_race(r: &mut Rng) -> race::Race {
 }
 
 fn frontend_config() -> frontend::Config {
-    frontend::Config {
+    frontend::Config { partitioning: false,
         local_jobs: 2,
         seeds: 2, portfolio: 0, hardness: dp_core::race::HardnessRule::EveryEscalated, max_open: usize::MAX, race_limit: 0,
         fast_remote: false,
@@ -490,7 +492,7 @@ type Call = fn(&mut Rng) -> String;
 const CALLS: u64 = 300;
 
 /// Every function of the registry, by its path there.
-const FUNCTIONS: [(&str, Call); 109] = [
+const FUNCTIONS: [(&str, Call); 117] = [
     ("verdict::ends_job", |r| format!("{:?}", verdict::ends_job(remote(r)))),
     ("verdict::registry_in_use", |r| {
         let held: Vec<verdict::HeldRegistry> =
@@ -514,6 +516,19 @@ const FUNCTIONS: [(&str, Call); 109] = [
     }),
     ("verdict::conflict", |r| format!("{:?}", verdict::conflict(label(r), r.below(3)))),
     ("verdict::label_from_checker_output", |r| format!("{:?}", verdict::label_from_checker_output(check_facts(r), r.below(5), r.below(9)))),
+    ("verdict::accept_partition", |r| {
+        let facts = verdict::PartitionFacts {
+            in_tree: r.below(4) != 0,
+            driver: hash(r),
+            pipeline: hash(r),
+            tree_driver: hash(r),
+            tree_pipeline: hash(r),
+            task_hash: hash(r),
+            local_task_hash: hash(r),
+        };
+        format!("{:?}", verdict::accept_partition(facts))
+    }),
+    ("verdict::label_of_leaf_set", |r| format!("{:?}", verdict::label_of_leaf_set(r.flag(), some_label(r)))),
     ("verdict::same_hash", |r| format!("{:?}", verdict::same_hash(hash(r), hash(r)))),
     ("certification::needs_cert", |r| format!("{:?}", certification::needs_cert(result(r), &context(r)))),
     ("certification::import_closure", |r| {
@@ -636,6 +651,20 @@ const FUNCTIONS: [(&str, Call); 109] = [
     ("race::end_race", |r| {
         let race = a_race(r);
         format!("{:?}", race::end_race(race, if r.flag() { race::End::Fallback } else { race::End::GoalDeadline }))
+    }),
+    ("race::partition_jobs", |r| {
+        let race = a_race(r);
+        let tree = certification::Tree { driver: hash(r), pipeline: hash(r) };
+        // Mostly the Driver and the pipeline of the tree.
+        let (driver, pipeline) = if r.below(4) == 0 { (hash(r), hash(r)) } else { (tree.driver, tree.pipeline) };
+        format!("{:?}", race::partition_jobs(race, r.below(4) != 0, tree, r.below(6), r.below(3), driver, pipeline))
+    }),
+    ("race::leaves_covered", |r| format!("{:?}", race::leaves_covered(&a_race(r).jobs))),
+    ("race::whole_request", |r| format!("{:?}", race::whole_request(&a_race(r).jobs))),
+    ("race::leaf_request", |r| format!("{:?}", race::leaf_request(&a_race(r).jobs, r.flag()))),
+    ("race::on_leaf_set", |r| {
+        let race = a_race(r);
+        format!("{:?}", race::on_leaf_set(race, some_label(r), r.number()))
     }),
     ("race::verdict", |r| format!("{:?}", race::verdict(&a_race(r)))),
     ("race::open_jobs", |r| format!("{:?}", race::open_jobs(&a_race(r).jobs))),
@@ -937,6 +966,9 @@ const FUNCTIONS: [(&str, Call); 109] = [
             "{:?}",
             compose_plan::compose_plan(&target, &proofs, &numbers(r, 3, 8), &pool(r), &local, &assumed, &declared, r.below(4), r.below(6))
         )
+    }),
+    ("compose_plan::cover_plan", |r| {
+        format!("{:?}", compose_plan::cover_plan(&numbers(r, 5, 6), &numbers(r, 5, 6)))
     }),
     ("provenance::same_name", |r| {
         let (a, b) = (name(r), name(r));

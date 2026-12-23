@@ -10,6 +10,7 @@
     5000000
     ()
     (quick 2.6.4 (--sat-solver Tableaux) () (inline_trivial))
+    ()
     ())
   6250000
   1250000)

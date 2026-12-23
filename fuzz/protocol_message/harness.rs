@@ -42,7 +42,7 @@ pub fn run(data: &[u8]) {
 }
 
 fn messages() -> Vec<Message> {
-    let job = Job {
+    let job = Job { partition: None,
         kind: JobKind::Prove,
         job_id: "s1/7/0".into(),
         goal: "a.mlw/T/g".into(),

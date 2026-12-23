@@ -682,6 +682,138 @@ fn the_functions_of_the_stage_5_rows_stay_registered_and_targets() {
     }
 }
 
+// The same for the rows that stage 6 switched (plan task 29.6): R7.10
+// (26.8), R3.3 (26.6), R3.6 (28.7), R3.2, R3.4, R4.1 and R7.1 (28.8),
+// R3.5 and R5.2 (29.3).
+const STAGE_6: [&str; 9] = ["R7.10", "R3.3", "R3.6", "R3.2", "R3.4", "R4.1", "R7.1", "R3.5", "R5.2"];
+
+#[test]
+fn a_row_that_stage_6_switched_cannot_be_set_back_or_lose_an_artifact() {
+    cannot_be_set_back_or_lose_an_artifact(&STAGE_6, 90);
+}
+
+// R7.3 criterion 4 and R7.13 criterion 6 for the decision functions of the
+// rows that stage 6 switched (plan task 29.6). Those of dp-core are
+// decision functions of the registry and targets of mutation testing: a
+// registry without the entry of one fails the check of `ci/purity` for
+// every row that names it, and a target list without it fails that of
+// `ci/traceability` (`mutants-gate --check`). `canonical_check` of R7.10
+// and `canonicalize` of R4.1 are of other crates: the registry records
+// where, and the target list judges their crates as a whole.
+#[test]
+fn the_functions_of_the_stage_6_rows_stay_registered_and_targets() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let rows = table(&repository()).row;
+    let functions = |req: &str| rows.iter().find(|r| r.req == req).unwrap_or_else(|| panic!("{req} has a row")).functions.clone();
+    assert_eq!(functions("R7.10"), ["canonical_check"]);
+    assert_eq!(functions("R3.3"), ["hygiene_ok"]);
+    assert_eq!(functions("R3.6"), Vec::<String>::new());
+    assert_eq!(functions("R3.2"), ["admit", "compose_plan"]);
+    assert_eq!(functions("R3.4"), ["admit"]);
+    assert_eq!(functions("R4.1"), ["canonicalize", "admit"]);
+    assert_eq!(functions("R7.1"), ["label", "record_verdict", "accept_result"]);
+    assert_eq!(functions("R3.5"), ["accept_result", "compose_plan", "label"]);
+    assert_eq!(functions("R5.2"), ["compose_plan", "fragment_ok"]);
+
+    // The records of what dp-core does not have are judged with the rows
+    // that name them; here only the rows of the stage are.
+    let registry = || {
+        let mut registry = purity_check::registry(&root).unwrap();
+        registry.missing.retain(|m| STAGE_6.contains(&m.requirement.as_str()));
+        registry
+    };
+    let mut public = Vec::new();
+    for module in ["admission", "compose_plan", "verdict", "fragment"] {
+        let source = std::fs::read_to_string(root.join(format!("crates/dp-core/src/{module}.rs"))).unwrap();
+        public.extend(purity_check::public_functions(module, &source));
+    }
+    let named: Vec<(String, String)> =
+        STAGE_6.iter().flat_map(|req| functions(req).into_iter().map(move |f| (req.to_string(), f))).collect();
+    let judge = |r: &purity_check::Registry| purity_check::check_scope(r, &public, &named);
+    assert_eq!(judge(&registry()), Vec::<String>::new());
+    for path in [
+        "admission::hygiene_ok",
+        "admission::admit",
+        "compose_plan::compose_plan",
+        "verdict::label",
+        "verdict::record_verdict",
+        "verdict::accept_result",
+        "fragment::fragment_ok",
+    ] {
+        let mut without = registry();
+        let before = without.function.len();
+        without.function.retain(|e| e.path != path);
+        assert_eq!(without.function.len(), before - 1, "{path} is registered once");
+        let name = path.rsplit("::").next().unwrap();
+        // Every row of the stage that names the function says so.
+        let naming: Vec<&str> = STAGE_6.iter().copied().filter(|req| functions(req).iter().any(|f| f == name)).collect();
+        assert!(!naming.is_empty(), "{name}");
+        let problems = judge(&without);
+        assert_eq!(problems.len(), naming.len(), "{problems:#?}");
+        for req in &naming {
+            fails(&problems, &format!("registry: {req} is in scope and names `{name}`, which is not registered as a decision function"));
+        }
+        fails(&purity_check::check_registry(&without, &public), &format!("the public function `{path}` of dp-core has no entry"));
+        // Registered as a helper, it is no decision function of a row.
+        let mut helper = registry();
+        helper.function.iter_mut().find(|e| e.path == path).unwrap().kind = "helper".into();
+        fails(&judge(&helper), &format!("registry: {} is in scope and names `{name}`", naming[0]));
+    }
+    // The two functions of other crates: without the record of where the
+    // function is, the row names something that dp-core does not have.
+    for (req, name) in [("R7.10", "canonical_check"), ("R4.1", "canonicalize")] {
+        let mut without = registry();
+        let before = without.missing.len();
+        without.missing.retain(|m| m.function != name);
+        assert_eq!(without.missing.len(), before - 1, "{name} is recorded once");
+        assert_eq!(
+            judge(&without),
+            [format!("registry: {req} is in scope and names `{name}`, which is no public function of dp-core and is not recorded as missing")]
+        );
+    }
+
+    let targets = || mutants_gate::read_targets(&root).unwrap().0;
+    assert_eq!(mutants_gate::check_targets(&root, &targets()).unwrap(), Vec::<String>::new());
+    for (reqs, file, functions) in [
+        (&["R3.3"][..], "crates/dp-core/src/admission.rs", &["hygiene_ok"][..]),
+        (&["R3.2", "R3.4", "R4.1"][..], "crates/dp-core/src/admission.rs", &["admit"][..]),
+        (&["R3.2", "R3.5", "R5.2"][..], "crates/dp-core/src/compose_plan.rs", &["compose_plan"][..]),
+        (&["R7.1", "R3.5"][..], "crates/dp-core/src/verdict.rs", &["label", "accept_result"][..]),
+        (&["R7.1"][..], "crates/dp-core/src/verdict.rs", &["record_verdict"][..]),
+        (&["R5.2"][..], "crates/dp-core/src/fragment.rs", &["fragment_ok"][..]),
+    ] {
+        // The file is no target, or only for another function of it.
+        for other in [None, Some("lookup_ok".to_string())] {
+            let mut without = targets();
+            match &other {
+                None => without.target.retain(|t| t.file != file),
+                Some(_) => without.target.iter_mut().find(|t| t.file == file).expect("a target").function = other,
+            }
+            let problems = mutants_gate::check_targets(&root, &without).unwrap();
+            for req in reqs {
+                for f in functions {
+                    fails(&problems, &format!("{req}: its function `{f}` ({file}) is no target"));
+                }
+            }
+        }
+    }
+    // `canonicalize` and `canonical_check`: the crate that has the
+    // function is no longer judged as a whole.
+    for (req, name, package, file) in [
+        ("R4.1", "canonicalize", "dp-canon", "crates/dp-canon/src/canon.rs"),
+        ("R7.10", "canonical_check", "dp-formats", "crates/dp-formats/src/canonical_check.rs"),
+    ] {
+        let mut without = targets();
+        let before = without.crates.len();
+        without.crates.retain(|c| c.name != package);
+        assert_eq!(without.crates.len(), before - 1, "{package} is judged as a whole");
+        assert_eq!(
+            mutants_gate::check_targets(&root, &without).unwrap(),
+            [format!("{req}: its function `{name}` ({file}) is of the crate {package}, which is not judged as a whole")]
+        );
+    }
+}
+
 #[track_caller]
 fn cannot_be_set_back_or_lose_an_artifact(reqs: &[&str], at_least: usize) {
     let inputs = repository();

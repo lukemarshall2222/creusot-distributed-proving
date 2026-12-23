@@ -598,3 +598,105 @@ pub fn label_from_checker_output(f: CheckFacts, at: Time, deadline: Time) -> Lab
         Label::NonProof(Outcome::CheckedIncomplete)
     }
 }
+
+// ---- Partitions (R3.5) ---------------------------------------------------------
+
+/// What the shell established about a Result for a Partition, from the
+/// Partition tree that the Scheduler recorded for its Goal_Version (R3.5
+/// criteria 4 and 5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, DeepModel)]
+pub struct PartitionFacts {
+    /// The Partition that the Result names is a leaf of the recorded tree,
+    /// and the one of the Job that the Result is for.
+    pub in_tree: bool,
+    /// The Driver hash and the Transformation_Pipeline hash of the Result's
+    /// Solver_Configuration.
+    pub driver: Hash,
+    pub pipeline: Hash,
+    /// Those that the recorded tree records.
+    pub tree_driver: Hash,
+    pub tree_pipeline: Hash,
+    /// The Task_Hash that the Result carries.
+    pub task_hash: Hash,
+    /// The Task_Hash of the local print with the Partition_Assumptions that
+    /// the recorded tree gives that Partition, recomputed in this Session.
+    pub local_task_hash: Hash,
+}
+
+/// The Result is bound to its Partition (P3.5.3, P3.5.8).
+#[logic(open)]
+pub fn partition_bound(f: PartitionFacts) -> bool {
+    pearlite! {
+        f.in_tree && f.driver == f.tree_driver && f.pipeline == f.tree_pipeline
+            && f.task_hash == f.local_task_hash
+    }
+}
+
+/// What the check of a Result for a Partition says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, DeepModel)]
+pub enum PartitionCheck {
+    Bound,
+    /// It names a Partition that the recorded tree does not have.
+    UnknownPartition,
+    /// Its Solver_Configuration has another Driver hash or another
+    /// Transformation_Pipeline hash than the recorded tree records.
+    WrongDriver,
+    /// Its Task_Hash is not the one recomputed from the local print and
+    /// the Partition_Assumptions of the recorded tree.
+    WrongTaskHash,
+}
+
+/// Accepts or discards a Result for a Partition (R3.5 criterion 5): the
+/// first check that fails names the reason, and a Result that fails one is
+/// discarded.
+#[ensures((result == PartitionCheck::Bound) == partition_bound(f))]
+#[ensures(result == PartitionCheck::UnknownPartition ==> !f.in_tree)]
+#[ensures(result == PartitionCheck::WrongDriver ==> !(f.driver == f.tree_driver && f.pipeline == f.tree_pipeline))]
+#[ensures(result == PartitionCheck::WrongTaskHash ==> f.task_hash != f.local_task_hash)]
+pub fn accept_partition(f: PartitionFacts) -> PartitionCheck {
+    if !f.in_tree {
+        PartitionCheck::UnknownPartition
+    } else if !(same_hash(f.driver, f.tree_driver) && same_hash(f.pipeline, f.tree_pipeline)) {
+        PartitionCheck::WrongDriver
+    } else if !same_hash(f.task_hash, f.local_task_hash) {
+        PartitionCheck::WrongTaskHash
+    } else {
+        PartitionCheck::Bound
+    }
+}
+
+/// The label of the leaf-Result set of a partitioned Goal_Version, from the
+/// label that the checker run on its one Composed_Certificate gave (R3.5
+/// criteria 2 and 6, R5.2 criterion 12). `covered`: the set has a Result
+/// for every leaf of the recorded Partition tree.
+#[logic(open)]
+pub fn leaf_set_label(covered: bool, label: Label) -> Label {
+    pearlite! {
+        if !covered {
+            Label::NonProof(Outcome::Unchecked)
+        } else {
+            match label {
+                Label::Certified => Label::Certified,
+                Label::ProvedStandalone => Label::NonProof(Outcome::Unchecked),
+                Label::NonProof(o) => Label::NonProof(o),
+            }
+        }
+    }
+}
+
+/// `leaf_set_label`, computed. A set that lacks a leaf is unchecked whatever
+/// the checker said (P3.5.2), and the only proof label of a leaf-Result set
+/// is certified (P3.5.4).
+#[ensures(result == leaf_set_label(covered, label))]
+#[ensures((result == Label::Certified) == (covered && label == Label::Certified))]
+#[ensures(result != Label::ProvedStandalone)]
+pub fn label_of_leaf_set(covered: bool, label: Label) -> Label {
+    if !covered {
+        return Label::NonProof(Outcome::Unchecked);
+    }
+    match label {
+        Label::Certified => Label::Certified,
+        Label::ProvedStandalone => Label::NonProof(Outcome::Unchecked),
+        Label::NonProof(o) => Label::NonProof(o),
+    }
+}

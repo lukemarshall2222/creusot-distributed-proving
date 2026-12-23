@@ -32,6 +32,7 @@
       "vc_give_up": { "prover": "alt-ergo", "time": 0.018 },
       "vc_go_on": { "prover": "alt-ergo", "time": 0.026 },
       "vc_index_Vec_Call_Global": { "prover": "alt-ergo", "time": 0.016 },
+      "vc_index_Vec_RaceJob_Global": { "prover": "alt-ergo", "time": 0.015 },
       "vc_index_mut_Vec_Call_Global": { "prover": "alt-ergo", "time": 0.016 },
       "vc_is_standalone_invalid": { "prover": "alt-ergo", "time": 0.016 },
       "vc_job_end": { "prover": "alt-ergo", "time": 0.017 },

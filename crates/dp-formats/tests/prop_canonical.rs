@@ -134,7 +134,7 @@ proptest! {
 #[test]
 fn a_refusal_names_the_format_and_the_offset() {
     // The base64 text of a `dp` member with a bit set behind its last byte.
-    let entry = DpEntry {
+    let entry = DpEntry { tree: None,
         label: "unknown".into(),
         replay: vec![],
         imports: Vec::new(), imports_hash: dp_formats::hash::Hash([0; 32]),

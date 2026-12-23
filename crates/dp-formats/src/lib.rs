@@ -21,6 +21,7 @@ pub mod why3names;
 pub mod lemma;
 pub mod provenance;
 pub mod solver_channel;
+pub mod partition;
 
 // The Kani harness of the Lemma term parser is a module of the crate, so
 // that it reaches what is private to it; compiled only by `cargo kani`.

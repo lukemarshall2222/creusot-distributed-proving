@@ -12,9 +12,10 @@
 //! label and those that answered Invalid, when it has both, R7.2 criterion
 //! 7), and the import list, which is
 //! empty, and for the label certified the content hash of the certificate's
-//! entry in the Certificate_Store. The Partition tree hash is always the
-//! atom `absent`; it is in the encoding so that adding it does not change
-//! the shape.
+//! entry in the Certificate_Store. For a label recorded from the leaf
+//! Results of a partitioned Goal_Version it has the replay fields of every
+//! leaf Result and the hash of the recorded Partition tree (R2.3 criterion
+//! 6); otherwise the tree hash is the atom `absent`.
 
 use std::path::{Path, PathBuf};
 
@@ -115,7 +116,8 @@ pub struct ConflictEntry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DpEntry {
     pub label: String,
-    /// One entry for a proof label, none otherwise.
+    /// One entry for a proof label (one for each leaf Result of a
+    /// partitioned Goal_Version, with `tree`), none otherwise.
     pub replay: Vec<ReplayFields>,
     /// The identifiers of the Lemmas that the Result of a proof label
     /// imported, in the order of its import list (R2.3 criterion 3).
@@ -125,6 +127,11 @@ pub struct DpEntry {
     /// For the label certified: the content hash of the entry of the
     /// Certificate_Store that holds the certificate (R5.4 criterion 2).
     pub certificate: Option<Hash>,
+    /// For a proof label recorded from the leaf Results of a partitioned
+    /// Goal_Version: the hash of the canonical print of the recorded
+    /// Partition tree, and `replay` has the fields of every leaf Result in
+    /// the order of the tree (R2.3 criterion 6).
+    pub tree: Option<Hash>,
     /// The Results of the conflict of the Goal (R7.2 criterion 7): those
     /// with a proof label, then those that answered Invalid. Empty when it
     /// has none.
@@ -326,7 +333,10 @@ impl DpEntry {
                 Some(content) => Sexp::list([Sexp::atom(content.0)]),
                 None => Sexp::atom(ABSENT),
             },
-            Sexp::atom(ABSENT), // Partition tree hash
+            match self.tree {
+                Some(tree) => Sexp::list([Sexp::atom(tree.0)]),
+                None => Sexp::atom(ABSENT),
+            },
             if self.conflict.is_empty() {
                 Sexp::atom(ABSENT)
             } else {
@@ -365,8 +375,6 @@ impl DpEntry {
         if !LABELS.contains(&label.as_str()) {
             return err_at(label_at, "label");
         }
-        // Members that this build never writes: anything else in their
-        // place is not an entry that it can read faithfully.
         let absent = |s: &Sexp| s.as_str() == Some(ABSENT);
         let imports = imports
             .as_list()
@@ -374,9 +382,11 @@ impl DpEntry {
             .iter()
             .map(hash32)
             .collect::<Result<Vec<_>, _>>()?;
-        if !absent(tree) {
-            return err_at(tree, "a member that this build does not read");
-        }
+        let tree = match tree.as_list() {
+            Some([hash]) => Some(hash32(hash)?),
+            None if absent(tree) => None,
+            _ => return err_at(tree, "Partition tree hash"),
+        };
         let certificate = match certificate.as_list() {
             Some([content]) => Some(hash32(content)?),
             None if absent(certificate) => None,
@@ -401,7 +411,7 @@ impl DpEntry {
             .iter()
             .map(ReplayFields::from_sexp)
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(DpEntry { label, replay, imports, imports_hash: hash32(imports_hash)?, certificate, conflict, invalid })
+        Ok(DpEntry { label, replay, imports, imports_hash: hash32(imports_hash)?, certificate, tree, conflict, invalid })
     }
 
     /// The value of the member `"dp"`.

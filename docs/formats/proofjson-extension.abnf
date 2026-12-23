@@ -10,7 +10,7 @@ dp-entry        = "(" %s"8:dp-entry"
                       "(" *hash ")"        ; the identifiers of the Lemmas that the Result imported, in the order of its import list
                       hash                 ; the hash of the import set
                       certificate
-                      absent               ; the hash of the Partition tree; never present in this stage
+                      optional-hash        ; the hash of the canonical print of the recorded Partition tree (partition-tree.abnf), for a label recorded from leaf Results
                       conflict
                       "(" *invalid ")"     ; runs that answered Invalid
                   ")"

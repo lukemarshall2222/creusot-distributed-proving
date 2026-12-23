@@ -78,7 +78,7 @@ fn a_decoder_says_what_it_refuses() {
     assert_eq!(refused(&[4], Sexp::list([Sexp::atom("other"), Sexp::list([]), Sexp::atom("")])), "origin");
 
     // The `dp` member of proof.json.
-    let dp = DpEntry {
+    let dp = DpEntry { tree: None,
         imports: Vec::new(),
         label: "unknown".into(),
         replay: vec![ReplayFields {

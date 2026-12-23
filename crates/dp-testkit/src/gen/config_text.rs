@@ -56,13 +56,15 @@ pub fn valid_settings() -> impl Strategy<Value = Settings> {
                     // Lemma_Pool; cross-goal sharing is not built.
                     within_goal_sharing: cluster && fast.1 % 2 == 0,
                     cross_goal_sharing: false,
+                    // Partitioning goes with a Cluster and certification.
+                    partitioning: cluster && certify && fast.1 % 3 == 0,
                 }
             },
         )
 }
 
 /// The ways in which one option of a valid configuration is made wrong.
-pub const BREAKS: usize = 18;
+pub const BREAKS: usize = 19;
 
 /// A valid configuration with one of its options changed; the change may
 /// leave it valid (a broken address is no fault without the cluster
@@ -88,6 +90,14 @@ pub fn broken_settings() -> impl Strategy<Value = Settings> {
             14 => (s.fast_budget_given, s.fast_budget) = (true, 0),
             15 => (s.cross_goal_sharing, s.within_goal_sharing) = (true, n % 2 == 0),
             16 => (s.within_goal_sharing, s.pool_given) = (true, false),
+            17 => {
+                s.partitioning = true;
+                if n % 2 == 0 {
+                    (s.certify, s.certify_all) = (false, false)
+                } else {
+                    (s.cluster, s.seeds, s.fast_remote, s.within_goal_sharing) = (false, 1, false, false)
+                }
+            }
             _ => {
                 if n % 2 == 0 {
                     (s.check_limit_given, s.check_limit) = (true, 0)
@@ -224,8 +234,11 @@ pub fn project_config() -> impl Strategy<Value = ProjectConfig> {
         .prop_map(|(jobs, fast_pass_seconds)| LocalOptions { jobs, fast_pass_seconds });
     let sharing = (prop::option::weighted(0.3, prop::bool::weighted(0.2)), prop::option::weighted(0.3, prop::bool::weighted(0.2)))
         .prop_map(|(within_goal, cross_goal)| SharingOptions { within_goal, cross_goal });
-    (cluster, local, tracing, certification, (solver, portfolios), portfolio, sharing).prop_map(
-        |(cluster, local, tracing, certification, (solver, portfolios), portfolio, sharing)| ProjectConfig {
+    let partitioning = (prop::option::weighted(0.3, prop::bool::weighted(0.3)), prop::option::weighted(0.2, 0u64..16))
+        .prop_map(|(enabled, depth)| dp_formats::dptoml::PartitioningOptions { enabled, depth });
+    (cluster, local, tracing, certification, (solver, portfolios), portfolio, (sharing, partitioning)).prop_map(
+        |(cluster, local, tracing, certification, (solver, portfolios), portfolio, (sharing, partitioning))| ProjectConfig {
+            partitioning,
             cluster,
             local,
             tracing,
@@ -250,7 +263,7 @@ pub struct Refused {
 /// have, in a table of the format or as a table of its own; a value of the
 /// wrong type; a time that is negative or longer than a day.
 pub fn refused_text() -> impl Strategy<Value = Refused> {
-    let tables = ["cluster", "local", "tracing", "certification", "portfolio", "sharing"];
+    let tables = ["cluster", "local", "tracing", "certification", "portfolio", "sharing", "partitioning"];
     let fault = prop_oneof![
         (prop::sample::select(tables.to_vec()), name()).prop_map(|(table, key)| {
             let key = format!("x-{key}");
@@ -292,6 +305,7 @@ pub fn refused_text() -> impl Strategy<Value = Refused> {
             Some("certification") => config.certification = CertificationOptions::default(),
             Some("portfolio") => config.portfolio = PortfolioOptions::default(),
             Some("sharing") => config.sharing = SharingOptions::default(),
+            Some("partitioning") => config.partitioning = dp_formats::dptoml::PartitioningOptions::default(),
             _ => {}
         }
         // Tables of arrays come last in a TOML text, so the fault goes first.

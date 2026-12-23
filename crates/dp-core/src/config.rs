@@ -62,6 +62,8 @@ pub struct Settings {
     /// The two sharing options (R4.2 criterion 8).
     pub within_goal_sharing: bool,
     pub cross_goal_sharing: bool,
+    /// The `partitioning` option (R3.5 criterion 10).
+    pub partitioning: bool,
 }
 
 /// What is wrong with a configuration; each names one option.
@@ -106,6 +108,10 @@ pub enum ConfigError {
     /// Within-goal sharing needs the Cluster and its Lemma_Pool (R3.1
     /// criterion 1).
     SharingWithoutPool,
+    /// Partitioning needs the Cluster, which runs the Jobs of the
+    /// Partitions, and certification, which gives a partitioned Goal its
+    /// only proof label (R3.5 criterion 2).
+    PartitioningNeeds,
 }
 
 #[logic(open)]
@@ -127,6 +133,7 @@ pub fn valid(s: Settings) -> bool {
         && (s.fast_budget_given ==> s.fast_budget@ >= 1)
         && !s.cross_goal_sharing
         && (s.within_goal_sharing ==> s.cluster && s.pool_given)
+        && (s.partitioning ==> s.cluster && s.certify)
     }
 }
 
@@ -183,6 +190,9 @@ pub fn validate_config(s: &Settings) -> Option<ConfigError> {
     }
     if s.within_goal_sharing && !(s.cluster && s.pool_given) {
         return Some(ConfigError::SharingWithoutPool);
+    }
+    if s.partitioning && !(s.cluster && s.certify) {
+        return Some(ConfigError::PartitioningNeeds);
     }
     None
 }

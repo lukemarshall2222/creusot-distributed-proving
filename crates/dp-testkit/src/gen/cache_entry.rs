@@ -27,7 +27,7 @@ pub fn origin() -> impl Strategy<Value = Origin> {
         any::<Option<[u8; 32]>>().prop_map(|id| Origin::Local { result_id: id.map(Hash) }),
         (any::<[u8; 32]>(), "[a-z0-9/]{0,8}", any::<Option<u64>>(), proptest::collection::vec(any::<u8>(), 0..20))
             .prop_map(|(key, id, seed, output)| {
-                let fields = ResultFields {
+                let fields = ResultFields { partition: None,
                     result_id: Hash([7; 32]),
                     job_id: id.clone(),
                     goal: "a:T.g".into(),

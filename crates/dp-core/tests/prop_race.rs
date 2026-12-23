@@ -627,3 +627,319 @@ fn nothing_is_submitted_from_the_deadline_on() {
         assert_eq!(next_submissions(race, now, 1, true).1, submitted, "at {now}");
     }
 }
+
+// ---- Partitions (R2.2 criterion 21; R3.5 criteria 7 to 10) -------------------
+//
+// P-ID: P3.5.5, P3.5.8, P3.5.10
+
+use dp_core::{
+    certification::Tree,
+    race::{leaf_request, leaves_covered, on_leaf_set, partition_jobs, whole_request, RaceJob, MAX_LEAVES},
+    verdict::Hash,
+};
+
+fn hash(n: u64) -> Hash {
+    Hash { w0: n, w1: 0, w2: 0, w3: 0 }
+}
+
+/// The recorded tree of these tests: Driver hash 1, pipeline hash 2.
+const TREE: Tree = Tree { driver: Hash { w0: 1, w1: 0, w2: 0, w3: 0 }, pipeline: Hash { w0: 2, w1: 0, w2: 0, w3: 0 } };
+
+/// The `partitioning` option of a project configuration: not set, off, on.
+/// The Front_End takes it as enabled only when it is on (R3.5 criterion 10).
+fn option() -> impl Strategy<Value = Option<bool>> {
+    prop_oneof![Just(None), Just(Some(false)), Just(Some(true))]
+}
+
+fn enabled(option: Option<bool>) -> bool {
+    option == Some(true)
+}
+
+/// A Race of a Hard_Goal with `portfolio` Jobs for the whole Goal_Version,
+/// formed at time 0 with the deadline 100, and the Jobs for the `leaves`
+/// Partitions of the entries of `split`, each open.
+fn partitioned(portfolio: u64, leaves: u64, split: &[u64]) -> Race {
+    let mut race = form_race(true, portfolio, 0, 0, 100, false);
+    for config in split {
+        race = partition_jobs(race, true, TREE, leaves, *config, TREE.driver, TREE.pipeline);
+    }
+    next_submissions(race, 1, usize::MAX, true).0
+}
+
+/// What happens to a partitioned Race.
+#[derive(Clone, Copy, Debug)]
+enum Event {
+    /// The Job with this number, counted among the open ones, ends.
+    Ends(usize, Report),
+    /// The certification of the first whole-Goal Job that awaits one ends.
+    Whole(Label),
+    /// A label for one Job for a Partition that awaits certification, as
+    /// if its Result were certified alone.
+    Single(usize, Label),
+    /// The one certification of the leaf-Result set ends.
+    LeafSet(Label),
+}
+
+fn label() -> impl Strategy<Value = Label> {
+    prop_oneof![
+        3 => Just(Label::Certified),
+        1 => Just(Label::ProvedStandalone),
+        1 => Just(Label::NonProof(Outcome::Unchecked)),
+        1 => Just(Label::NonProof(Outcome::CheckedIncomplete)),
+    ]
+}
+
+fn event() -> impl Strategy<Value = Event> {
+    let report = prop_oneof![
+        1 => Just(Report::Failed),
+        2 => Just(Report::Labelled(Label::ProvedStandalone)),
+        1 => Just(Report::Labelled(Label::Certified)),
+        2 => Just(Report::Labelled(Label::NonProof(Outcome::Unknown))),
+        4 => Just(Report::Certify(Label::Certified)),
+    ];
+    prop_oneof![
+        8 => (0usize..16, report).prop_map(|(k, r)| Event::Ends(k, r)),
+        1 => label().prop_map(Event::Whole),
+        1 => (0usize..16, label()).prop_map(|(k, l)| Event::Single(k, l)),
+        2 => label().prop_map(Event::LeafSet),
+    ]
+}
+
+/// R5.1 criterion 10, in its own words: every Partition that the Race has
+/// a Job for has a Job whose Result awaits certification.
+fn complete(jobs: &[RaceJob]) -> bool {
+    let partitions: Vec<u64> = jobs.iter().map(|j| j.partition).filter(|p| *p != 0).collect();
+    !partitions.is_empty()
+        && partitions.iter().all(|p| jobs.iter().any(|j| j.partition == *p && j.status == JobStatus::Awaiting))
+}
+
+/// The Jobs that the two do not have in the same state.
+fn changed(before: &Race, after: &Race) -> Vec<usize> {
+    (0..before.jobs.len()).filter(|k| before.jobs[*k] != after.jobs[*k]).collect()
+}
+
+proptest! {
+    #![proptest_config(dp_testkit::config::cases("prop_race", 1500))]
+
+    /// P3.5.10 and P3.5.8: Jobs for Partitions are made only where the
+    /// option is on, only for a Solver_Configuration with the Driver hash
+    /// and the Transformation_Pipeline hash of the recorded tree, once for
+    /// each entry, and they are the leaves of the tree in its order.
+    #[test]
+    fn p3_5_10_jobs_for_partitions_only_where_the_option_is_on(
+        option in option(),
+        portfolio in 1u64..4,
+        leaves in prop_oneof![6 => 2u64..9, 1 => 0u64..2, 1 => Just(MAX_LEAVES), 1 => Just(MAX_LEAVES + 1)],
+        config in 0u64..4,
+        (driver, pipeline) in (prop_oneof![4 => Just(1u64), 1 => Just(7u64)], prop_oneof![4 => Just(2u64), 1 => Just(7u64)]),
+        ended in prop::bool::weighted(0.2),
+    ) {
+        let formed = form_race(true, portfolio, 0, 0, 100, false);
+        let race = if ended { end_race(formed, End::Settled) } else { formed };
+        let split = partition_jobs(race.clone(), enabled(option), TREE, leaves, config, hash(driver), hash(pipeline));
+        let of_the_tree = driver == 1 && pipeline == 2;
+        let splits = enabled(option) && of_the_tree && !ended && (2..=MAX_LEAVES).contains(&leaves);
+        if !splits {
+            // Not set, off, another Driver or pipeline, a Race that has
+            // ended, or a tree without a split: nothing.
+            prop_assert_eq!(&split, &race);
+            return Ok(());
+        }
+        let n = race.jobs.len();
+        prop_assert_eq!(split.jobs.len(), n + leaves as usize);
+        prop_assert_eq!(&split.jobs[..n], &race.jobs[..]);
+        for (k, job) in split.jobs[n..].iter().enumerate() {
+            prop_assert_eq!(*job, RaceJob { config, partition: k as u64 + 1, status: JobStatus::Waiting });
+        }
+        prop_assert_eq!((split.hard, split.deadline, split.cancelled, split.end), (race.hard, race.deadline, race.cancelled, race.end));
+        // Once for an entry of the configuration list.
+        let again = partition_jobs(split.clone(), true, TREE, leaves, config, TREE.driver, TREE.pipeline);
+        prop_assert_eq!(&again, &split);
+        // The bound on open Jobs holds for them too (criterion 7).
+        let (submitted, numbers) = next_submissions(split, 1, 2, true);
+        prop_assert!(numbers.len() <= 2 && open_jobs(&submitted.jobs) <= 2);
+    }
+
+    /// P3.5.5, the Partition part of Property 7: in a Race that mixes Jobs
+    /// for the whole Goal_Version and Jobs for Partitions, with labels in
+    /// every order, no single Result for a Partition wins; a leaf-Result
+    /// set wins exactly when it is complete and its one certificate gives
+    /// the label certified, and then the Race ends with that label; and a
+    /// whole-Goal_Version Result that gets a proof label first wins with
+    /// its label.
+    #[test]
+    fn p3_5_5_partition_winners(
+        portfolio in 1u64..3,
+        leaves in 2u64..5,
+        both in any::<bool>(),
+        events in proptest::collection::vec(event(), 0..40),
+    ) {
+        let split: Vec<u64> = if both && portfolio > 1 { vec![0, 1] } else { vec![0] };
+        let mut race = partitioned(portfolio, leaves, &split);
+        prop_assert_eq!(race.jobs.len() as u64, portfolio + leaves * split.len() as u64);
+        prop_assert!(race.jobs.iter().all(|j| j.status == JobStatus::Open));
+        let now = 2;
+        for event in events {
+            let before = race.clone();
+            let awaiting = |leaf: bool| -> Vec<usize> {
+                let waits = |k: &usize| before.jobs[*k].status == JobStatus::Awaiting && (before.jobs[*k].partition != 0) == leaf;
+                (0..before.jobs.len()).filter(waits).collect()
+            };
+            // The label that the event gives a whole-Goal_Version Job.
+            let mut whole_proof: Option<(usize, Label)> = None;
+            // The leaf-Result set was labelled, with this label, complete or not.
+            let mut set: Option<(Label, bool)> = None;
+            match event {
+                Event::Ends(k, report) => {
+                    let open: Vec<usize> = (0..before.jobs.len()).filter(|k| before.jobs[*k].status == JobStatus::Open).collect();
+                    if open.is_empty() {
+                        continue;
+                    }
+                    let job = open[k % open.len()];
+                    race = on_job_end(race, job, report.end(), Policy::Continue, now);
+                    prop_assert!(changed(&before, &race).iter().all(|k| *k == job));
+                    let leaf = before.jobs[job].partition != 0;
+                    // A Result that needs a certificate awaits it while the
+                    // Race goes on, and is unchecked after its end (R2.2
+                    // criterion 26).
+                    let needs = if before.end.is_none() { JobStatus::Awaiting } else { JobStatus::Ended(Label::NonProof(Outcome::Unchecked)) };
+                    let expected = match (report, leaf) {
+                        (Report::Failed, _) => JobStatus::Ended(Label::NonProof(Outcome::Failed)),
+                        // A Result for a Partition that reports a proof
+                        // needs the certificate of its set, whatever label
+                        // a whole Result would have got at once.
+                        (Report::Labelled(label), true) if is_proof(label) => needs,
+                        (Report::Labelled(label), _) => JobStatus::Ended(label),
+                        (Report::Certify(_), _) => needs,
+                    };
+                    prop_assert_eq!(race.jobs[job].status, expected);
+                    if let (Report::Labelled(label), false) = (report, leaf) {
+                        whole_proof = is_proof(label).then_some((job, label));
+                    }
+                }
+                Event::Whole(label) => {
+                    prop_assert_eq!(whole_request(&before.jobs), awaiting(false).first().copied());
+                    let Some(job) = whole_request(&before.jobs) else { continue };
+                    race = on_certificate(race, job, label, now);
+                    prop_assert!(changed(&before, &race).iter().all(|k| *k == job));
+                    prop_assert_eq!(race.jobs[job].status, JobStatus::Ended(label));
+                    whole_proof = is_proof(label).then_some((job, label));
+                }
+                Event::Single(k, label) => {
+                    let leaf_jobs = awaiting(true);
+                    if leaf_jobs.is_empty() {
+                        continue;
+                    }
+                    let job = leaf_jobs[k % leaf_jobs.len()];
+                    race = on_certificate(race, job, label, now);
+                    // Alone it has no proof label.
+                    let alone = if is_proof(label) { Label::NonProof(Outcome::Unchecked) } else { label };
+                    prop_assert_eq!(race.jobs[job].status, JobStatus::Ended(alone));
+                    prop_assert!(changed(&before, &race).iter().all(|k| *k == job));
+                }
+                Event::LeafSet(label) => {
+                    let covered = complete(&before.jobs);
+                    prop_assert_eq!(leaves_covered(&before.jobs), covered);
+                    // The request for it names its first Job, and comes at
+                    // the latest when the set is complete.
+                    let first = awaiting(true).first().copied();
+                    prop_assert_eq!(leaf_request(&before.jobs, true), first);
+                    if covered {
+                        prop_assert_eq!(leaf_request(&before.jobs, false), first);
+                    }
+                    race = on_leaf_set(race, label, now);
+                    let of_the_set = match (covered, label) {
+                        (true, Label::Certified) => Label::Certified,
+                        (true, Label::NonProof(outcome)) => Label::NonProof(outcome),
+                        _ => Label::NonProof(Outcome::Unchecked),
+                    };
+                    for k in 0..before.jobs.len() {
+                        let was = before.jobs[k];
+                        let expected = if was.partition != 0 && was.status == JobStatus::Awaiting {
+                            JobStatus::Ended(of_the_set)
+                        } else {
+                            was.status
+                        };
+                        prop_assert_eq!(race.jobs[k].status, expected);
+                    }
+                    set = Some((label, covered));
+                }
+            }
+            prop_assert_eq!(race.jobs.len(), before.jobs.len());
+            // How the Race is after the event.
+            match (before.end, race.end) {
+                // An end stays.
+                (Some(end), after) => prop_assert_eq!(after, Some(end)),
+                (None, Some(End::Won { job, label })) => {
+                    let winner = before.jobs[job];
+                    if winner.partition == 0 {
+                        // Criterion 8 of R2.2: the Result that got a proof
+                        // label in this step.
+                        prop_assert_eq!(whole_proof, Some((job, label)));
+                    } else {
+                        // R3.5 criterion 7: the certified, complete set,
+                        // named by its first Job.
+                        prop_assert_eq!(set, Some((Label::Certified, true)));
+                        prop_assert_eq!(label, Label::Certified);
+                        let first = (0..before.jobs.len()).find(|k| before.jobs[*k].partition != 0 && before.jobs[*k].status == JobStatus::Awaiting);
+                        prop_assert_eq!(Some(job), first);
+                        // One Result for every leaf of the tree is in it.
+                        for leaf in 1..=leaves {
+                            prop_assert!(race.jobs.iter().any(|j| j.partition == leaf && j.status == JobStatus::Ended(Label::Certified)));
+                        }
+                    }
+                    prop_assert_eq!(verdict(&race), Some(label));
+                }
+                (None, after) => {
+                    // No winner: neither a whole Result with a proof
+                    // label, nor a certified complete set.
+                    prop_assert_eq!(whole_proof, None);
+                    prop_assert!(set != Some((Label::Certified, true)), "a certified leaf-Result set did not win");
+                    let won = matches!(after, Some(End::Won { .. }));
+                    prop_assert!(!won);
+                }
+            }
+        }
+    }
+}
+
+/// The cases of P3.5.5 by hand: one Result for a Partition alone, the
+/// complete set, the set with a leaf missing, and a whole-Goal_Version
+/// Result beside them.
+#[test]
+fn a_leaf_result_set_wins_only_complete_and_certified() {
+    let ends = |race: Race, job: usize| on_job_end(race, job, JobEnd::Labelled(Label::ProvedStandalone), Policy::Continue, 2);
+    // Job 0 is for the whole Goal_Version; Jobs 1 and 2 for the Partitions.
+    let race = partitioned(1, 2, &[0]);
+    assert_eq!(race.jobs.iter().map(|j| j.partition).collect::<Vec<_>>(), [0, 1, 2]);
+    // One leaf Result, even one that would be proved-standalone as a whole
+    // Result, wins nothing; nor does a certificate for it alone.
+    let one = ends(race.clone(), 1);
+    assert_eq!((one.end, one.jobs[1].status), (None, JobStatus::Awaiting));
+    assert!(!leaves_covered(&one.jobs));
+    assert_eq!((leaf_request(&one.jobs, false), leaf_request(&one.jobs, true)), (None, Some(1)));
+    let alone = on_certificate(one.clone(), 1, Label::Certified, 2);
+    assert_eq!((alone.end, alone.jobs[1].status), (None, JobStatus::Ended(Label::NonProof(Outcome::Unchecked))));
+    // A certificate for the set that lacks a leaf certifies nothing.
+    let lacking = on_leaf_set(one.clone(), Label::Certified, 2);
+    assert_eq!((lacking.end, lacking.jobs[1].status), (None, JobStatus::Ended(Label::NonProof(Outcome::Unchecked))));
+    // Both leaves: the set is complete, its certification is asked for,
+    // and its certificate ends the Race with the label certified.
+    let both = ends(one.clone(), 2);
+    assert_eq!(both.end, None);
+    assert!(leaves_covered(&both.jobs));
+    assert_eq!(leaf_request(&both.jobs, false), Some(1));
+    let won = on_leaf_set(both.clone(), Label::Certified, 2);
+    assert_eq!(won.end, Some(End::Won { job: 1, label: Label::Certified }));
+    assert_eq!(verdict(&won), Some(Label::Certified));
+    // Any other label of the checker run is the label of every leaf Result.
+    let incomplete = on_leaf_set(both.clone(), Label::NonProof(Outcome::CheckedIncomplete), 2);
+    assert_eq!(incomplete.end, None);
+    assert_eq!(incomplete.jobs[2].status, JobStatus::Ended(Label::NonProof(Outcome::CheckedIncomplete)));
+    // The whole-Goal_Version Result can still win, with its own label,
+    // before the set is certified.
+    let whole = ends(both, 0);
+    assert_eq!(whole.end, Some(End::Won { job: 0, label: Label::ProvedStandalone }));
+    // A set that is certified after that changes nothing.
+    assert_eq!(on_leaf_set(whole.clone(), Label::Certified, 3).end, whole.end);
+}

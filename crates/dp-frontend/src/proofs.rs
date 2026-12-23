@@ -176,7 +176,7 @@ mod tests {
     use super::*;
 
     pub(super) fn entry(label: &str) -> DpEntry {
-        DpEntry { label: label.into(), replay: vec![], imports: Vec::new(), imports_hash: Hash([0; 32]), certificate: None, conflict: vec![], invalid: vec![] }
+        DpEntry { tree: None, label: label.into(), replay: vec![], imports: Vec::new(), imports_hash: Hash([0; 32]), certificate: None, conflict: vec![], invalid: vec![] }
     }
 
     pub(super) fn goal(name: &str, steps: &[(&str, u32)], label: &str) -> GoalLabel {
@@ -282,7 +282,7 @@ mod conflict_tests {
             theory: "T".into(),
             name: "A".into(),
             steps: vec![],
-            entry: DpEntry {
+            entry: DpEntry { tree: None,
                 label: "proved-standalone".into(),
                 replay: vec![],
                 imports: Vec::new(), imports_hash: Hash([0; 32]),
@@ -294,7 +294,7 @@ mod conflict_tests {
         };
         let text = r#"{ "profile": [], "proofs": { "T": { "A": { "prover": "z3", "time": 0.5 } } } }"#;
         let unresolved =
-            DpEntry { label: "unresolved".into(), replay: vec![], imports: Vec::new(), imports_hash: Hash([0; 32]), certificate: None, conflict: vec![], invalid: vec![] };
+            DpEntry { tree: None, label: "unresolved".into(), replay: vec![], imports: Vec::new(), imports_hash: Hash([0; 32]), certificate: None, conflict: vec![], invalid: vec![] };
         let (out, report) = extend(text, Hash([7; 32]), &[goal], &unresolved).unwrap();
         assert_eq!(report.conflicts.len(), 1);
         // R7.2 criterion 9: the label, and every Result with the name of its
@@ -341,7 +341,7 @@ mod winner_tests {
             theory: "T".into(),
             name: name.into(),
             steps: vec![],
-            entry: DpEntry {
+            entry: DpEntry { tree: None,
                 label: "proved-standalone".into(),
                 replay: vec![replay(prover)],
                 imports: Vec::new(), imports_hash: Hash([0; 32]),
@@ -354,7 +354,7 @@ mod winner_tests {
         let text = r#"{ "profile": [], "proofs": { "T": {
             "A": { "prover": "alt-ergo", "time": 0.5 },
             "B": { "prover": "z3@4.12.4", "time": 0.25 } } } }"#;
-        let unresolved = DpEntry {
+        let unresolved = DpEntry { tree: None,
             label: "unresolved".into(),
             replay: vec![],
             imports: Vec::new(), imports_hash: Hash([0; 32]),

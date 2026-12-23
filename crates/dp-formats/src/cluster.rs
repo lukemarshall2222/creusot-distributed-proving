@@ -21,7 +21,7 @@ pub use crate::registry::{Registry, Revocation, SignedRegistry};
 
 // One domain tag for each thing that is signed: no signature of one kind
 // is one of another kind, whatever keys are used.
-const SIG_RESULT: &str = "dp/sig/result/v4";
+const SIG_RESULT: &str = "dp/sig/result/v5";
 const SIG_HELLO: &str = "dp/sig/hello/v1";
 const SIG_OPERATOR: &str = "dp/sig/operator/v1";
 
@@ -197,6 +197,21 @@ pub struct Job {
     /// What the Worker needs to exchange Lemmas for the Job; `None`: the
     /// Job runs without exchange (R3.1 criterion 1).
     pub sharing: Option<JobSharing>,
+    /// The Partition that the Job is for; `None`: the whole Goal_Version
+    /// (R2.2 criterion 21, R3.5).
+    pub partition: Option<JobPartition>,
+}
+
+/// The Partition of a Job (R3.5): its identifier in the Partition tree that
+/// the Front_End recorded, and its Partition_Assumptions in the order of
+/// the tree path, each the text of a term in the names of the Printed_Goal.
+/// The Job's Printed_Goal is the problem of the Partition
+/// (`partition::problem`): it has these assumptions as its last assertions,
+/// and its Task_Hash is the Job's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobPartition {
+    pub id: u64,
+    pub assumptions: Vec<Vec<u8>>,
 }
 
 /// Whether a prover name (`name` or `name@version`) names Alt-Ergo, which
@@ -280,12 +295,15 @@ impl Job {
                     a(if s.import { "yes" } else { "no" }),
                 ]
             })),
+            Sexp::list(
+                self.partition.iter().flat_map(|p| [n(p.id), Sexp::list(p.assumptions.iter().map(Sexp::atom))]),
+            ),
         ]
     }
 
     fn decode(fields: &[Sexp]) -> Result<Job, DecodeError> {
         match fields {
-            [kind, job_id, goal, goal_hash, prover, binaries, task_hash, extension, micros, seed, config, sharing] => Ok(Job {
+            [kind, job_id, goal, goal_hash, prover, binaries, task_hash, extension, micros, seed, config, sharing, partition] => Ok(Job {
                 kind: match kind.as_str() {
                     Some("prove") => JobKind::Prove,
                     Some("certify") => JobKind::Certify,
@@ -318,6 +336,14 @@ impl Job {
                         },
                     }),
                     _ => return err_at(sharing, "sharing"),
+                },
+                partition: match items(partition)? {
+                    [] => None,
+                    [id, assumptions] => Some(JobPartition {
+                        id: number(id)?,
+                        assumptions: items(assumptions)?.iter().map(bytes).collect::<Result<_, _>>()?,
+                    }),
+                    _ => return err_at(partition, "partition"),
                 },
             }),
             _ => err("job"),
@@ -368,6 +394,9 @@ pub struct ResultFields {
     /// recomputes it from the list and discards a Result where they
     /// differ (criterion 7).
     pub imports_hash: Hash,
+    /// The Partition that the Job was for, as the Job named it; `None` for
+    /// a Job for the whole Goal_Version (R3.5 criterion 5).
+    pub partition: Option<u64>,
 }
 
 impl ResultFields {
@@ -395,12 +424,13 @@ impl ResultFields {
             n(self.local_micros),
             Sexp::list(self.imports.iter().map(|h| Sexp::atom(h.0))),
             Sexp::atom(self.imports_hash.0),
+            optional(self.partition),
         ])
     }
 
     fn decode(s: &Sexp) -> Result<ResultFields, DecodeError> {
         match items(s)? {
-            [result_id, job_id, goal, task_hash, prover, seed, config, binary_hash, worker, status, end, output, elapsed, calibration, velocity, reference, local, list, imports] => {
+            [result_id, job_id, goal, task_hash, prover, seed, config, binary_hash, worker, status, end, output, elapsed, calibration, velocity, reference, local, list, imports, partition] => {
                 Ok(ResultFields {
                     result_id: hash(result_id)?,
                     job_id: text(job_id)?,
@@ -429,6 +459,7 @@ impl ResultFields {
                     local_micros: number(local)?,
                     imports: items(list)?.iter().map(hash).collect::<Result<_, _>>()?,
                     imports_hash: hash(imports)?,
+                    partition: optional_number(partition)?,
                 })
             }
             _ => err_at(s, "result fields"),

@@ -383,7 +383,7 @@ fn check_run(run: Vec<(u64, Move)>) -> Result<Seen, TestCaseError> {
 /// one Verdict, a Verdict never changes, and whatever why3find is told to be
 /// valid has one.
 fn check_session(inputs: &[frontend::Input], racer: bool, certify: bool) -> Result<u64, TestCaseError> {
-    let mut state = FrontEnd::init(&frontend::Config {
+    let mut state = FrontEnd::init(&frontend::Config { partitioning: false,
         local_jobs: 1, seeds: 2, portfolio: 0, hardness: dp_core::race::HardnessRule::EveryEscalated, max_open: usize::MAX, race_limit: 0, fast_remote: false, job_margin: 10, goal_limit: 0, cert_limits: dp_core::certification::Limits { proof: 0, check: 0 }, local_racer: racer, certify, silence_limit: 0,
         beat_period: u64::MAX, certify_all: false, fallback_unresolved: false, stop_on_invalid: false,
         unpatched: vec![dp_core::verdict::UnpatchedSolver { prover: 1, version: 1, binary_hash: h(1) }],

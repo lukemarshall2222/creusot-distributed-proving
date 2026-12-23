@@ -29,6 +29,7 @@ pub fn reason(a: Abort) -> &'static str {
         Abort::LemmaMismatch => "lemma mismatch",
         Abort::ProvenanceMismatch => "provenance mismatch",
         Abort::CompositionTimeout => "composition timeout",
+        Abort::IncompleteCover => "incomplete cover",
     }
 }
 

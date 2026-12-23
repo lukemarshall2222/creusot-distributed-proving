@@ -31,6 +31,7 @@ pub const TAG_IMPORTS: &str = "dp/imports/v1";
 pub const TAG_CACHE: &str = "dp/cache/v1";
 pub const TAG_RESULT_ID: &str = "dp/result-id/v1";
 pub const TAG_CALIBRATION: &str = "dp/calibration/v1";
+pub const TAG_TREE: &str = "dp/tree/v1";
 
 /// `H(tag, args…)`.
 pub fn h(tag: &str, args: &[Sexp]) -> Hash {
@@ -81,4 +82,10 @@ pub fn calibration_id(worker: &str, prover: &str, binary: &Hash, velocity: u64) 
         TAG_CALIBRATION,
         &[Sexp::atom(worker), Sexp::atom(prover), Sexp::atom(binary.0), Sexp::atom(velocity.to_string())],
     )
+}
+
+/// `tree_hash = H("dp/tree/v1", canonical(tree))`: the hash of a recorded
+/// Partition tree, of its canonical printed form (R2.3 criterion 6).
+pub fn tree_hash(canonical: &[u8]) -> Hash {
+    h(TAG_TREE, &[Sexp::atom(canonical)])
 }

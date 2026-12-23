@@ -1,0 +1,22 @@
+{
+  "profile": [],
+  "proofs": {
+    "Coma": {
+      "vc_elim_Some": { "prover": "alt-ergo", "time": 0.014 },
+      "vc_index_Vec_RaceJob_Global'0": {
+        "prover": "alt-ergo",
+        "time": 0.014
+      },
+      "vc_index_mut_Vec_RaceJob_Global": {
+        "prover": "alt-ergo",
+        "time": 0.019
+      },
+      "vc_is_proof": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_label_of_leaf_set": { "prover": "alt-ergo", "time": 0.022 },
+      "vc_leaves_covered": { "prover": "alt-ergo", "time": 0.012 },
+      "vc_len_RaceJob": { "prover": "alt-ergo", "time": 0.013 },
+      "vc_on_leaf_set": { "prover": "z3", "time": 0.053 },
+      "vc_settle": { "prover": "alt-ergo", "time": 0.013 }
+    }
+  }
+}

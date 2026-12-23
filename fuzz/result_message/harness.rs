@@ -103,7 +103,7 @@ pub fn run(data: &[u8]) {
 }
 
 fn result() -> SignedResult {
-    let fields = ResultFields {
+    let fields = ResultFields { partition: None,
         result_id: Hash([3; 32]),
         job_id: "s1/7/0".into(),
         goal: "a.mlw/T/g".into(),

@@ -77,6 +77,11 @@ job             = (%s"5:prove" / %s"7:certify")
                   "(" [text hash "(" [text] ")" flag] ")"
                                        ; for the exchange of Lemmas, or nothing: the Session, the
                                        ; Task_Hash of the base problem, the sibling group, the import mark
+                  "(" [number "(" *bytes ")"] ")"
+                                       ; for a Job for a Partition (R3.5), or nothing: its identifier in
+                                       ; the recorded Partition tree (partition-tree.abnf) and its
+                                       ; Partition_Assumptions in the order of the tree path; the blob
+                                       ; is the Printed_Goal with them as its last assertions
 
 ; An operator command (R1.7): serial number, operation, Worker.
 command         = "(" number (%s"8:register" / %s"5:drain" / %s"6:remove") text ")"

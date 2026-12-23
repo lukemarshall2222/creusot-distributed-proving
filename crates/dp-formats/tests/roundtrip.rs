@@ -39,6 +39,7 @@ use dp_formats::{
     lockfile::LockFile,
     proofjson::DpEntry,
     provenance::{LemmaMessage, ProvenanceRecord},
+    partition::{self, Node, PartitionTree},
     solver_channel::{self, ChannelMessage},
     sexp::{self, Sexp},
     status::StatusReport,
@@ -161,6 +162,12 @@ const SOLVER_CHANNEL: Format<ChannelMessage> = Format {
     name: "solver-channel",
     print: |v| v.print(),
     parse: |b, l| ChannelMessage::parse(b, l).map_err(|e| e.to_string()),
+    limited: true,
+};
+const PARTITION_TREE: Format<PartitionTree> = Format {
+    name: "partition-tree",
+    print: |v| v.print(),
+    parse: |b, l| PartitionTree::parse(b, l).map_err(|e| e.to_string()),
     limited: true,
 };
 const LEMMA_TERM: Format<lemma::Term> = Format {
@@ -711,6 +718,35 @@ proptest! {
         // The Worker never reads its own direction as the solver's.
         prop_assert_eq!(v.is_export(), matches!(v, ChannelMessage::ExportLemma { .. } | ChannelMessage::ExportHint { .. }));
         laws(&SOLVER_CHANNEL, v, c, &j)?;
+    }
+
+    // The Partition tree (P3.5.7): the round trip keeps the tree with its
+    // Driver hash and its Transformation_Pipeline hash, the hash of the
+    // tree is of its print, and the Partition_Assumptions of a leaf are
+    // read back from the problem of that leaf.
+    #[test]
+    fn partition_tree(v in gen::partition::arb_partition_tree(), other in gen::partition::arb_partition_tree(), c in change(), j in junk()) {
+        an_error_is_at_the_value(&PARTITION_TREE, &v, &c.0)?;
+        duplicated(&PARTITION_TREE, &v)?;
+        prop_assert_eq!(PartitionTree::parse(&v.print(), LIMIT).map(|t| (t.driver_hash, t.pipeline_hash)), Ok((v.driver_hash.clone(), v.pipeline_hash.clone())));
+        prop_assert_eq!(v.hash() == other.hash(), v == other);
+        // A tree that the format does not have is not read: two leaves
+        // with one identifier.
+        if let Node::Split { literal, positive, .. } = &v.root {
+            let twice = PartitionTree { root: Node::Split { literal: literal.clone(), positive: positive.clone(), negative: positive.clone() }, ..v.clone() };
+            prop_assert!(!twice.well_formed());
+            prop_assert!(PartitionTree::parse(&twice.print(), LIMIT).is_err());
+        }
+        let leaves = v.leaves();
+        prop_assert_eq!(leaves.len(), v.splits() + 1);
+        let print = gen::partition::PRINT.as_bytes();
+        for (id, assumptions) in &leaves {
+            prop_assert_eq!(v.assumptions(*id), Some(assumptions.clone()));
+            let problem = partition::problem(print, assumptions).expect("a print with check-sat");
+            prop_assert_eq!(partition::split_problem(&problem, assumptions.len()), Some((print.to_vec(), assumptions.clone())));
+        }
+        prop_assert_eq!(v.assumptions(leaves.len() as u64 + 1), None);
+        laws(&PARTITION_TREE, v, c, &j)?;
     }
 
     // The Lemma term is the one format here whose texts a solver writes:

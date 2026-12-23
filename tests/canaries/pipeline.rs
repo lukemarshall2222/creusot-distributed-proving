@@ -165,7 +165,7 @@ fn a_proof_of_one_task_of_a_pipeline_canary_is_discarded() {
                 let (status, timed_out, output, elapsed) = solve(&exe, &info.command, &printed.bytes, &info.extension, &t.scratch);
                 let job_id = format!("s/{name}/0");
                 let signed = SignedResult::sign(
-                    ResultFields {
+                    ResultFields { partition: None,
                         result_id: hash::result_id("w1", &job_id, &Hash([7; 32]), 1),
                         job_id,
                         goal: name.clone(),

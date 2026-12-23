@@ -251,7 +251,7 @@ fn a_flip_is_found_wherever_it_is_recorded() {
             place: Place::Local,
             lemma_dependent: false,
         };
-        let entry = DpEntry {
+        let entry = DpEntry { tree: None,
             label: label.into(),
             replay: Vec::new(),
             imports: Vec::new(), imports_hash: dp_formats::hash::imports_hash(&[]),

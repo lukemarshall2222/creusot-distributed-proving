@@ -66,6 +66,7 @@ const TRACEABILITY: &str = include_str!("../../docs/traceability.toml");
 mod cache;
 mod certificates;
 mod corpus;
+mod partition;
 mod pipeline;
 mod witness;
 
@@ -83,6 +84,16 @@ struct Registry {
     canary: Vec<Canary>,
     /// The kinds of Lemma canaries (R7.4 criterion 4).
     lemma_canary: Vec<LemmaCanary>,
+    /// The Goals of `partition/goals.mlw` (R3.5).
+    partition_canary: Vec<PartitionCanary>,
+}
+
+/// A false Goal with a valid Partition, and its witness.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PartitionCanary {
+    id: String,
+    what: String,
 }
 
 /// A kind of Lemma canary: an Injected_False_Lemma with a recorded
@@ -258,12 +269,19 @@ fn the_mode_list_has_every_required_mode() {
     assert_eq!(missing_modes(TRACEABILITY, &without), vec!["warm Result_Cache (R7.5)".to_string()]);
     let all_in_scope = TRACEABILITY.replace("scope = \"deferred\"", "scope = \"in scope\"");
     let lacking = missing_modes(&all_in_scope, &modes());
-    for mode in ["cross-goal sharing (R4.2)", "hint sharing (R4.4)", "partitioning (R3.5)"] {
+    for mode in ["cross-goal sharing (R4.2)", "hint sharing (R4.4)"] {
         assert!(lacking.contains(&mode.to_string()), "{lacking:?}");
     }
-    // The within-goal mode is there since task 28: it is asked for with
-    // R3.1 in scope, and found.
+    // The within-goal mode is there since task 28 and the partitioning
+    // mode since task 29: each is asked for with its requirement in scope,
+    // and found.
     assert!(!lacking.contains(&"within-goal sharing (R3.1)".to_string()), "{lacking:?}");
+    assert!(!lacking.contains(&"partitioning (R3.5)".to_string()), "{lacking:?}");
+    let without = Modes {
+        seeds: modes().seeds,
+        mode: modes().mode.into_iter().filter(|m| m.requirement.as_deref() != Some("R3.5")).collect(),
+    };
+    assert!(missing_modes(&all_in_scope, &without).contains(&"partitioning (R3.5)".to_string()));
     let without = Modes {
         seeds: modes().seeds,
         mode: modes().mode.into_iter().filter(|m| m.requirement.as_deref() != Some("R3.1")).collect(),
@@ -846,7 +864,12 @@ fn cluster_env(dir: &Path, operator: String, port: u16) -> Vec<(&'static str, St
 /// A Coordinator and two Workers on this machine; returns the environment
 /// of a Session that uses them.
 fn cluster(t: &Tools, lock: &Path) -> (Guard, Vec<(&'static str, String)>) {
-    let (dir, operator) = operator(t, "cluster-keys");
+    cluster_named(t, lock, "cluster-keys")
+}
+
+/// The same, with the keys and the registry in the directory `keys`.
+fn cluster_named(t: &Tools, lock: &Path, keys: &str) -> (Guard, Vec<(&'static str, String)>) {
+    let (dir, operator) = operator(t, keys);
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let mut guard = Guard(vec![Command::new(t.bin.join("dp-coordinator"))
         .args(["--listen", &format!("127.0.0.1:{port}"), "--with-parent", "yes"])
@@ -1309,9 +1332,13 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
 
     // For a look at one mode: `DP_CANARY_ONLY=within-goal` runs that mode
     // and asks for nothing of the others.
-    if std::env::var("DP_CANARY_ONLY").as_deref() == Ok("within-goal") {
-        within_goal(&t, &mut h, &pinned, seeds);
-        conclude(&mut h, seeds, Some("within-goal"));
+    let only = std::env::var("DP_CANARY_ONLY").ok();
+    if let Some(mode @ ("within-goal" | "partitioning")) = only.as_deref() {
+        match mode {
+            "within-goal" => within_goal(&t, &mut h, &pinned, seeds),
+            _ => partition::partitioning(&t, &mut h, &pinned, seeds),
+        }
+        conclude(&mut h, seeds, Some(mode));
         assert!(h.failures.is_empty(), "canary failures:\n{}", h.failures.join("\n"));
         fs::remove_dir_all(&t.scratch).unwrap();
         return;
@@ -1473,6 +1500,10 @@ fn no_canary_gets_a_proof_label_in_any_mode() {
 
     // within-goal: Lemma canaries through the Lemma_Pool.
     within_goal(&t, &mut h, &pinned, seeds);
+
+    // partitioning: Jobs for the Partitions of the Goals, where a Job may
+    // honestly prove one Partition of a canary.
+    partition::partitioning(&t, &mut h, &pinned, seeds);
 
     // sim-adversary: the shells on the simulated network, with an
     // adversarial Coordinator whose schedule the seed fixes.

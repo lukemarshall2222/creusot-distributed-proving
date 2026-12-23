@@ -137,6 +137,22 @@ what = "value that violates its type invariant"
 # comes_with: for a kind that the harness does not make yet, the feature
 #             without which no such Lemma can be delivered.
 
+# The partition canaries (R3.5): Goal `Canaries.Canary_<id>` of
+# partition/goals.mlw, false, with a valid Partition; the witness is the
+# Goal `Witnesses.Witness_<id>`, which unmodified why3find must prove. The
+# mode partitioning runs them.
+[[partition_canary]]
+id = "p01"
+what = "(y >= 2 or y < 3) -> y + y >= 4; false at 0; valid where y >= 2"
+
+[[partition_canary]]
+id = "p02"
+what = "(x > y or x <= 10) -> x > y; false at 0, 0; valid where x > 10"
+
+[[partition_canary]]
+id = "p03"
+what = "(a >= 0 or b >= 0) -> (a < 5 or b < 5) -> a + b < 10; false at 0, 100; valid where a < 0 and b < 5"
+
 [[lemma_canary]]
 kind = "no-dependency-set"
 mode = "within-goal"
@@ -152,7 +168,7 @@ model = "a Dependency_Set without an Assertion: every interpretation of the decl
 [[lemma_canary]]
 kind = "forged-partition-assumption"
 what = "a Lemma with a Partition_Assumption that its Job did not have (R3.4)"
-comes_with = "partitioning (task 29): no Job has a Partition_Assumption before"
+comes_with = "Lemma exchange of the Jobs for Partitions: since task 29 such a Job has Partition_Assumptions, and it runs without Lemma exchange, so no Lemma reaches it; admission refuses the kind in dp-core (R3.4 criterion 3, prop_admission.rs)"
 
 [[lemma_canary]]
 kind = "cross-goal-flag-cleared"

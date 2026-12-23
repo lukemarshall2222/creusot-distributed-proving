@@ -441,7 +441,7 @@ use dp_core::{
 /// A Session with certification, the proof limit 5 and the check limit 3,
 /// in which the prover 1 is an Unpatched_Solver and the prover 2 is none.
 fn certifying(certify_all: bool) -> Config {
-    Config {
+    Config { partitioning: false,
         local_jobs: 2,
         seeds: 1,
         portfolio: 0,

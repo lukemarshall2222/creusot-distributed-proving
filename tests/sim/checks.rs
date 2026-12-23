@@ -229,6 +229,9 @@ pub struct Checks {
     orphan: Option<(ConnectionId, String)>,
     /// A cancellation that a Worker has to answer in the same round.
     to_stop: Vec<(ConnectionId, String)>,
+    /// The Partition_Assumptions of the Partitions for which Jobs were
+    /// submitted, by Goal and Partition.
+    partitions: BTreeMap<(u64, u64), Vec<Vec<u8>>>,
 }
 
 /// The states that a round left.
@@ -250,6 +253,7 @@ impl Checks {
             service: Service { registry: Some(registry.clone()), ..Service::default() },
             jobs: BTreeMap::new(),
             sessions: BTreeMap::new(),
+            partitions: BTreeMap::new(),
             orphan: None,
             to_stop: Vec::new(),
         }
@@ -390,7 +394,29 @@ impl Checks {
         };
         let print = self.expected.print(goal, &job.prover);
         let pipeline = job.config.pipeline_hash();
-        let named = print.map(|p| hash::task_hash(p, format!("driver-of-{}", job.prover).as_bytes(), &pipeline));
+        // A Job for a Partition names the problem of the Partition: the
+        // print with its Partition_Assumptions (R3.5 criterion 4).
+        // The proof producer's Job for a leaf of a leaf-Result set (R5.1)
+        // names the same problem, for a Partition that had a Job.
+        let leaf = job.job_id.rsplit_once("/leaf/").and_then(|(_, p)| p.parse::<u64>().ok()).filter(|_| job.kind == JobKind::Certify);
+        let problem = match (&job.partition, leaf, print) {
+            (Some(partition), _, Some(print)) => {
+                check!(partition.id >= 1, "P3.5.1: {} is for the Partition 0", job.job_id);
+                check!(job.sharing.is_none(), "{} is for a Partition and is submitted for the exchange", job.job_id);
+                let known = self.partitions.entry((goal, partition.id)).or_insert_with(|| partition.assumptions.clone());
+                check!(*known == partition.assumptions, "P3.5.1: {} has other Partition_Assumptions than the Job before it", job.job_id);
+                dp_formats::partition::problem(print, &partition.assumptions)
+            }
+            (None, Some(leaf), Some(print)) => {
+                let Some(assumptions) = self.partitions.get(&(goal, leaf)) else {
+                    return Err(format!("{} asks for the proof of a Partition that had no Job", job.job_id));
+                };
+                dp_formats::partition::problem(print, assumptions)
+            }
+            (None, None, print) => print.map(<[u8]>::to_vec),
+            (_, _, None) => None,
+        };
+        let named = problem.map(|p| hash::task_hash(&p, format!("driver-of-{}", job.prover).as_bytes(), &pipeline));
         check!(named == Some(job.task_hash), "P1.1.1: {} names another Printed_Goal than that of G{goal}", job.job_id);
         if job.kind == JobKind::Prove {
             let expected = &self.expected;
@@ -779,10 +805,14 @@ impl Checks {
         // a Job that has ended.
         for call in state.calls.iter().filter(|c| c.place == Place::Remote) {
             let list = if call.race.hard { expected.portfolio.len() as u64 } else { expected.seeds };
-            let open: Vec<u64> = open_jobs(call).map(|n| call.race.jobs[n as usize].config).collect();
+            // With Partitions (R2.2 criterion 21): one Job for each entry
+            // and for the whole Goal_Version, and one for each entry and
+            // Partition.
+            let open: Vec<(u64, u64)> =
+                open_jobs(call).map(|n| (call.race.jobs[n as usize].config, call.race.jobs[n as usize].partition)).collect();
             check!(open.len() <= expected.max_open, "P2.2.7: {} Jobs of a race are open", open.len());
-            let entries: BTreeSet<u64> = open.iter().copied().collect();
-            check!(entries.len() == open.len(), "P2.2.10: the open Jobs are of the entries {open:?}");
+            let entries: BTreeSet<(u64, u64)> = open.iter().copied().collect();
+            check!(entries.len() == open.len(), "P2.2.10: the open Jobs are of the entries and Partitions {open:?}");
             let all: BTreeSet<u64> = call.race.jobs.iter().map(|j| j.config).collect();
             check!(all == (0..list).collect(), "P2.2.10: the race of call {} has Jobs of {all:?}, not of {list} entries", call.rid);
             check!(call.race.hard == state.hard.contains(&call.goal), "P2.2.10: the list of call {} is not that of its Goal", call.rid);
