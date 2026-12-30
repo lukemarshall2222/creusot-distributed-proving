@@ -18,6 +18,7 @@
 //! not admitted, which costs a Lemma and nothing else.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// The exchanged format, as the format registry names it.
 pub const FORMAT: &str = "lemma-term";
@@ -1081,36 +1082,91 @@ struct Reader<'a> {
     free_variable: bool,
     /// The bound variables, innermost last, each with its sort if it has
     /// one.
-    bound: Vec<(String, Option<Sort>)>,
+    bound: Vec<(String, Option<Shared>)>,
 }
 
-fn bool_sort() -> Sort {
-    Sort::simple("Bool")
+/// How many identifiers the sort of a term or of a part of it has at most:
+/// a term with a larger one is read as not well-sorted. A working value;
+/// the sorts of the Goals of the corpus have fewer than twenty.
+pub const SORT_NODES: usize = 1 << 12;
+
+/// A sort that the reader computed. Its parts are shared with the sorts
+/// that it was made of, and a copy of it is a reference: the sort of a
+/// variable is not written out again at each of its uses, and the sort of
+/// an application of a constructor to two terms of one sort is not twice
+/// as large in memory. Found 2026-12-22: with whole copies, a text of 14 KB
+/// `(forall ((x S)) (= x … x))` took 400 MB, and nested applications of a
+/// constructor of two parameters took time and memory that doubled with
+/// each level.
+#[derive(Clone, Debug)]
+struct Shared(Rc<SharedSort>);
+
+#[derive(Debug)]
+struct SharedSort {
+    name: String,
+    indices: Vec<String>,
+    arguments: Vec<Shared>,
+    /// The number of identifiers of the sort written out.
+    nodes: usize,
 }
 
-fn int_sort() -> Sort {
-    Sort::simple("Int")
+impl PartialEq for Shared {
+    fn eq(&self, other: &Shared) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+            || (self.0.nodes == other.0.nodes
+                && self.0.name == other.0.name
+                && self.0.indices == other.0.indices
+                && self.0.arguments == other.0.arguments)
+    }
 }
 
-fn real_sort() -> Sort {
-    Sort::simple("Real")
-}
+impl Shared {
+    /// `None` for a sort of more than `SORT_NODES` identifiers.
+    fn new(name: &str, indices: &[String], arguments: Vec<Shared>) -> Option<Shared> {
+        let nodes = arguments.iter().fold(1usize, |sum, a| sum.saturating_add(a.0.nodes));
+        (nodes <= SORT_NODES)
+            .then(|| Shared(Rc::new(SharedSort { name: name.to_string(), indices: indices.to_vec(), arguments, nodes })))
+    }
 
-fn substitute(sort: &Sort, binding: &BTreeMap<String, Sort>) -> Sort {
-    if sort.arguments.is_empty() && sort.indices.is_empty() {
-        if let Some(bound) = binding.get(&sort.name) {
-            return bound.clone();
+    fn simple(name: &str) -> Shared {
+        Shared(Rc::new(SharedSort { name: name.to_string(), indices: Vec::new(), arguments: Vec::new(), nodes: 1 }))
+    }
+
+    /// The sort written out: at most `SORT_NODES` identifiers.
+    fn written(&self) -> Sort {
+        Sort {
+            name: self.0.name.clone(),
+            indices: self.0.indices.clone(),
+            arguments: self.0.arguments.iter().map(Shared::written).collect(),
         }
     }
-    Sort {
-        name: sort.name.clone(),
-        indices: sort.indices.clone(),
-        arguments: sort.arguments.iter().map(|a| substitute(a, binding)).collect(),
+}
+
+fn bool_sort() -> Shared {
+    Shared::simple("Bool")
+}
+
+fn int_sort() -> Shared {
+    Shared::simple("Int")
+}
+
+fn real_sort() -> Shared {
+    Shared::simple("Real")
+}
+
+/// `sort` with its parameters replaced; `None` if that is too large.
+fn substitute(sort: &Sort, binding: &BTreeMap<String, Shared>) -> Option<Shared> {
+    if sort.arguments.is_empty() && sort.indices.is_empty() {
+        if let Some(bound) = binding.get(&sort.name) {
+            return Some(bound.clone());
+        }
     }
+    let arguments = sort.arguments.iter().map(|a| substitute(a, binding)).collect::<Option<Vec<Shared>>>()?;
+    Shared::new(&sort.name, &sort.indices, arguments)
 }
 
 /// Binds the parameters of `pattern` so that it is `actual`.
-fn match_sort(pattern: &Sort, actual: &Sort, parameters: &[String], binding: &mut BTreeMap<String, Sort>) -> bool {
+fn match_sort(pattern: &Sort, actual: &Shared, parameters: &[String], binding: &mut BTreeMap<String, Shared>) -> bool {
     if pattern.arguments.is_empty() && pattern.indices.is_empty() && parameters.contains(&pattern.name) {
         return match binding.get(&pattern.name) {
             Some(bound) => bound == actual,
@@ -1120,10 +1176,10 @@ fn match_sort(pattern: &Sort, actual: &Sort, parameters: &[String], binding: &mu
             }
         };
     }
-    pattern.name == actual.name
-        && pattern.indices == actual.indices
-        && pattern.arguments.len() == actual.arguments.len()
-        && pattern.arguments.iter().zip(&actual.arguments).all(|(p, a)| match_sort(p, a, parameters, binding))
+    pattern.name == actual.0.name
+        && pattern.indices == actual.0.indices
+        && pattern.arguments.len() == actual.0.arguments.len()
+        && pattern.arguments.iter().zip(&actual.0.arguments).all(|(p, a)| match_sort(p, a, parameters, binding))
 }
 
 impl Reader<'_> {
@@ -1135,7 +1191,7 @@ impl Reader<'_> {
 
     /// Notes the symbols of a sort and gives the sort with its defined
     /// sorts replaced, if it is a sort of the vocabulary and the theories.
-    fn sort(&mut self, sort: &Sort) -> Option<Sort> {
+    fn sort(&mut self, sort: &Sort) -> Option<Shared> {
         let declared = self.vocabulary.sorts.get(&sort.name).cloned();
         let theory = declared.is_none() && self.theories.sort(&sort.name);
         self.symbol(&sort.name, theory);
@@ -1145,32 +1201,32 @@ impl Reader<'_> {
                 self.symbol(index, known && !self.vocabulary.has(index));
             }
         }
-        let arguments: Vec<Option<Sort>> = sort.arguments.iter().map(|a| self.sort(a)).collect();
-        let arguments: Vec<Sort> = arguments.into_iter().collect::<Option<_>>()?;
+        let arguments: Vec<Option<Shared>> = sort.arguments.iter().map(|a| self.sort(a)).collect();
+        let arguments: Vec<Shared> = arguments.into_iter().collect::<Option<_>>()?;
         if !sort.indices.is_empty() {
             return None;
         }
         match declared {
-            Some(SortDeclaration::Declared(arity)) => (arity == arguments.len()).then(|| Sort::of(&sort.name, arguments)),
+            Some(SortDeclaration::Declared(arity)) => (arity == arguments.len()).then(|| Shared::new(&sort.name, &[], arguments)).flatten(),
             Some(SortDeclaration::Defined(parameters, body)) => {
                 if parameters.len() != arguments.len() {
                     return None;
                 }
-                let binding: BTreeMap<String, Sort> = parameters.into_iter().zip(arguments).collect();
+                let binding: BTreeMap<String, Shared> = parameters.into_iter().zip(arguments).collect();
                 // The body is over sorts that were declared before it.
-                Some(substitute(&body, &binding))
+                substitute(&body, &binding)
             }
             None => match (sort.name.as_str(), arguments.len()) {
                 ("Bool", 0) => Some(bool_sort()),
                 ("Int", 0) if self.theories.ints => Some(int_sort()),
                 ("Real", 0) if self.theories.reals => Some(real_sort()),
-                ("Array", 2) if self.theories.arrays => Some(Sort::of("Array", arguments)),
+                ("Array", 2) if self.theories.arrays => Shared::new("Array", &[], arguments),
                 _ => None,
             },
         }
     }
 
-    fn literal(&self, text: &str) -> Option<Sort> {
+    fn literal(&self, text: &str) -> Option<Shared> {
         match token(text.as_bytes())? {
             Token::Numeral if self.theories.ints => Some(int_sort()),
             Token::Numeral | Token::Decimal if self.theories.reals => Some(real_sort()),
@@ -1180,8 +1236,8 @@ impl Reader<'_> {
 
     /// The sort of an application of a theory function to arguments of
     /// these sorts.
-    fn theory_application(&self, name: &str, arguments: &[Sort]) -> Option<Sort> {
-        let all = |sort: &Sort| arguments.iter().all(|a| a == sort);
+    fn theory_application(&self, name: &str, arguments: &[Shared]) -> Option<Shared> {
+        let all = |sort: &Shared| arguments.iter().all(|a| a == sort);
         let arithmetic = || {
             if self.theories.ints && all(&int_sort()) {
                 Some(int_sort())
@@ -1210,15 +1266,15 @@ impl Reader<'_> {
             "is_int" if n == 1 && self.theories.ints && self.theories.reals && all(&real_sort()) => Some(bool_sort()),
             "select" if n == 2 && self.theories.arrays => {
                 let array = &arguments[0];
-                (array.name == "Array" && array.arguments.len() == 2 && array.arguments[0] == arguments[1])
-                    .then(|| array.arguments[1].clone())
+                (array.0.name == "Array" && array.0.arguments.len() == 2 && array.0.arguments[0] == arguments[1])
+                    .then(|| array.0.arguments[1].clone())
             }
             "store" if n == 3 && self.theories.arrays => {
                 let array = &arguments[0];
-                (array.name == "Array"
-                    && array.arguments.len() == 2
-                    && array.arguments[0] == arguments[1]
-                    && array.arguments[1] == arguments[2])
+                (array.0.name == "Array"
+                    && array.0.arguments.len() == 2
+                    && array.0.arguments[0] == arguments[1]
+                    && array.0.arguments[1] == arguments[2])
                     .then(|| array.clone())
             }
             _ => None,
@@ -1227,7 +1283,7 @@ impl Reader<'_> {
 
     /// The sort of a declared function at arguments of these sorts, with
     /// the result sort that `(as … sort)` gives, if any.
-    fn declared_application(scheme: &Scheme, arguments: &[Sort], result: Option<&Sort>) -> Option<Sort> {
+    fn declared_application(scheme: &Scheme, arguments: &[Shared], result: Option<&Shared>) -> Option<Shared> {
         if scheme.arguments.len() != arguments.len() {
             return None;
         }
@@ -1243,15 +1299,15 @@ impl Reader<'_> {
             }
         }
         // A parameter that nothing fixes: the term has no one sort.
-        scheme.parameters.iter().all(|p| binding.contains_key(p)).then(|| substitute(&scheme.result, &binding))
+        scheme.parameters.iter().all(|p| binding.contains_key(p)).then(|| substitute(&scheme.result, &binding)).flatten()
     }
 
-    fn term(&mut self, term: &Term) -> Option<Sort> {
+    fn term(&mut self, term: &Term) -> Option<Shared> {
         match term {
             Term::Literal(text) => self.literal(text),
             Term::Apply(function, arguments) => {
                 let ascribed = function.sort.as_ref().map(|s| self.sort(s));
-                let sorts: Vec<Option<Sort>> = arguments.iter().map(|a| self.term(a)).collect();
+                let sorts: Vec<Option<Shared>> = arguments.iter().map(|a| self.term(a)).collect();
                 let name = function.name.as_str();
                 // A bound variable hides every symbol of its name.
                 if function.indices.is_empty() {
@@ -1271,7 +1327,7 @@ impl Reader<'_> {
                 if declared.is_none() && !theory && arguments.is_empty() && function.indices.is_empty() {
                     self.free_variable = true;
                 }
-                let sorts: Vec<Sort> = sorts.into_iter().collect::<Option<_>>()?;
+                let sorts: Vec<Shared> = sorts.into_iter().collect::<Option<_>>()?;
                 let ascribed = match ascribed {
                     Some(sort) => Some(sort?),
                     None => None,
@@ -1304,7 +1360,7 @@ impl Reader<'_> {
             }
             Term::Let(bindings, body) => {
                 self.binder = true;
-                let sorts: Vec<Option<Sort>> = bindings.iter().map(|(_, value)| self.term(value)).collect();
+                let sorts: Vec<Option<Shared>> = bindings.iter().map(|(_, value)| self.term(value)).collect();
                 let before = self.bound.len();
                 self.bound.extend(bindings.iter().map(|(name, _)| name.clone()).zip(sorts.iter().cloned()));
                 let sort = self.term(body);
@@ -1319,7 +1375,7 @@ impl Reader<'_> {
                     Binder::Forall | Binder::Exists => self.quantifier = true,
                     Binder::Lambda => self.binder = true,
                 }
-                let sorts: Vec<Option<Sort>> = variables.iter().map(|(_, sort)| self.sort(sort)).collect();
+                let sorts: Vec<Option<Shared>> = variables.iter().map(|(_, sort)| self.sort(sort)).collect();
                 let before = self.bound.len();
                 self.bound.extend(variables.iter().map(|(name, _)| name.clone()).zip(sorts.iter().cloned()));
                 let sort = self.term(body);
@@ -1373,7 +1429,7 @@ pub fn read(term: &Term, vocabulary: &Vocabulary, logic: &str) -> Reading {
         free_variable: false,
         bound: Vec::new(),
     };
-    let sort = reader.term(term);
+    let sort = reader.term(term).map(|sort| sort.written());
     Reading {
         symbols: reader.symbols,
         quantifier: reader.quantifier,

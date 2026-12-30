@@ -253,6 +253,41 @@ fn an_invalid_answer_without_a_proof_is_no_conflict() {
     fs::remove_dir_all(&s.dir).unwrap();
 }
 
+/// OQ-N37 (no P-ID; audit item 4 of 2026-12-22): a Worker starts a solver
+/// only with options of the list of its prover. Alt-Ergo's `--prelude`
+/// reads axioms from a file: with `axiom a: false` in it, the Worker's
+/// Alt-Ergo proved the false Goal, and the Worker signed that. Any peer can
+/// send such a Job to a Coordinator.
+#[test]
+fn a_worker_does_not_start_a_solver_with_an_option_that_reads_a_file() {
+    let Some(e) = env() else { return };
+    let s = setup(&e, "race-prelude");
+    let prelude = s.dir.join("axioms.ae");
+    fs::write(&prelude, "axiom a: false\n").unwrap();
+    let options = format!("options = [\"--prelude={}\"]\n", prelude.display());
+    fs::write(
+        s.dir.join("dp.toml"),
+        format!(
+            "[portfolio]\nuse = \"tuned\"\n{}{}",
+            solver_configurations::entry("one", "alt-ergo", &options),
+            solver_configurations::declared("tuned", &["one"]),
+        ),
+    )
+    .unwrap();
+    sign_registry(&e, &s, &[("w1", &s.worker_keys[0]), ("w2", &s.worker_keys[1])]);
+    let port = free_port();
+    let _guard = start_coordinator(&e, &s, port);
+    let _workers = start_workers(&e, &s, port);
+    let out = prove(&e, &s, port);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // No Goal is proved by a Worker, and the false one by nobody.
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("Goal Arith.Wrong: ✘"), "{stderr}");
+    let found = entries(&s);
+    assert!(found.iter().all(|f| f.replay.iter().all(|r| !matches!(r.place, dp_formats::proofjson::Place::Worker(_)))), "{stderr}");
+    fs::remove_dir_all(&s.dir).unwrap();
+}
+
 /// R2.1 criterion 6 and R2.3 criterion 1 with every field of a
 /// Solver_Configuration that a race runs: the winner's seed, options and
 /// steps are in the proof file as they are declared, and the Replay_Tool runs

@@ -54,6 +54,9 @@ pub struct Config {
     /// has no Sharing_Solver (Alt-Ergo, design decision D-18), runs the
     /// solver of the command line.
     pub sharing_solvers: Option<std::path::PathBuf>,
+    /// The options that this Worker starts a solver with besides those of
+    /// `dp_shell::solver`'s lists, letter for letter (`--allow-options`).
+    pub allowed_options: Vec<String>,
 }
 
 /// How long an attempt to connect may take. A Worker without a connection
@@ -279,6 +282,14 @@ impl<E: Env> Shell<E> {
         };
         if job.config.driver.is_some() {
             return Err(format!("{} names a driver, which this build does not run", job.config.name));
+        }
+        // The option list is the Coordinator's word: nothing starts with an
+        // option that can read a file, load code or change the problem.
+        if let Some(option) = solver::refused_option(&command, &job.prover, &job.config.options, &self.config.allowed_options) {
+            return Err(format!(
+                "{} has the option {option:?}, which is not one that this Worker starts {} with",
+                job.config.name, job.prover
+            ));
         }
         let command = solver::with_options(&command, &job.config.options)
             .ok_or_else(|| format!("the options of {} are no arguments of a command line", job.config.name))?;

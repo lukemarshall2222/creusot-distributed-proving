@@ -69,6 +69,9 @@ pub struct Config {
     pub args: Vec<OsString>,
     /// The checker of certificates, for certified Verdicts.
     pub checker: Option<dp_cert::Checker>,
+    /// The options that a solver is started with besides those of
+    /// `dp_shell::solver`'s lists, letter for letter (`DP_ALLOW_OPTIONS`).
+    pub allowed_options: Vec<String>,
 }
 
 /// What replay found for one Goal entry of a proof file: for a
@@ -445,6 +448,14 @@ impl Replay {
             Some(seed) => solver::with_seed(&info.command, seed),
             None => info.command.clone(),
         };
+        // The option list is the word of the proof file under audit: no
+        // solver starts with an option that can read a file, load code or
+        // change the problem.
+        if let Some(option) = solver::refused_option(&command, &call_prover, &replay.config.options, &self.config.allowed_options) {
+            return Ok(Outcome::Failed(format!(
+                "the recorded option {option:?} is not one that {call_prover} is started with (DP_ALLOW_OPTIONS allows more)"
+            )));
+        }
         let Some(command) = solver::with_options(&command, &replay.config.options) else {
             return no("the recorded option list is no list of arguments of a command line");
         };

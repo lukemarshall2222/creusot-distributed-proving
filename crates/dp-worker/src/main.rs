@@ -30,6 +30,8 @@ const USAGE: &str = "usage:
       [--pool HOST:PORT --operator-key HEX]   the Lemma_Pool, for Jobs that
           exchange Lemmas, and the operator's verification key: Lemmas are
           admitted only from Workers of a registry that it signed
+      [--allow-options \"OPTION ...\"]   solver options that this Worker
+          starts a solver with besides the listed ones of its prover
       [--sharing-solvers DIR]   the Sharing_Solvers: a Job that exchanges
           Lemmas runs the solver of its prover from DIR, if it is there
       [--trace FILE]   writes every step of the Worker machine to FILE
@@ -190,6 +192,7 @@ fn run(args: &[String]) -> Result<(), String> {
         // Working values, not proposals for <TBD-12>, <TBD-41> and <TBD-42>.
         sharing: dp_worker::sharing::WORKING,
         sharing_solvers: options.get("--sharing-solvers").map(std::path::PathBuf::from),
+        allowed_options: options.get("--allow-options").map(|v| v.split_whitespace().map(String::from).collect()).unwrap_or_default(),
     };
     if config.pool.is_some() != config.operator.is_some() {
         return Err("--pool and --operator-key go together".to_string());

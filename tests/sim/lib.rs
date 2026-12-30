@@ -877,6 +877,10 @@ impl Cluster {
             operator: Some(operator_key().verifying_key()),
             sharing: self.bounds,
             sharing_solvers: None,
+            // The simulated solvers are no prover with a list of options:
+            // the Workers take the options that the Portfolios of the
+            // simulations have.
+            allowed_options: (0..64).map(|i| format!("--member={i}")).collect(),
         };
         let mut env = SimEnv::new(&self.world, node);
         let trace = traces::writer(&mut env, &WorkerShell::<SimEnv>::component(&config.id), self.traces.as_mut());

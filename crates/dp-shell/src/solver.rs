@@ -159,6 +159,169 @@ pub fn with_options(command: &str, options: &[String]) -> Option<String> {
     Some(out.join(" "))
 }
 
+/// The options of a Solver_Configuration that a solver is started with
+/// (OQ-N37): for each prover the exact names, each one an option of the
+/// search of the pinned version and none that reads a file, loads code,
+/// writes a file, changes what is printed, or changes the problem. An
+/// option list comes from the Coordinator (to a Worker) or from the proof
+/// file under audit (to the Replay_Tool), and neither is trusted:
+/// Alt-Ergo's `--add-parser` loads a library, its `--prelude` reads axioms,
+/// and Z3's `smt.arith.ignore_int` treats integers as reals. Anything else
+/// than these names needs the word of who runs the solver
+/// (`--allow-options`, `DP_ALLOW_OPTIONS`).
+///
+/// Z3: `NAME=VALUE` with `true`, `false` or an unsigned number.
+pub const Z3_OPTIONS: &[&str] = &[
+    "smt.arith.branch_cut_ratio",
+    "smt.arith.nl",
+    "smt.arith.nl.delay",
+    "smt.arith.nl.grobner",
+    "smt.arith.nl.horner",
+    "smt.arith.nl.nra",
+    "smt.arith.nl.order",
+    "smt.arith.nl.rounds",
+    "smt.arith.nl.tangents",
+    "smt.arith.propagation_mode",
+    "smt.arith.simplex_strategy",
+    "smt.arith.solver",
+    "smt.auto_config",
+    "smt.case_split",
+    "smt.dack",
+    "smt.delay_units",
+    "smt.ematching",
+    "smt.macro_finder",
+    "smt.mbqi",
+    "smt.mbqi.max_cexs",
+    "smt.mbqi.max_iterations",
+    "smt.phase_selection",
+    "smt.pull_nested_quantifiers",
+    "smt.qi.eager_threshold",
+    "smt.qi.lazy_threshold",
+    "smt.qi.max_instances",
+    "smt.qi.max_multi_patterns",
+    "smt.relevancy",
+    "smt.restart_factor",
+    "smt.restart_strategy",
+];
+
+/// cvc5: `--NAME`, `--no-NAME`, or `--NAME=VALUE` with a value of letters,
+/// digits and `-`.
+pub const CVC5_OPTIONS: &[&str] = &[
+    "cbqi",
+    "cegqi",
+    "cegqi-all",
+    "cegqi-bv",
+    "cegqi-full",
+    "decision",
+    "e-matching",
+    "enum-inst",
+    "enum-inst-interleave",
+    "finite-model-find",
+    "fmf-bound",
+    "full-saturate-quant",
+    "inst-max-level",
+    "inst-when",
+    "macros-quant",
+    "mbqi",
+    "miniscope-quant",
+    "multi-trigger-linear",
+    "multi-trigger-priority",
+    "multi-trigger-when-single",
+    "nl-cov",
+    "nl-ext",
+    "nl-ext-tplanes",
+    "pre-skolem-quant",
+    "quant-dsplit",
+    "relevant-triggers",
+    "simplification",
+    "term-db-mode",
+    "trigger-sel",
+    "user-pat",
+];
+
+/// Alt-Ergo: `--NAME`, or `--NAME=VALUE` with a value of letters, digits
+/// and `-`. The names are whole option names, `no-` included.
+pub const ALT_ERGO_OPTIONS: &[&str] = &[
+    "age-bound",
+    "case-split-policy",
+    "enable-adts-cs",
+    "enable-restarts",
+    "enable-sat-cs",
+    "inst-after-bj",
+    "instantiation-heuristic",
+    "max-multi-triggers-size",
+    "max-split",
+    "nb-triggers",
+    "no-arith-matching",
+    "no-backjumping",
+    "no-contracongru",
+    "no-decisions",
+    "no-ematching",
+    "no-fm",
+    "no-nla",
+    "no-sat-learning",
+    "no-tcp",
+    "no-user-triggers",
+    "normalize-instances",
+    "sat-solver",
+    "steps-bound",
+    "tighten-vars",
+    "triggers-var",
+];
+
+/// The option names of a prover, by the name of its program or, for a
+/// program that is none of the three, by the name of the prover. `None`
+/// for a prover whose options are not known: it gets no option.
+fn options_of(command: &str, prover: &str) -> Option<(&'static str, &'static [&'static str])> {
+    // A prover can be named with its version (`Z3@5.3.2`).
+    let known = |name: &str| match name.split('@').next().unwrap_or(name).to_ascii_lowercase().as_str() {
+        "z3" => Some(("z3", Z3_OPTIONS)),
+        "cvc5" | "cvc4" => Some(("cvc5", CVC5_OPTIONS)),
+        "alt-ergo" => Some(("alt-ergo", ALT_ERGO_OPTIONS)),
+        _ => None,
+    };
+    let program = words(command).into_iter().next().unwrap_or_default();
+    known(program.rsplit('/').next().unwrap_or(&program)).or_else(|| known(prover))
+}
+
+/// Whether `option` is one of the options that the prover of `command` is
+/// started with: a name of its list, in the form of its prover.
+pub fn option_allowed(command: &str, prover: &str, option: &str) -> bool {
+    let Some((family, names)) = options_of(command, prover) else { return false };
+    let word = |v: &str| !v.is_empty() && v.len() <= 32 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let number = |v: &str| {
+        let (whole, part) = v.split_once('.').unwrap_or((v, "0"));
+        let digits = |d: &str| !d.is_empty() && d.len() <= 12 && d.chars().all(|c| c.is_ascii_digit());
+        digits(whole) && digits(part)
+    };
+    match family {
+        "z3" => match option.split_once('=') {
+            Some((name, value)) => names.contains(&name) && (value == "true" || value == "false" || number(value)),
+            None => false,
+        },
+        _ => {
+            let Some(rest) = option.strip_prefix("--") else { return false };
+            let (name, value) = match rest.split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None => (rest, None),
+            };
+            let name = match (family, value) {
+                ("cvc5", None) => name.strip_prefix("no-").unwrap_or(name),
+                _ => name,
+            };
+            names.contains(&name) && value.is_none_or(word)
+        }
+    }
+}
+
+/// The first option of a Solver_Configuration that the prover of `command`
+/// is not started with: one that is neither in the list of its prover nor,
+/// letter for letter, one of `more`, the options that who runs the solver
+/// allows besides.
+pub fn refused_option<'a>(command: &str, prover: &str, options: &'a [String], more: &[String]) -> Option<&'a String> {
+    options.iter().find(|o| !more.contains(o) && !option_allowed(command, prover, o))
+}
+
 /// Whether an option of a Solver_Configuration can be an argument of a Why3
 /// command line.
 pub fn is_option(option: &str) -> bool {
@@ -409,6 +572,55 @@ impl Run {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // OQ-N37 (audit item 4 of 2026-12-22): a solver is started only with
+    // options of the list of its prover.
+    #[test]
+    fn only_listed_options_are_allowed() {
+        let z3 = "/nix/store/x/bin/z3 -smt2 %f";
+        for ok in ["smt.arith.solver=2", "smt.mbqi=false", "smt.qi.eager_threshold=10.5"] {
+            assert!(option_allowed(z3, "z3", ok), "{ok}");
+        }
+        for no in [
+            "smt.arith.ignore_int=true",
+            "smt.arith.solver=two",
+            "smt.arith.solver",
+            "smt.arith.solver=2 x",
+            "trace_file_name=x",
+            "sat.drat.file=key",
+            "other.smt2",
+            "-v:10",
+            "--smt.mbqi=true",
+            "",
+        ] {
+            assert!(!option_allowed(z3, "z3", no), "{no}");
+        }
+        let cvc5 = "cvc5 --lang=smt2 %f";
+        for ok in ["--no-e-matching", "--mbqi", "--trigger-sel=max", "--inst-max-level=3"] {
+            assert!(option_allowed(cvc5, "CVC5", ok), "{ok}");
+        }
+        for no in ["--regular-channel=out", "--stats-internal", "--trigger-sel=a/b", "--trigger-sel=", "e-matching", "--e-matching x", "x.smt2", "-o", "--no-no-mbqi"] {
+            assert!(!option_allowed(cvc5, "cvc5", no), "{no}");
+        }
+        let ae = "alt-ergo %f";
+        for ok in ["--no-nla", "--sat-solver=CDCL-Tableaux", "--nb-triggers=3"] {
+            assert!(option_allowed(ae, "Alt-Ergo", ok), "{ok}");
+        }
+        for no in ["--add-parser=./p.cmxs", "--prelude=x.ae", "--inequalities-plugin=p", "--no-no-nla", "--nla", "x.ae", "--where=lib"] {
+            assert!(!option_allowed(ae, "Alt-Ergo", no), "{no}");
+        }
+        // The program decides; the name of the prover only for a program
+        // that is none of the three; any other prover gets no option.
+        assert!(!option_allowed("alt-ergo %f", "z3", "smt.mbqi=true"));
+        assert!(option_allowed("./solver %f", "z3", "smt.mbqi=true"));
+        assert!(option_allowed("./solver %f", "Z3@5.3.2", "smt.mbqi=true"));
+        assert!(!option_allowed("./solver %f", "vampire", "--mode=casc"));
+        // The first refused option, but for those that are allowed besides.
+        let list = ["smt.mbqi=true".to_string(), "-v:1".to_string(), "x".to_string()];
+        assert_eq!(refused_option(z3, "z3", &list, &[]), Some(&list[1]));
+        assert_eq!(refused_option(z3, "z3", &list, &["-v:1".to_string()]), Some(&list[2]));
+        assert_eq!(refused_option(z3, "z3", &list[..1], &[]), None);
+    }
 
     #[test]
     fn seeds_change_only_the_seed_options() {

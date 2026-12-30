@@ -1594,7 +1594,7 @@ A local cluster of containers built with Nix (one Coordinator, one Lemma_Pool, a
 | OQ-N28, OQ-N29, OQ-N30 | Reassignment may reuse a Worker; late Results are forwarded and treated normally; the Coordinator queue is not persisted. |
 | OQ-N31, OQ-N32, OQ-N33 | Fallback default `local`; re-registration replaces and revokes the old credential and ends the drained state; revocations apply to Results processed afterwards. |
 | OQ-N36 | Duplicate Portfolio entries are a configuration error. |
-| OQ-N37 | Option lists passed unchecked; trusted for proved-standalone under TB-12. |
+| OQ-N37 | Since 2026-12-30 a Worker and the Replay_Tool run only options of the per-prover lists in `crates/dp-shell/src/solver.rs` (or allowed by hand); the listed options are trusted for proved-standalone under TB-12. |
 | OQ-N42 | A full quota discards new pool items; Lemmas and hints share the quota. |
 | OQ-N44 | No local portfolio racing after the fallback; the fallback runs the non-Hard configuration list. |
 | OQ-N46, OQ-N47 | Cross-goal without within-goal sharing is rejected; hints naming a Negated_Goal_Assertion or Partition_Assumption are rejected. |

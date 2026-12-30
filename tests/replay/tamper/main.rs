@@ -519,8 +519,16 @@ fn another_configuration_than_the_recorded_one_is_not_confirmed() {
         let line = report.lines().find(|l| l.contains("Arith.Easy")).unwrap_or_else(|| panic!("{report}"));
         assert!(!line.starts_with("confirmed ") && line.contains(expected), "{report}");
     };
-    // An option that Alt-Ergo does not have: the run is made with it.
-    changed("alt-ergo", &|r| r.config.options = vec!["--no-such-option".into()]);
+    // An option that is not in the list of Alt-Ergo's options: no run is
+    // made with it (OQ-N37; audit item 4 of 2026-12-22). `--prelude` reads
+    // axioms from a file, and with a false one every Goal is confirmed;
+    // `--add-parser` loads a library into the solver.
+    changed("is not one that", &|r| r.config.options = vec!["--no-such-option".into()]);
+    let prelude = dir.join("axioms.ae");
+    fs::write(&prelude, "axiom a: false\n").unwrap();
+    changed("is not one that", &|r| r.config.options = vec![format!("--prelude={}", prelude.display())]);
+    changed("is not one that", &|r| r.config.options = vec!["--add-parser=./parser.cmxs".into()]);
+    changed("is not one that", &|r| r.config.options = vec!["--no-nla".into(), "axioms.ae".into()]);
     // An option that no command line can have, and a Driver of its own.
     changed("option", &|r| r.config.options = vec!["it's".into()]);
     changed("driver", &|r| r.config.driver = Some("other".into()));

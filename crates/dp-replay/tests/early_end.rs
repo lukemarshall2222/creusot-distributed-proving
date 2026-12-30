@@ -55,6 +55,7 @@ fn run(name: &str, messages: &[FromWhy3find]) -> Option<Result<usize, ReplayErro
         lock_hash: sha256(text.as_bytes()),
         dir: dir.clone(),
         args: vec!["arith.mlw".into()],
+        allowed_options: Vec::new(),
         checker: None,
     };
     let result = replay(config).map(|report| report.entries.len());

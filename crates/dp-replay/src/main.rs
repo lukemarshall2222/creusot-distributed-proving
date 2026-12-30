@@ -54,6 +54,9 @@ fn main() -> ExitCode {
         dir,
         args: std::env::args_os().skip(1).collect(),
         checker,
+        allowed_options: std::env::var("DP_ALLOW_OPTIONS")
+            .map(|v| v.split_whitespace().map(String::from).collect())
+            .unwrap_or_default(),
     };
     let report = match replay(config) {
         Ok(report) => report,

@@ -284,7 +284,7 @@ pub struct OsEnv {
     rx: Receiver<(NetEvent, Option<TcpStream>)>,
     /// The open connections, each with the identifier of the next message
     /// that goes out on it.
-    writers: BTreeMap<Peer, (TcpStream, u64)>,
+    writers: BTreeMap<Peer, (Writer, u64)>,
     /// The name of every connection, kept when it is closed: what arrived
     /// before is read after.
     names: BTreeMap<Peer, String>,
@@ -299,6 +299,9 @@ pub struct OsEnv {
     /// The system's random source, opened once: a read of it needs no
     /// file descriptor that the open connections may have used up.
     random: fs::File,
+    /// `WRITE_QUEUE` and `WRITE_WAIT`, or what a test sets.
+    write_queue: usize,
+    write_wait: Duration,
 }
 
 /// How many accepted connections one listener keeps open; one more is
@@ -307,6 +310,128 @@ pub struct OsEnv {
 /// limit of a process is 256 descriptors, which the files, the solver
 /// runs and the connections that the process makes itself share.
 pub const MAX_CONNECTIONS: usize = 64;
+
+/// How many bytes wait for one connection before a send waits itself. A
+/// message of any size is taken when nothing waits. A working value.
+pub const WRITE_QUEUE: usize = 64 << 20;
+
+/// How long a send waits for room in the queue of its connection, and how
+/// long one write to a connection waits for the peer to take a byte. After
+/// that the connection is closed, and its peer is lost as one that closed
+/// it. A working value, below the working silence limits, so that a peer
+/// that stops reading does not make the others look silent.
+pub const WRITE_WAIT: Duration = Duration::from_secs(5);
+
+/// What waits for a connection, in bytes; `None` when it is closed.
+type Waiting = std::sync::Arc<(std::sync::Mutex<Option<usize>>, std::sync::Condvar)>;
+
+/// The writing end of a connection. The messages go out in a thread of
+/// its own, in their order: a peer that does not read holds up that thread
+/// and not the component (R1.6, R3.1 criterion 9, P1.5.7). Found
+/// 2026-12-22: `send` wrote to the socket itself, without a limit of time,
+/// so one peer that stopped reading stopped the Coordinator for all, a
+/// Worker for its Lemma_Pool, and a Front_End past every deadline.
+struct Writer {
+    stream: std::sync::Arc<TcpStream>,
+    frames: Option<Sender<Vec<u8>>>,
+    waiting: Waiting,
+}
+
+impl Writer {
+    fn new(stream: TcpStream, wait: Duration) -> Writer {
+        let _ = stream.set_write_timeout(Some(wait));
+        let stream = std::sync::Arc::new(stream);
+        let (frames, queue) = mpsc::channel::<Vec<u8>>();
+        let waiting: Waiting = std::sync::Arc::new((std::sync::Mutex::new(Some(0)), std::sync::Condvar::new()));
+        let (out, shared) = (stream.clone(), waiting.clone());
+        thread::spawn(move || {
+            let mut failed = false;
+            // Ends when the writing end is dropped, after what waited.
+            for frame in queue {
+                failed = failed || !write_within(&out, &frame, wait);
+                let mut waiting = shared.0.lock().unwrap_or_else(|e| e.into_inner());
+                *waiting = match *waiting {
+                    Some(bytes) if !failed => Some(bytes.saturating_sub(frame.len())),
+                    _ => None,
+                };
+                shared.1.notify_all();
+                if failed {
+                    // The reader of this connection sees the end, and the
+                    // component hears of a peer that is gone.
+                    let _ = out.shutdown(std::net::Shutdown::Both);
+                }
+            }
+            let _ = out.shutdown(std::net::Shutdown::Both);
+        });
+        Writer { stream, frames: Some(frames), waiting }
+    }
+
+    /// Puts a message in the queue. It waits for room at most `wait`; a
+    /// connection that has none by then is closed.
+    fn send(&mut self, frame: Vec<u8>, most: usize, wait: Duration) {
+        let (lock, room) = &*self.waiting;
+        let until = Instant::now() + wait;
+        let mut waiting = lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            match *waiting {
+                None => return,
+                Some(bytes) if bytes == 0 || bytes.saturating_add(frame.len()) <= most => break,
+                Some(_) => {}
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                *waiting = None;
+                let _ = self.stream.shutdown(std::net::Shutdown::Both);
+                return;
+            }
+            waiting = room.wait_timeout(waiting, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        *waiting = waiting.map(|bytes| bytes + frame.len());
+        drop(waiting);
+        if let Some(frames) = &self.frames {
+            let _ = frames.send(frame);
+        }
+    }
+
+    /// Closes the connection after what waits for it has gone out, as far
+    /// as the peer takes it. With `wait`, it returns when that has gone
+    /// out, or after that time.
+    fn close(mut self, wait: Option<Duration>) {
+        if let Some(wait) = wait {
+            let (lock, room) = &*self.waiting;
+            let until = Instant::now() + wait;
+            let mut waiting = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while waiting.is_some_and(|bytes| bytes > 0) {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                waiting = room.wait_timeout(waiting, left).unwrap_or_else(|e| e.into_inner()).0;
+            }
+        }
+        self.frames = None;
+    }
+}
+
+/// Writes a message to a connection whose writes wait at most `wait` each.
+/// The whole message has that time and 1 ms for every 16 bytes: a peer
+/// that takes a byte now and then does not hold the connection for long.
+fn write_within(mut stream: &TcpStream, frame: &[u8], wait: Duration) -> bool {
+    let until = Instant::now() + wait + Duration::from_millis(frame.len() as u64 / 16);
+    let mut at = 0;
+    while at < frame.len() {
+        match stream.write(&frame[at..]) {
+            Ok(0) => return false,
+            Ok(n) => at += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return false,
+        }
+        if Instant::now() > until {
+            return false;
+        }
+    }
+    true
+}
 
 /// One accepted connection among those that its listener counts; it is
 /// counted until its reader ends.
@@ -369,7 +494,15 @@ impl OsEnv {
             tmp,
             hashed: BTreeMap::new(),
             random: fs::File::open("/dev/urandom")?,
+            write_queue: WRITE_QUEUE,
+            write_wait: WRITE_WAIT,
         })
+    }
+
+    /// Other limits of writing than `WRITE_QUEUE` and `WRITE_WAIT`, for
+    /// the connections that are made from now on.
+    pub fn set_write_limits(&mut self, queue: usize, wait: Duration) {
+        (self.write_queue, self.write_wait) = (queue, wait);
     }
 
     fn fresh_peer(next: &std::sync::atomic::AtomicU64) -> Peer {
@@ -457,6 +590,12 @@ impl Drop for OsEnv {
         for (_, run) in std::mem::take(&mut self.runs) {
             run.cancel();
         }
+        // What was sent goes out before the process ends, as far as the
+        // peers take it: each connection waits at most `write_wait` for a
+        // peer that takes nothing.
+        for (_, (writer, _)) in std::mem::take(&mut self.writers) {
+            writer.close(Some(self.write_wait));
+        }
         let _ = fs::remove_dir_all(&self.tmp);
     }
 }
@@ -474,10 +613,12 @@ impl Env for OsEnv {
         match (&event, writer) {
             (NetEvent::Connected(peer), Some(writer)) => {
                 self.names.insert(*peer, connection_name(writer.peer_addr(), writer.local_addr()));
-                self.writers.insert(*peer, (writer, 0));
+                self.writers.insert(*peer, (Writer::new(writer, self.write_wait), 0));
             }
             (NetEvent::Disconnected(peer), _) => {
-                self.writers.remove(peer);
+                if let Some((writer, _)) = self.writers.remove(peer) {
+                    writer.close(None);
+                }
             }
             _ => {}
         }
@@ -487,7 +628,7 @@ impl Env for OsEnv {
     fn send(&mut self, peer: Peer, msg: &Message) -> Option<u64> {
         let (writer, next) = self.writers.get_mut(&peer)?;
         let id = *next;
-        let _ = writer.write_all(&crate::net::message_frame(id, msg));
+        writer.send(crate::net::message_frame(id, msg), self.write_queue, self.write_wait);
         *next += 1;
         Some(id)
     }
@@ -497,8 +638,10 @@ impl Env for OsEnv {
     }
 
     fn close(&mut self, peer: Peer) {
+        // What was sent before goes out first; the thread of the
+        // connection closes it then.
         if let Some((writer, _)) = self.writers.remove(&peer) {
-            let _ = writer.shutdown(std::net::Shutdown::Both);
+            writer.close(None);
         }
     }
 
@@ -508,7 +651,7 @@ impl Env for OsEnv {
         let connection = Connection::new(stream)?;
         let peer = OsEnv::fresh_peer(&self.next_peer);
         self.names.insert(peer, connection_name(writer.local_addr(), writer.peer_addr()));
-        self.writers.insert(peer, (writer, 0));
+        self.writers.insert(peer, (Writer::new(writer, self.write_wait), 0));
         read_loop(peer, connection, self.tx.clone(), None);
         Ok(peer)
     }
@@ -677,6 +820,7 @@ mod channel_tests {
 #[cfg(test)]
 mod listener_tests {
     use super::*;
+    use dp_formats::cluster::Message;
 
     // Audit item 7 of 2026-12-22: a listener keeps a bounded number of
     // connections open, so that its peers cannot use up the file
@@ -714,5 +858,105 @@ mod listener_tests {
         assert_eq!(taken, 1);
         // The random source needs no new file.
         assert_ne!(env.random().unwrap(), env.random().unwrap());
+    }
+
+    fn accept(env: &mut OsEnv) -> Peer {
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            if let Some(NetEvent::Connected(peer)) = env.poll(Duration::from_millis(100)) {
+                return peer;
+            }
+        }
+        panic!("no connection");
+    }
+
+    // Audit item 5 of 2026-12-22 (R1.6, R3.1 criterion 9, P1.5.7): a peer
+    // that does not read holds up no send for longer than the limit of
+    // writing, the others get their messages meanwhile, and it is lost as
+    // a peer that closed its connection.
+    #[test]
+    fn a_peer_that_does_not_read_holds_up_nobody() {
+        let mut env = OsEnv::new("dp-stalled-peer-test").unwrap();
+        env.set_write_limits(1 << 20, Duration::from_millis(500));
+        let address = env.listen("127.0.0.1:0").unwrap();
+        // It connects and never reads.
+        let stalled_end = TcpStream::connect(address).unwrap();
+        let stalled = accept(&mut env);
+        let mut reader = OsEnv::new("dp-reading-peer-test").unwrap();
+        let to_env = reader.connect(&address.to_string(), Duration::from_secs(5)).unwrap();
+        let reading = accept(&mut env);
+        // 64 MiB for it: more than the socket and the queue take.
+        let big = Message::Failed { job_id: "j".into(), reason: "x".repeat(1 << 20) };
+        let start = Instant::now();
+        let mut slowest = Duration::ZERO;
+        for i in 0..64 {
+            let before = Instant::now();
+            env.send(stalled, &big);
+            slowest = slowest.max(before.elapsed());
+            // The other peer is served between two of them.
+            assert!(env.send(reading, &Message::Cancel { job_id: i.to_string() }).is_some());
+        }
+        // One send waited for room, for the limit and no longer; the
+        // connection was closed then, and the rest went nowhere.
+        assert!(slowest < Duration::from_secs(3), "a send took {slowest:?}");
+        assert!(start.elapsed() < Duration::from_secs(5), "64 sends took {:?}", start.elapsed());
+        let mut got = Vec::new();
+        let end = Instant::now() + Duration::from_secs(10);
+        while got.len() < 64 && Instant::now() < end {
+            if let Some(NetEvent::Message(peer, _, Message::Cancel { job_id })) = reader.poll(Duration::from_millis(100)) {
+                assert_eq!(peer, to_env);
+                got.push(job_id);
+            }
+        }
+        assert_eq!(got, (0..64).map(|i| i.to_string()).collect::<Vec<_>>());
+        // The component hears that the peer is gone.
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut gone = false;
+        while !gone && Instant::now() < end {
+            gone = matches!(env.poll(Duration::from_millis(100)), Some(NetEvent::Disconnected(peer)) if peer == stalled);
+        }
+        assert!(gone, "the peer that does not read is still a peer");
+        assert!(env.send(stalled, &big).is_none());
+        drop(stalled_end);
+    }
+
+    // What was sent before a connection is closed, or before the process
+    // of the sender ends, arrives, in its order.
+    #[test]
+    fn what_was_sent_before_the_end_arrives() {
+        let mut env = OsEnv::new("dp-last-message-test").unwrap();
+        let address = env.listen("127.0.0.1:0").unwrap();
+        let mut reader = OsEnv::new("dp-last-reader-test").unwrap();
+        let big = "x".repeat(1 << 20);
+        let read = |reader: &mut OsEnv, count: usize| {
+            let mut got = Vec::new();
+            let mut gone = false;
+            let end = Instant::now() + Duration::from_secs(20);
+            while !gone && Instant::now() < end {
+                match reader.poll(Duration::from_millis(100)) {
+                    Some(NetEvent::Message(_, _, Message::Failed { job_id, reason })) => {
+                        assert_eq!(reason.len(), 1 << 20);
+                        got.push(job_id);
+                    }
+                    Some(NetEvent::Disconnected(_)) => gone = true,
+                    _ => {}
+                }
+            }
+            assert!(gone, "the connection was not closed");
+            assert_eq!(got, (0..count).map(|i| i.to_string()).collect::<Vec<_>>());
+        };
+        for closed in [true, false] {
+            reader.connect(&address.to_string(), Duration::from_secs(5)).unwrap();
+            let peer = accept(&mut env);
+            for i in 0..16 {
+                env.send(peer, &Message::Failed { job_id: i.to_string(), reason: big.clone() });
+            }
+            if closed {
+                env.close(peer);
+                read(&mut reader, 16);
+            }
+        }
+        drop(env);
+        read(&mut reader, 16);
     }
 }
