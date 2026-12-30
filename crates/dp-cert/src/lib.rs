@@ -117,9 +117,24 @@ pub fn extract_proof(output: &[u8]) -> Option<Vec<u8>> {
     proof.contains("(step ").then(|| proof.into_bytes())
 }
 
+/// A file of a proof producer or of a checker is named with a plain
+/// extension only (`dp_formats::cluster::plain_extension`): the programs
+/// print the names of their files, and the extension of a certificate comes
+/// from the Certificate_Store, which is not trusted.
+pub(crate) fn plain(extension: &str) -> io::Result<()> {
+    match dp_formats::cluster::plain_extension(extension) {
+        true => Ok(()),
+        false => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{extension:?} is no extension of an input file: a dot and one to eight letters or digits"),
+        )),
+    }
+}
+
 /// Has cvc5 prove the goal again with a proof. The goal is the print for
 /// cvc5's driver; `extension` is that of the driver's input files.
 pub fn produce(cvc5: &Path, goal: &[u8], extension: &str, limit: Duration, tmp: &Path) -> io::Result<Option<Vec<u8>>> {
+    plain(extension)?;
     let input = tmp.join(format!("goal{extension}"));
     fs::write(&input, goal)?;
     let mut command = Command::new(cvc5);
@@ -268,7 +283,11 @@ impl Certificate {
         }
         let certificate = Certificate {
             goal: read("goal")?,
-            extension: extension.as_str().ok_or_else(damaged)?.to_string(),
+            extension: extension
+                .as_str()
+                .filter(|e| dp_formats::cluster::plain_extension(e))
+                .ok_or_else(damaged)?
+                .to_string(),
             proof: read("proof")?,
             task_hash: hash32(task_hash)?,
             driver: driver.as_atom().ok_or_else(damaged)?.to_vec(),

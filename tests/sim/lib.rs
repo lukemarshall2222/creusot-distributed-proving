@@ -257,7 +257,8 @@ impl Why3find for Scripted {
                 digest: format!("driver-of-{p}"),
                 driver: "stub".into(),
                 command: format!("{} %f", p.trim_end_matches('@')),
-                extension: ".smt2".into(),
+                // The extension of the prover's own Driver.
+                extension: dp_formats::cluster::input_extension(p).unwrap_or(".smt2").into(),
             })
             .collect())
     }
@@ -881,6 +882,8 @@ impl Cluster {
             // the Workers take the options that the Portfolios of the
             // simulations have.
             allowed_options: (0..64).map(|i| format!("--member={i}")).collect(),
+            // The stub prover is none whose extension is fixed.
+            extensions: [(PROVER.trim_end_matches('@').to_string(), ".smt2".to_string())].into(),
         };
         let mut env = SimEnv::new(&self.world, node);
         let trace = traces::writer(&mut env, &WorkerShell::<SimEnv>::component(&config.id), self.traces.as_mut());

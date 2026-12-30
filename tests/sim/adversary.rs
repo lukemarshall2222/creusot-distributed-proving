@@ -3,7 +3,8 @@
 //! It stands where the Coordinator stands, between the Front_End and the
 //! Workers, and does what a Coordinator that is not to be trusted can do
 //! with the messages of the grammar: it assigns a Job honestly, or with
-//! the Printed_Goal of another Job, or with another time limit; it answers
+//! the Printed_Goal of another Job, with another time limit, or with another
+//! extension of the input file; it answers
 //! a Job itself with a Result that it signs with a key of its own, under
 //! the name of a registered Worker or of a Worker that it invented; it
 //! forwards a Worker's Result unchanged, twice, with a changed answer or
@@ -256,9 +257,23 @@ impl<E: Env> Adversary<E> {
             5 => {
                 // Another local limit, or another reference limit: the
                 // Worker signs what it ran with.
-                if self.random(2) == 0 {
+                // Or another extension of the input file, which a
+                // Result does not state: one that the solver takes for
+                // another language, and one that puts an answer into the
+                // name of the file (audit item 3 of 2026-12-22).
+                let choice = self.random(3);
+                if choice == 0 {
                     self.count("assigned with another time limit");
                     self.assign(job, 3);
+                } else if choice == 2 {
+                    self.count("assigned with another extension");
+                    let extension = match self.random(3) {
+                        0 => "\nunsat\n.smt2",
+                        1 => ".p",
+                        _ if job.extension == ".smt2" => ".psmt2",
+                        _ => ".smt2",
+                    };
+                    self.assign(Job { extension: extension.to_string(), ..job }, 1);
                 } else {
                     self.count("assigned with another reference limit");
                     let micros = if self.random(2) == 0 { job.micros / 20 } else { job.micros * 3 };

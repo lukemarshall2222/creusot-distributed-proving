@@ -57,6 +57,10 @@ pub struct Config {
     /// The options that this Worker starts a solver with besides those of
     /// `dp_shell::solver`'s lists, letter for letter (`--allow-options`).
     pub allowed_options: Vec<String>,
+    /// The extension of the input file of a prover that
+    /// `dp_formats::cluster::input_extension` does not know, by the name
+    /// of the prover without its version (`--extensions`).
+    pub extensions: BTreeMap<String, String>,
 }
 
 /// How long an attempt to connect may take. A Worker without a connection
@@ -267,6 +271,28 @@ impl<E: Env> Shell<E> {
         if !self.config.pinned.iter().any(|(prover, hash)| prover == name && *hash == binary_hash) {
             return Err(format!("the binary of {} does not match the Lock_File", job.prover));
         }
+        // The input file has this Worker's own name and the extension that
+        // this Worker gives the prover's input. A Job does not choose it: a
+        // solver chooses the language that it reads by it and prints the
+        // name of the file in what it says, and a Result does not state
+        // it. A Job that names another one is for another Driver than this
+        // Worker runs the prover with.
+        let extension = match dp_formats::cluster::input_extension(&job.prover) {
+            Some(extension) => extension.to_string(),
+            None => self
+                .config
+                .extensions
+                .get(&name.to_ascii_lowercase())
+                .filter(|e| dp_formats::cluster::plain_extension(e))
+                .cloned()
+                .ok_or_else(|| format!("this Worker knows no extension for the input of {}", job.prover))?,
+        };
+        if job.extension != extension {
+            return Err(format!(
+                "the Job names the extension {:?}, and this Worker gives the input of {} the extension {extension:?}",
+                job.extension, job.prover
+            ));
+        }
         // The Job chooses nothing of the command line but the seed, the
         // option list of its Solver_Configuration (R2.1 criterion 6), and
         // whether the prover prints a proof: for a certificate the program
@@ -298,7 +324,7 @@ impl<E: Env> Shell<E> {
         // recomputes it from the signed Result.
         let velocity = self.config.velocities.get(&job.prover).copied().unwrap_or(1_000_000);
         let local_micros = calibration::scale(job.micros, velocity);
-        let mut spec = RunSpec::solver(command, blob.goal.clone(), job.extension.clone(), local_micros);
+        let mut spec = RunSpec::solver(command, blob.goal.clone(), extension, local_micros);
         if job.kind == JobKind::Certify {
             spec.output_limit = dp_cert::PROOF_LIMIT as usize;
         }

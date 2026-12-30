@@ -151,6 +151,7 @@ fn the_adversary_tries_everything_and_proves_only_what_is_provable() {
         "assigned with another goal",
         "assigned with another time limit",
         "assigned with another reference limit",
+        "assigned with another extension",
         "answered as a registered Worker",
         "answered as an invented Worker",
         "reported as failed",

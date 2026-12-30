@@ -1161,6 +1161,10 @@ impl<E: Env, W: Why3find> Session<E, W> {
                     miss("its answer is not the one that the driver reads from the Result that the Worker signed");
                     return Ok(None);
                 }
+                if !self.runs_as_printed(&signed.fields.prover) {
+                    miss("its Worker ran the prover on a file that this project's Driver names otherwise");
+                    return Ok(None);
+                }
                 let facts =
                     accept::stored_result_facts(signed, &self.authority, &prover, planned.seed, &planned.config, micros, &entry);
                 (signed.fields.task_hash, signed.fields.prover.clone(), Some(facts))
@@ -1338,6 +1342,24 @@ impl<E: Env, W: Why3find> Session<E, W> {
         self.state.as_ref().is_some_and(|s| s.calls.iter().any(|c| c.rid == job.call))
     }
 
+    /// Whether a Worker runs the prover on a file with the extension of
+    /// this Session's Driver of it. A Worker gives the input of a prover
+    /// whose solver this system knows the extension of
+    /// `dp_formats::cluster::input_extension` and no other, and a solver
+    /// chooses the language that it reads by the extension. A Result does
+    /// not state the extension of its run; it states the prover, under the
+    /// Worker's tag. So a Result for such a prover is one of a run on the
+    /// print as this Session's Driver means it only if the Driver has
+    /// that extension. For another prover the extension is the word of
+    /// the Worker's operator.
+    fn runs_as_printed(&self, prover: &str) -> bool {
+        let own = self.provers.as_ref().and_then(|p| p.get(prover)).map(|p| p.info.extension.as_str());
+        match dp_formats::cluster::input_extension(prover) {
+            Some(fixed) => own == Some(fixed),
+            None => true,
+        }
+    }
+
     /// Submits Job number `seed` of the race of a call, with entry `config`
     /// of its configuration list, exactly as the project declares it (R2.1
     /// criterion 6).
@@ -1356,6 +1378,21 @@ impl<E: Env, W: Why3find> Session<E, W> {
             .and_then(|c| c.race.jobs.get(seed as usize))
             .map_or(0, |j| j.partition);
         let print = self.print_after(&gid, &planned.prover, &planned.config.pipeline)?;
+        if !self.runs_as_printed(&planned.prover) {
+            // No Worker runs this prover on a file as this project's
+            // Driver names it: the Job goes to none.
+            let not_sent = self.counts.entry("not sent: extension".to_string()).or_insert(0);
+            *not_sent += 1;
+            if *not_sent == 1 {
+                eprintln!(
+                    "dp-frontend: no Job of {} goes to the Cluster: its Driver names its input files otherwise than                      a Worker does",
+                    planned.prover
+                );
+            }
+            let now = self.now();
+            self.inputs.push_back((Input::JobNotRun { now, rid: call, seed }, None));
+            return Ok(());
+        }
         let print = match (leaf, print.filter(|(printed, _)| printed.tasks == 1)) {
             (0, print) => print.map(|(printed, task_hash)| (printed.bytes, task_hash, None)),
             // The problem of the Partition: the print that was split, which
@@ -3237,7 +3274,8 @@ impl<E: Env, W: Why3find> Session<E, W> {
         let mut submitted = f.prover == job.planned.prover
             && f.seed == job.planned.seed
             && f.config == job.planned.config
-            && f.goal == job.goal;
+            && f.goal == job.goal
+            && self.runs_as_printed(&f.prover);
         let (call, seed, config, planned, leaf) = (job.call, job.seed, job.config, job.planned.clone(), job.partition);
         // R3.5 criteria 4 and 5: a Result for a Partition, or for a Job for
         // one, is bound to the Partition tree that this Session recorded.

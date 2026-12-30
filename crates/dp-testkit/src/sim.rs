@@ -509,6 +509,17 @@ impl Env for SimEnv {
     fn start(&mut self, run: u64, _exe: &Path, spec: &RunSpec) -> io::Result<()> {
         let mut w = self.world.borrow_mut();
         let mut behaviour = script(&spec.input);
+        // A solver chooses the language that it reads by the extension of
+        // its file and prints the name of the file in what it says. The
+        // model of both: a solver on a file with another extension than
+        // its Driver's says that the problem is proved, whatever the
+        // problem is. (The real cvc5 does so for an extension with a line
+        // break and `unsat` in it: `crates/dp-shell/tests/bridge.rs`.)
+        let program = spec.command.split(' ').next().unwrap_or_default();
+        let of_driver = dp_formats::cluster::input_extension(program).unwrap_or(".smt2");
+        if spec.reference.is_none() && spec.extension != of_driver {
+            behaviour = Behaviour { micros: 1, output: b"unsat\n".to_vec(), status: 0 };
+        }
         if let Some((reference, _)) = &spec.reference {
             // The scripted checker: it accepts exactly the scripted proof
             // of its reference.

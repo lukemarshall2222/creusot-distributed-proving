@@ -32,6 +32,9 @@ const USAGE: &str = "usage:
           admitted only from Workers of a registry that it signed
       [--allow-options \"OPTION ...\"]   solver options that this Worker
           starts a solver with besides the listed ones of its prover
+      [--extensions \"PROVER=.EXT ...\"]   the extension of the input file of
+          a prover other than Z3, cvc5, CVC4 and Alt-Ergo, whose extensions
+          are fixed
       [--sharing-solvers DIR]   the Sharing_Solvers: a Job that exchanges
           Lemmas runs the solver of its prover from DIR, if it is there
       [--trace FILE]   writes every step of the Worker machine to FILE
@@ -193,6 +196,20 @@ fn run(args: &[String]) -> Result<(), String> {
         sharing: dp_worker::sharing::WORKING,
         sharing_solvers: options.get("--sharing-solvers").map(std::path::PathBuf::from),
         allowed_options: options.get("--allow-options").map(|v| v.split_whitespace().map(String::from).collect()).unwrap_or_default(),
+        extensions: options
+            .get("--extensions")
+            .map(|v| {
+                v.split_whitespace()
+                    .map(|pair| match pair.split_once('=') {
+                        Some((prover, extension)) if dp_formats::cluster::plain_extension(extension) => {
+                            Ok((prover.to_ascii_lowercase(), extension.to_string()))
+                        }
+                        _ => Err(format!("--extensions: {pair:?} is not PROVER=.EXTENSION with a dot and one to eight letters or digits")),
+                    })
+                    .collect::<Result<_, _>>()
+            })
+            .transpose()?
+            .unwrap_or_default(),
     };
     if config.pool.is_some() != config.operator.is_some() {
         return Err("--pool and --operator-key go together".to_string());

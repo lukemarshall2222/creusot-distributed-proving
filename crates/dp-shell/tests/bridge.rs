@@ -210,3 +210,73 @@ fn closing_the_pipe_stops_why3find_without_a_proof_file() {
     assert!(proof_files(&dir).is_empty());
     fs::remove_dir_all(dir).unwrap();
 }
+
+/// Audit item 3 of 2026-12-22. A solver prints the name of its input file
+/// in what it says about it. With a line break and `unsat` in the
+/// extension, the pinned cvc5 prints a line that is `unsat` about a file
+/// that is no problem at all, and the pinned Driver reads that output as a
+/// proof. So no run is started on a file whose name has anything but a
+/// plain extension, and the extension that a Worker gives the input of a
+/// prover by itself is that of the pinned Driver.
+#[test]
+fn no_run_reads_a_file_whose_name_reads_as_an_answer() {
+    use dp_formats::{cluster, dispatch::DriverAnswer};
+    use dp_shell::solver;
+    let Some(why3find) = why3find() else { return };
+    let dir = project("extension");
+    // Every prover of the pinned configuration that this system knows.
+    fs::write(
+        dir.join("why3find.json"),
+        r#"{ "fast": 0.2, "time": 1.0, "depth": 4, "packages": [], "provers": [ "z3", "cvc5", "alt-ergo" ], "tactics": [ "split_vc" ], "drivers": [], "warnoff": [] }"#,
+    )
+    .unwrap();
+    let mut bridge = start(&why3find, &dir);
+    loop {
+        match bridge.poll(Duration::from_secs(60)).unwrap() {
+            Poll::Message(FromWhy3find::Prove { .. }) => break,
+            Poll::Message(_) | Poll::Idle => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    let provers = bridge.provers().unwrap();
+    for p in &provers {
+        assert_eq!(cluster::input_extension(&p.prover), Some(p.extension.as_str()), "{}", p.prover);
+    }
+    for name in ["z3", "cvc5", "alt-ergo"] {
+        assert!(provers.iter().any(|p| p.prover.starts_with(name)), "{name}: {provers:?}");
+    }
+    let cvc5 = provers.iter().find(|p| p.prover.starts_with("cvc5")).expect("cvc5 is a prover of the project");
+    let exe = PathBuf::from(solver::words(&cvc5.command).remove(0));
+    let hostile = "\nunsat\n.smt2";
+    assert!(!cluster::plain_extension(hostile));
+
+    // What the name does to a run that this test starts by itself.
+    let file = dir.join(format!("task{hostile}"));
+    fs::write(&file, "this is no problem\n").unwrap();
+    let out = std::process::Command::new(&exe).arg("--lang=smt2").arg(&file).output().unwrap();
+    let output = [out.stdout, out.stderr].concat();
+    let status = out.status.code().unwrap_or(1) as u32;
+    assert!(output.split(|b| *b == b'\n').any(|line| line == b"unsat"), "{}", String::from_utf8_lossy(&output));
+    assert_eq!(
+        bridge.read_answer(&cvc5.prover, status, &output).unwrap(),
+        DriverAnswer::Valid,
+        "{}",
+        String::from_utf8_lossy(&output)
+    );
+
+    // No run of this system has such a name.
+    for extension in [hostile, "", "smt2", ".", ".smt2/x", "/../x.smt2", ".smt 2", ".abcdefghi", ".smt2\n"] {
+        let refused = solver::start(&exe, &cvc5.command, b"(check-sat)\n", extension, 1_000_000, &dir, "task");
+        assert!(refused.is_err_and(|e| e.kind() == std::io::ErrorKind::InvalidInput), "{extension:?}");
+    }
+    let mut run = solver::start(&exe, &cvc5.command, b"(check-sat)\n", ".smt2", 5_000_000, &dir, "task").unwrap();
+    let done = loop {
+        if let Some(done) = run.poll().unwrap() {
+            break done;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_ne!(bridge.read_answer(&cvc5.prover, done.status.unwrap_or(1), &done.output).unwrap(), DriverAnswer::Valid);
+    drop(bridge);
+    fs::remove_dir_all(dir).unwrap();
+}

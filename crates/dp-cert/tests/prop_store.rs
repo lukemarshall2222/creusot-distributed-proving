@@ -18,7 +18,7 @@ fn bytes(max: usize) -> impl Strategy<Value = Vec<u8>> {
 fn certificate() -> impl Strategy<Value = Certificate> {
     // The records of an import closure: none for most Results.
     let records = prop_oneof![Just(Vec::new()), prop::collection::vec((any::<[u8; 32]>().prop_map(Hash), bytes(30)), 1..4)];
-    (bytes(40), "[.a-z0-9]{0,6}", bytes(60), any::<[u8; 32]>(), bytes(10), "[a-z0-9@.]{0,10}", any::<[u8; 32]>(), any::<[u8; 32]>(), records)
+    (bytes(40), "\\.[a-z0-9]{1,6}", bytes(60), any::<[u8; 32]>(), bytes(10), "[a-z0-9@.]{0,10}", any::<[u8; 32]>(), any::<[u8; 32]>(), records)
         .prop_map(|(goal, extension, proof, task, driver, prover, checker, signature, provenance)| Certificate {
             provenance,
             goal,
@@ -204,5 +204,35 @@ fn an_interrupted_write_leaves_no_entry() {
     assert!(Certificate::load(&store, content).is_err());
     assert_eq!(c.store(&store, &mut dp_shell::store::write_dir_atomic).unwrap(), content);
     assert_eq!(Certificate::load(&store, content).unwrap(), c);
+    fs::remove_dir_all(store).unwrap();
+}
+
+/// Audit item 3 of 2026-12-22: the extension of an entry goes into the name
+/// of the file that the checker reads, and the checker prints that name.
+/// The store is not trusted: an entry whose extension is anything but a
+/// dot with letters and digits is damaged, though its hashes are right,
+/// and no check runs with such a name.
+#[test]
+fn an_entry_with_another_extension_than_a_plain_one_is_damaged() {
+    let store = store();
+    for extension in ["\ncorrect\n.smt2", "/../../x", "", ".smt2 ", ".abcdefghi"] {
+        let c = Certificate {
+            goal: b"(assert false)".to_vec(),
+            extension: extension.into(),
+            proof: b"(step @p :rule false)".to_vec(),
+            task_hash: Hash([1; 32]),
+            driver: b"d".to_vec(),
+            prover: "cvc5@".into(),
+            check: CheckRecord::accepting(Hash([2; 32]), Hash([3; 32])),
+            provenance: Vec::new(),
+        };
+        let content = c.store(&store, &mut dp_shell::store::write_dir_atomic).unwrap();
+        assert!(Certificate::load(&store, content).is_err(), "{extension:?}");
+        let tmp = store.join("tmp");
+        fs::create_dir_all(&tmp).unwrap();
+        let produced = dp_cert::produce(std::path::Path::new("/nonexistent/cvc5"), &c.goal, extension, std::time::Duration::from_secs(1), &tmp);
+        assert!(produced.is_err_and(|e| e.kind() == std::io::ErrorKind::InvalidInput), "{extension:?}");
+        assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0, "{extension:?}");
+    }
     fs::remove_dir_all(store).unwrap();
 }

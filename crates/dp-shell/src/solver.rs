@@ -447,10 +447,21 @@ pub fn start_with(
     tag: &str,
     extra: &Extra,
 ) -> io::Result<Run> {
+    // The name of a file that a solver reads holds nothing that another
+    // party chose but a plain extension: a solver prints that name.
+    let plain = |extension: &str| match dp_formats::cluster::plain_extension(extension) {
+        true => Ok(()),
+        false => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{extension:?} is no extension of an input file: a dot and one to eight letters or digits"),
+        )),
+    };
+    plain(extension)?;
     let input_path = dir.join(format!("{tag}{extension}"));
     fs::write(&input_path, input)?;
     let reference = match extra.reference {
         Some((bytes, extension)) => {
+            plain(extension)?;
             let path = dir.join(format!("{tag}{REFERENCE}{extension}"));
             fs::write(&path, bytes)?;
             Some(path)

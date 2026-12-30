@@ -23,7 +23,7 @@ fn partition() -> impl Strategy<Value = Option<dp_formats::cluster::JobPartition
 }
 
 pub fn job() -> impl Strategy<Value = Job> {
-    (any::<bool>(), s(), s(), any::<[u8; 32]>(), s(), hashes(), any::<[u8; 32]>(), s(), any::<u64>(), (any::<Option<u64>>(), configuration(), sharing(), partition())).prop_map(
+    (any::<bool>(), s(), s(), any::<[u8; 32]>(), s(), hashes(), any::<[u8; 32]>(), "\\.[A-Za-z0-9]{1,8}", any::<u64>(), (any::<Option<u64>>(), configuration(), sharing(), partition())).prop_map(
         |(certify, job_id, goal, goal_hash, prover, binaries, task_hash, extension, micros, (seed, config, sharing, partition))| Job { partition,
             kind: if certify { JobKind::Certify } else { JobKind::Prove },
             job_id,

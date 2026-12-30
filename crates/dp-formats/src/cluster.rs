@@ -183,7 +183,10 @@ pub struct Job {
     pub binaries: Vec<Hash>,
     /// Names the Printed_Goal.
     pub task_hash: Hash,
-    /// Extension of the prover's input file, with its dot.
+    /// Extension of the prover's input file, with its dot, as the
+    /// submitter's Driver has it ([`plain_extension`]). The Worker does not
+    /// name its file by it: it runs the Job only if this is the extension
+    /// that it gives the prover's input itself ([`input_extension`]).
     pub extension: String,
     /// The reference time limit in microseconds.
     pub micros: u64,
@@ -220,6 +223,39 @@ pub struct JobPartition {
 pub fn names_alt_ergo(prover: &str) -> bool {
     let name = prover.split_once('@').map_or(prover, |(name, _)| name);
     name.eq_ignore_ascii_case("alt-ergo")
+}
+
+/// Whether a text is an extension that a file name of this system takes:
+/// a dot and one to eight ASCII letters or digits. A component puts no
+/// other text into the name of a file that a solver or a checker reads. A
+/// solver prints the name of its input in what it says about it, so a
+/// name with a line break could hold a line that reads as an answer
+/// (audit item 3 of 2026-12-22), and one with a `/` names another place.
+pub fn plain_extension(extension: &str) -> bool {
+    extension.strip_prefix('.').is_some_and(|rest| {
+        (1..=8).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric())
+    })
+}
+
+/// The extension of the input file of a prover (`name` or `name@version`)
+/// whose solver this system knows: the one of the pinned Driver of the
+/// prover, by which the solver also chooses the language that it reads.
+/// A Worker gives the input of such a prover this extension and no other,
+/// whatever the Job says, and the Front_End takes a Worker's Result for
+/// such a prover only where its own Driver has this extension: the prover
+/// is a signed field of the Result, so the extension of the run is known
+/// from the Result without a field of its own. `None`: another prover,
+/// whose extension the Worker's operator states.
+pub fn input_extension(prover: &str) -> Option<&'static str> {
+    let name = prover.split_once('@').map_or(prover, |(name, _)| name).to_ascii_lowercase();
+    match name.as_str() {
+        // Alt-Ergo 2.6, whose Driver prints SMT-LIB with polymorphism;
+        // the Drivers of older versions name their files `.ae` or `.why`,
+        // and no Job of such a version goes to a Worker.
+        "alt-ergo" => Some(".psmt2"),
+        "z3" | "cvc5" | "cvc4" => Some(".smt2"),
+        _ => None,
+    }
 }
 
 /// What a Job says for the exchange of Lemmas (R3.1 criteria 1 and 12). The
@@ -315,7 +351,10 @@ impl Job {
                 prover: text(prover)?,
                 binaries: items(binaries)?.iter().map(hash).collect::<Result<_, _>>()?,
                 task_hash: hash(task_hash)?,
-                extension: text(extension)?,
+                extension: match text(extension)? {
+                    e if plain_extension(&e) => e,
+                    _ => return err_at(extension, "extension"),
+                },
                 micros: number(micros)?,
                 seed: optional_number(seed)?,
                 config: Configuration::decode(config)?,

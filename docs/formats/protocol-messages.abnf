@@ -70,7 +70,7 @@ job             = (%s"5:prove" / %s"7:certify")
                   text                 ; the prover
                   "(" *hash ")"        ; the binaries of it that the Lock_File lists
                   hash                 ; the Task_Hash, which names the blob
-                  text                 ; the extension of the prover's input file
+                  extension            ; the extension of the prover's input file
                   number               ; the reference time limit in microseconds
                   optional-number      ; the seed
                   configuration        ; the rest of the Solver_Configuration
@@ -156,6 +156,7 @@ signature       = %s"64:" 64OCTET     ; Ed25519
 hash    = %s"32:" 32OCTET
 number  = atom                        ; its octets are a decimal number below 2^64 without leading zeros
 text    = atom                        ; its octets are UTF-8
+extension = atom                      ; its octets are a dot and one to eight ASCII letters or digits
 bytes   = atom
 atom    = length ":" *OCTET           ; exactly <length> octets follow the colon
 length  = "0" / (%x31-39 *DIGIT)

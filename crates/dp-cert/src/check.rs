@@ -349,6 +349,7 @@ impl Checker {
     /// takes its input as a script, and a script can declare the rule
     /// that it then applies (criterion 19).
     pub fn check_all(&self, goal: &[u8], extension: &str, proof: &[u8], limit: Duration, tmp: &Path) -> io::Result<Checked> {
+        crate::plain(extension)?;
         let entry = checker_entry().map_err(io::Error::other)?;
         let reference = tmp.join(format!("reference{extension}"));
         let certificate = tmp.join("proof.cpc");
