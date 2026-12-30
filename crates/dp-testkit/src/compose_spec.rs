@@ -53,10 +53,11 @@ fn closure(c: &Composition, roots: &[u64]) -> Option<BTreeSet<u64>> {
     Some(set)
 }
 
-fn in_fragment(format: Format, kind: CommandKind, pinned: bool) -> bool {
-    match (format, kind) {
-        (Format::Cpc, CommandKind::Assume | CommandKind::AssumePush) => true,
-        (Format::Cpc, CommandKind::Step | CommandKind::StepPop) => pinned,
+fn in_fragment(format: Format, k: &dp_core::fragment::Command) -> bool {
+    match (format, k.kind) {
+        (Format::Cpc, CommandKind::Assume) => k.closed && !k.nested,
+        (Format::Cpc, CommandKind::AssumePush) => k.closed,
+        (Format::Cpc, CommandKind::Step | CommandKind::StepPop) => k.rule_pinned,
         (Format::Cpc, CommandKind::Other) => false,
     }
 }
@@ -98,7 +99,7 @@ pub fn required(c: &Composition) -> Result<Vec<u64>, &'static str> {
         if !s.parsed {
             return Err("malformed proof");
         }
-        if !s.commands.iter().all(|k| in_fragment(s.format, k.kind, k.rule_pinned)) {
+        if !s.commands.iter().all(|k| in_fragment(s.format, k)) {
             return Err("banned command");
         }
         if lemma && s.format != c.target.format {

@@ -1,6 +1,8 @@
 //! Reading a certificate for the supported-fragment check (R5.2, R5.3
 //! criterion 19): the commands of a CPC proof, and the rules that the
-//! pinned signature declares. `dp_core::fragment::fragment_ok` decides.
+//! pinned signature declares, and for each assumption whether its formula
+//! is closed and whether it stands in a scope.
+//! `dp_core::fragment::fragment_ok` decides.
 //!
 //! The reader is strict, because what it lets through is run by the
 //! checker as a script. A proof is a sequence of parenthesised commands
@@ -11,6 +13,8 @@
 use std::{collections::BTreeSet, fs, io, path::Path};
 
 use dp_core::fragment::{fragment_ok, Command, CommandKind, Format};
+
+use crate::proof::{self, Term};
 
 /// One token of a script.
 #[derive(Debug, PartialEq, Eq)]
@@ -74,14 +78,53 @@ fn tokens(text: &[u8]) -> Option<Vec<Token<'_>>> {
     Some(out)
 }
 
-/// The commands of a proof, with each step's rule looked up in `rules`.
-/// `None` if the text is no sequence of commands.
+/// The term that the tokens of one balanced list are; `None` for a list
+/// that is nested more deeply than a proof is read, and for an atom that
+/// is not UTF-8.
+fn term(tokens: &[Token<'_>]) -> Option<Term> {
+    let mut open: Vec<Vec<Term>> = Vec::new();
+    for token in tokens {
+        let done = match token {
+            Token::Open => {
+                if open.len() + 1 >= proof::MAX_DEPTH {
+                    return None;
+                }
+                open.push(Vec::new());
+                continue;
+            }
+            Token::Close => Term::List(open.pop()?),
+            Token::Atom(atom) => Term::Atom(std::str::from_utf8(atom).ok()?.to_string()),
+        };
+        match open.last_mut() {
+            Some(items) => items.push(done),
+            None => return Some(done),
+        }
+    }
+    None
+}
+
+/// Whether the tokens of an `assume` or `assume-push` command are a name
+/// and a closed formula (`proof::closed`).
+fn assumes_closed(command: &[Token<'_>]) -> bool {
+    match term(command) {
+        Some(Term::List(items)) => items.len() == 3 && proof::closed(&items[2]),
+        _ => false,
+    }
+}
+
+/// The commands of a proof, with each step's rule looked up in `rules`,
+/// and each assumption read: whether its formula is closed, and whether it
+/// stands inside a scope. `None` if the text is no sequence of commands.
 pub fn commands(proof: &[u8], rules: &BTreeSet<String>) -> Option<Vec<Command>> {
     let tokens = tokens(proof)?;
     let mut out = Vec::new();
+    // The scopes that are open: one more after each `assume-push`, one
+    // fewer after each `step-pop`.
+    let mut scopes = 0usize;
     let mut i = 0;
     while i < tokens.len() {
         // A command opens at the top level and has a name.
+        let start = i;
         if tokens[i] != Token::Open {
             return None;
         }
@@ -116,7 +159,15 @@ pub fn commands(proof: &[u8], rules: &BTreeSet<String>) -> Option<Vec<Command>> 
         }
         let rule_pinned =
             named == 1 && rule.and_then(|r| std::str::from_utf8(r).ok()).is_some_and(|r| rules.contains(r));
-        out.push(Command { kind, rule_pinned });
+        let assumption = matches!(kind, CommandKind::Assume | CommandKind::AssumePush);
+        let closed = assumption && assumes_closed(&tokens[start..i]);
+        let nested = scopes > 0;
+        match kind {
+            CommandKind::AssumePush => scopes += 1,
+            CommandKind::StepPop => scopes = scopes.saturating_sub(1),
+            _ => {}
+        }
+        out.push(Command { kind, rule_pinned, closed, nested });
     }
     Some(out)
 }
@@ -176,6 +227,13 @@ pub fn banned(format: Format, proof: &[u8], rules: &BTreeSet<String>) -> Option<
                             ),
                             (CommandKind::Step | CommandKind::StepPop, None) => {
                                 format!("command {} is a `{name}` without a rule", number + 1)
+                            }
+                            (CommandKind::Assume | CommandKind::AssumePush, _) if !commands[number].closed => format!(
+                                "command {} is a `{name}` of a formula that is not closed: a variable that no binder of it binds, or a term that the checker computes",
+                                number + 1
+                            ),
+                            (CommandKind::Assume, _) => {
+                                format!("command {} is an `assume` inside a scope, where the checker does not compare it with the reference", number + 1)
                             }
                             _ => format!("command {} is `{name}`", number + 1),
                         });
@@ -270,7 +328,7 @@ mod tests {
     fn a_proof_of_the_four_commands_with_pinned_rules_is_in_the_fragment() {
         let read = commands(PROOF.as_bytes(), &pinned()).unwrap();
         assert_eq!(read.len(), 5);
-        assert_eq!(read[2], Command { kind: CommandKind::AssumePush, rule_pinned: false });
+        assert_eq!(read[2], Command { kind: CommandKind::AssumePush, rule_pinned: false, closed: true, nested: false });
         assert!(in_fragment(PROOF.as_bytes(), &pinned()));
         // On one line, and with other white space.
         assert!(in_fragment(PROOF.replace('\n', " ").as_bytes(), &pinned()));
@@ -308,6 +366,58 @@ mod tests {
                 assert!(!in_fragment(text.as_bytes(), &pinned()), "{command}");
             }
         }
+    }
+
+    // Found 2026-12-22. The pinned checker says `correct` to each of the
+    // two, for a satisfiable reference (`tests/certs/tamper/`): the first
+    // assumes a free variable in a scope and generalises it with `cong`
+    // under a binder; the second assumes inside a scope, where the checker
+    // does not compare an `assume` with the reference.
+    const FREE_VARIABLE: &str = include_str!("../../../tests/certs/tamper/forged/free-variable.cpc");
+    const NESTED_ASSUME: &str = include_str!("../../../tests/certs/tamper/forged/nested-assume.cpc");
+
+    fn all_rules(proof: &str) -> BTreeSet<String> {
+        proof.split(":rule ").skip(1).map(|r| r.split([' ', ')']).next().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn an_assumption_about_a_free_variable_and_an_assume_inside_a_scope_are_banned() {
+        // Every rule of the two is one of the signature: the rules are not
+        // what keeps them out.
+        let rules = all_rules(&format!("{FREE_VARIABLE}{NESTED_ASSUME}"));
+        assert!(!in_fragment(FREE_VARIABLE.as_bytes(), &rules));
+        assert!(banned(Format::Cpc, FREE_VARIABLE.as_bytes(), &rules).unwrap().starts_with("command 1 is a `assume-push` of a formula that is not closed"));
+        assert!(!in_fragment(NESTED_ASSUME.as_bytes(), &rules));
+        assert!(banned(Format::Cpc, NESTED_ASSUME.as_bytes(), &rules).unwrap().starts_with("command 3 is a `assume` of a formula that is not closed"));
+        // The second with the constant in place of the variable, which is
+        // what this program compared the assumption with: still inside a
+        // scope.
+        let constant = NESTED_ASSUME.replacen("(= (f (@var \"x\" Int)) 0))\n(step @p1", "(= (f x) 0))\n(step @p1", 1);
+        assert_ne!(constant, NESTED_ASSUME);
+        assert!(!in_fragment(constant.as_bytes(), &rules));
+        assert!(banned(Format::Cpc, constant.as_bytes(), &rules).unwrap().starts_with("command 3 is an `assume` inside a scope"));
+        // The same assumptions where they may stand: closed in a scope,
+        // and outside every scope, before one and after it has closed.
+        let read = |text: &str| commands(text.as_bytes(), &pinned()).unwrap();
+        let ok = |text: &str| in_fragment(text.as_bytes(), &pinned());
+        assert!(ok("(assume-push @a (forall (@list (@var \"b\" Bool)) (@var \"b\" Bool)))\n(step-pop @s :rule scope :premises (@a))"));
+        assert!(ok("(assume @a (> x 0))\n(assume-push @b true)\n(step-pop @c :rule scope)\n(assume @d (> x 1))"));
+        assert!(!ok("(assume @a (> x 0))\n(assume-push @b true)\n(assume @d (> x 1))\n(step-pop @c :rule scope)"));
+        // Two scopes, one closed: still inside the other.
+        assert!(!ok("(assume-push @a true)\n(assume-push @b true)\n(step-pop @c :rule scope)\n(assume @d (> x 1))"));
+        assert!(ok("(assume-push @a true)\n(assume-push @b true)\n(step-pop @c :rule scope)\n(step-pop @e :rule scope)\n(assume @d (> x 1))"));
+        let nested: Vec<bool> = read("(assume @a x)\n(assume-push @b true)\n(step @c :rule refl)\n(step-pop @d :rule scope)\n(step @e :rule refl)").iter().map(|c| c.nested).collect();
+        assert_eq!(nested, [false, false, true, true, false]);
+        // An assumption that has not its shape, or is too deep to read, is
+        // not closed.
+        for text in ["(assume @a)", "(assume @a x y)", "(assume-push @a)"] {
+            assert!(!read(text)[0].closed, "{text}");
+        }
+        let deep = format!("(assume @a {}x{})", "(f ".repeat(proof::MAX_DEPTH), ")".repeat(proof::MAX_DEPTH));
+        assert!(!read(&deep)[0].closed);
+        // A step may name a variable: what follows from closed assumptions
+        // holds of every value of it.
+        assert!(ok("(step @p1 (= (@var \"x\" Int) (@var \"x\" Int)) :rule refl :args ((@var \"x\" Int)))"));
     }
 
     #[test]

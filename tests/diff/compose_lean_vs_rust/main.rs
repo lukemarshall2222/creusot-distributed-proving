@@ -35,7 +35,7 @@ fn skeleton(open: &[u64]) -> Skeleton {
     Skeleton {
         parsed: true,
         format: Format::Cpc,
-        commands: vec![ProofCommand { kind: CommandKind::Step, rule_pinned: true }],
+        commands: vec![ProofCommand { kind: CommandKind::Step, rule_pinned: true, closed: false, nested: false }],
         open: open.to_vec(),
     }
 }

@@ -15,7 +15,10 @@
 //! list), never a guess: a certificate that assumes such an Assertion
 //! fails this check, and its Result stays unchecked. The check can
 //! therefore refuse a good certificate. It cannot accept a bad one by
-//! itself, and it does not replace the checker's check.
+//! itself, and it does not replace the checker's check. The checker makes
+//! that check for an `assume` outside every scope only, which is why an
+//! `assume` inside a scope is outside the supported fragment
+//! (`dp_core::fragment`).
 
 use std::collections::{BTreeMap, BTreeSet};
 

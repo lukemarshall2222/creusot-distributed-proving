@@ -569,7 +569,7 @@ Pure definitions of R5.1: `needs_cert`; `import_closure` (used-Lemma edges from 
 
 **Printing (dp-cert).** From the plan, dp-cert prints one certificate: the hint instantiation steps; each Lemma sub-proof as an `assume-push` of ¬L, the Lemma proof body with its step names prefixed by a per-sub-proof namespace, a `step-pop` with the scope rule giving the implication, and a contradiction or double-negation step that concludes L (R5.2 criterion 20); for a partitioned Goal_Version, one scope per leaf over its Partition_Assumptions concluding the negated cube, and the case analysis; then the target proof, in which each matched `assume` of an import becomes a reference to its justification. Formulas use the symbols that `print_local(B)` declares (R5.2 criterion 8). The certificate container records `print_local(B)` byte for byte and its Task_Hash (R5.2 criterion 9). The certificate declares no symbol of `print_local(B)`: Ethos takes the symbols from the reference file, and it rejects every assumption of a proof that declares them again.
 
-**Supported fragment.** `fragment_ok` accepts exactly the allow-lists of R5.2 with rule names in the Lock_File-pinned CPC signature. Everything else is banned, including the commands that change what Ethos checks: `declare-rule`, `program`, `declare-oracle-fun`, `include`, `reference`, `reset` (which drops reference checking), `exit` (which ends checking early), `set-option` and `define`. If cvc5 cannot print proofs without `define` (AS-36), those Results stay unchecked until the fragment is changed in `requirements.md`.
+**Supported fragment.** `fragment_ok` accepts exactly the allow-lists of R5.2 with rule names in the Lock_File-pinned CPC signature, assumptions of closed formulas only, and `assume` only outside every scope. dp-cert reads each assumption for it (`proof::closed`, and the count of open scopes in `fragment::commands`); a formula that it cannot read as closed is not closed. When formulas are matched, a variable `(@var "x" T)` is the name `x` of a print only in the body of its own binder. Everything else is banned, including the commands that change what Ethos checks: `declare-rule`, `program`, `declare-oracle-fun`, `include`, `reference`, `reset` (which drops reference checking), `exit` (which ends checking early), `set-option` and `define`. If cvc5 cannot print proofs without `define` (AS-36), those Results stay unchecked until the fragment is changed in `requirements.md`.
 
 - **Verification.** A1 Lean `compose_sound` (`ci/lean`), `compose_partition_sound` (`ci/lean-partition`); A1 Creusot contracts on `compose_plan` and `fragment_ok` (`ci/creusot`); A3 the Certificate_Checker run (`ci/certs`, `ci/canaries`); A4 per the Verification subsection of R5.2.
 
@@ -1300,9 +1300,9 @@ Requirement IDs: R5.2, R3.2.
 
 ### Property 25: Certificates stay inside the supported fragment
 
-*For any* command list c of a CPC proof: `fragment_ok(c)` holds exactly when every command is in the allow-list and every rule name is in the pinned rule set; every certificate passed to a checker satisfies `fragment_ok`; and a received proof with a banned command aborts composition.
+*For any* command list c of a CPC proof: `fragment_ok(c)` holds exactly when every command is in the allow-list, every rule name is in the pinned rule set, every assumption has a closed formula and no `assume` stands inside a scope; every certificate passed to a checker satisfies `fragment_ok`; and a received proof with a banned command aborts composition.
 
-Covers P5.2.11. Verification: A1 Creusot on `crates/dp-core/src/fragment.rs`; A4 `prop_fragment.rs`, one certificate canary per banned command.
+Covers P5.2.11. Verification: A1 Creusot on `crates/dp-core/src/fragment.rs`; A4 `prop_fragment.rs`, one certificate canary per banned command and one per assumption that the checker lets generalise, `tests/certs/tamper/` with the two forged certificates of 2026-12-22.
 
 Requirement IDs: R5.2, R5.3.
 

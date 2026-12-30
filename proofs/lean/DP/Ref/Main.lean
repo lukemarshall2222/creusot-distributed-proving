@@ -20,7 +20,7 @@ arguments as atoms. A fact is the atom `0` or `1`.
                              the arguments of `compose_plan` (P5.2.8), with
                              lists as lists: T a skeleton
                              `(parsed format (commands) (open))`, a command
-                             `(kind pinned)`; P Lemma proofs
+                             `(kind pinned closed nested)`; P Lemma proofs
                              `(lemma negation skeleton)`; I the import
                              list; E elements
                              `(id kind text (deps) (used) (names))`; L and A
@@ -193,13 +193,13 @@ def numbers : Sexp → Option (List Nat)
   | .atom _ => none
 
 def commandOf : Sexp → Option Cmd
-  | .list [.atom k, .atom p] => do
+  | .list [.atom k, .atom p, .atom c, .atom n] => do
     let kind ← match k with
       | "assume" => some CmdKind.assume | "step" => some CmdKind.step
       | "assume-push" => some CmdKind.assumePush | "step-pop" => some CmdKind.stepPop
       | "other" => some CmdKind.other
       | _ => none
-    pure { kind := kind, pinned := (← bit p) }
+    pure { kind := kind, pinned := (← bit p), closed := (← bit c), nested := (← bit n) }
   | _ => none
 
 def skeletonOf : Sexp → Option Skeleton

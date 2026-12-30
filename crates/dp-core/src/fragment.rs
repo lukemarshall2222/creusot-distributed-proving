@@ -8,8 +8,18 @@
 //! if every command of it is one of the proof commands of its format, and
 //! every step names a rule of the pinned signature.
 //!
-//! The shell reads the commands of a proof and looks each rule up in the
-//! pinned signature files; this module decides.
+//! An assumption can change what the checker accepts as well. The rules of
+//! the pinned signature generalise over a variable without asking whether
+//! an open assumption speaks of it, so a proof that assumes something of a
+//! free variable derives it of everything, and with that false from
+//! nothing. And the checker compares an `assume` with the reference only
+//! outside every scope; inside one it takes any formula. So an assumption
+//! is in the fragment only if its formula has no free variable, and an
+//! `assume` only if it stands in no scope (both found 2026-12-22; R5.3
+//! criterion 19).
+//!
+//! The shell reads the commands of a proof, looks each rule up in the
+//! pinned signature files and reads each assumption; this module decides.
 
 use creusot_std::prelude::{Clone, DeepModel, PartialEq, *};
 
@@ -42,17 +52,24 @@ pub struct Command {
     /// The command names a rule, and the pinned signature of the format
     /// has a rule of that name. Read for the kinds of step only.
     pub rule_pinned: bool,
+    /// The formula of the command has no free variable, and nothing that
+    /// the checker computes a term from. Read for the assumptions only.
+    pub closed: bool,
+    /// The command stands inside a scope that an `assume-push` opened and
+    /// no `step-pop` has closed. Read for `assume` only.
+    pub nested: bool,
 }
 
 /// A command of the supported fragment of a format (R5.2): for CPC
-/// `assume`, `assume-push`, and `step` and `step-pop` with a pinned rule.
+/// `assume` of a closed formula outside every scope, `assume-push` of a
+/// closed formula, and `step` and `step-pop` with a pinned rule.
 #[logic(open)]
 pub fn allowed(format: Format, c: Command) -> bool {
     pearlite! {
         match format {
             Format::Cpc => match c.kind {
-                CommandKind::Assume => true,
-                CommandKind::AssumePush => true,
+                CommandKind::Assume => c.closed && !c.nested,
+                CommandKind::AssumePush => c.closed,
                 CommandKind::Step => c.rule_pinned,
                 CommandKind::StepPop => c.rule_pinned,
                 CommandKind::Other => false,
@@ -66,7 +83,8 @@ pub fn allowed(format: Format, c: Command) -> bool {
 pub fn command_ok(format: Format, c: Command) -> bool {
     match format {
         Format::Cpc => match c.kind {
-            CommandKind::Assume | CommandKind::AssumePush => true,
+            CommandKind::Assume => c.closed && !c.nested,
+            CommandKind::AssumePush => c.closed,
             CommandKind::Step | CommandKind::StepPop => c.rule_pinned,
             CommandKind::Other => false,
         },

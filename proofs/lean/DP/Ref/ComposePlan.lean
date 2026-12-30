@@ -20,17 +20,21 @@ inductive CmdKind where
   | assume | step | assumePush | stepPop | other
   deriving DecidableEq
 
-/-- A command of a received proof: what it is, and whether the rule that
-it names is pinned. -/
+/-- A command of a received proof: what it is, whether the rule that it
+names is pinned, and for an assumption whether its formula is closed and
+whether it stands inside a scope. -/
 structure Cmd where
   kind : CmdKind
   pinned : Bool
+  closed : Bool
+  nested : Bool
 
 /-- The supported fragment of a format (R5.2). -/
 def allowedCmd : PFormat → Cmd → Bool
   | .cpc, c =>
     match c.kind with
-    | .assume | .assumePush => true
+    | .assume => c.closed && !c.nested
+    | .assumePush => c.closed
     | .step | .stepPop => c.pinned
     | .other => false
 

@@ -82,7 +82,7 @@ fn skeleton(open: &[u64]) -> Skeleton {
     Skeleton {
         parsed: true,
         format: Format::Cpc,
-        commands: vec![Command { kind: CommandKind::Step, rule_pinned: true }],
+        commands: vec![Command { kind: CommandKind::Step, rule_pinned: true, closed: false, nested: false }],
         open: open.to_vec(),
     }
 }
@@ -157,7 +157,15 @@ fn each_reason_by_hand() {
         change(&mut c);
         c.plan()
     };
-    let banned = Command { kind: CommandKind::Other, rule_pinned: true };
+    let banned = Command { kind: CommandKind::Other, rule_pinned: true, closed: true, nested: false };
+    // An assumption of a formula with a free variable, and an `assume`
+    // inside a scope: each is outside the fragment as well.
+    let open = Command { kind: CommandKind::AssumePush, rule_pinned: false, closed: false, nested: false };
+    let inside = Command { kind: CommandKind::Assume, rule_pinned: false, closed: true, nested: true };
+    for unsound in [open, inside] {
+        assert_eq!(with(&|c| c.target.commands.push(unsound)), Err(Abort::BannedCommand));
+        assert_eq!(with(&|c| c.proofs[0].proof.commands.push(unsound)), Err(Abort::BannedCommand));
+    }
     // Step 1: the target proof and every Lemma proof, used or not.
     assert_eq!(with(&|c| c.target.parsed = false), Err(Abort::MalformedProof));
     assert_eq!(with(&|c| c.proofs[0].proof.parsed = false), Err(Abort::MalformedProof));

@@ -145,6 +145,90 @@ fn a_proof_that_declares_its_own_rule_is_not_given_to_the_checker() {
     std::fs::remove_dir_all(&t.tmp).unwrap();
 }
 
+// P-ID: P5.2.11, P5.3.1
+//
+// R5.3 criterion 19. Two more proofs of false to which the pinned checker
+// says `correct` for a satisfiable reference, each with no command and no
+// rule but those of the fragment (found 2026-12-22).
+//
+// The first assumes a free variable `b` in a scope and generalises what
+// follows from it with `cong` under a binder of `b`: the rules of the
+// signature do not ask whether an open assumption speaks of the variable.
+// It has no `assume` at all, so it passes for every reference.
+//
+// The second has an `assume` inside a scope. The checker compares an
+// `assume` with the reference only outside every scope; and this program
+// compared the assumption about the variable `x` with the Assertion about
+// the constant `x`, and found them the same.
+//
+// A certificate with an assumption of a formula that is not closed, or
+// with an `assume` inside a scope, is therefore outside the supported
+// fragment and is not run.
+#[test]
+fn a_proof_that_generalises_an_assumption_is_not_given_to_the_checker() {
+    let Some(t) = tools("generalise") else { return };
+    let rules = t.checker.rules().unwrap();
+    for (what, reference, forged) in [
+        ("a free variable in a scope", include_str!("forged/free-variable.smt2"), include_str!("forged/free-variable.cpc")),
+        ("an `assume` inside a scope", include_str!("forged/nested-assume.smt2"), include_str!("forged/nested-assume.cpc")),
+    ] {
+        // The reference is satisfiable: the producer says so.
+        let reference_file = t.tmp.join("alone.smt2");
+        let proof_file = t.tmp.join("alone.cpc");
+        std::fs::write(&reference_file, reference).unwrap();
+        std::fs::write(&proof_file, forged).unwrap();
+        let solved = std::process::Command::new(&t.cvc5).arg(&reference_file).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&solved.stdout).trim(), "sat", "{what}");
+        // The checker alone, with the options of a check.
+        let alone = std::process::Command::new(&t.checker.ethos)
+            .arg(format!("--include={}", t.checker.signature.join("Cpc.eo").display()))
+            .arg(format!("--reference={}", reference_file.display()))
+            .arg("--require-proof-of-false")
+            .arg(&proof_file)
+            .output()
+            .unwrap();
+        assert!(
+            dp_cert::accepted(alone.status.code().map(|c| c as u32), &alone.stdout),
+            "the pinned checker no longer accepts a proof with {what}; the screen is still required by R5.3"
+        );
+        // Every rule of it is pinned, and no step is taken on trust: it
+        // is the assumption that keeps it out.
+        for rule in forged.split(":rule ").skip(1).map(|r| r.split([' ', ')']).next().unwrap()) {
+            assert!(rules.contains(rule), "{rule}");
+        }
+        assert!(!has_trusted_step(forged.as_bytes()));
+        assert!(!dp_cert::fragment::in_fragment(forged.as_bytes(), &rules), "{what}");
+        let said = dp_cert::fragment::banned(dp_core::fragment::Format::Cpc, forged.as_bytes(), &rules).unwrap();
+        assert!(said.contains("of a formula that is not closed"), "{said}");
+        // With the screen the checker is not started, for this reference
+        // and for any other.
+        let checked = t.checker.check_all(reference.as_bytes(), ".smt2", forged.as_bytes(), LIMIT, &t.tmp).unwrap();
+        assert!(!checked.in_fragment && checked.run.is_none() && !checked.certifies(), "{what}: {checked:?}");
+        assert!(!check(&t, PROBLEM, forged.as_bytes()), "{what}");
+    }
+    // The second with the constant where the variable stood, which is what
+    // this program took the assumption for: it is an `assume` inside a
+    // scope, and stays out for that alone.
+    let constant = include_str!("forged/nested-assume.cpc").replacen("(assume @a2 (= (f (@var \"x\" Int)) 0))", "(assume @a2 (= (f x) 0))", 1);
+    assert!(constant.contains("(assume @a2 (= (f x) 0))"));
+    let said = dp_cert::fragment::banned(dp_core::fragment::Format::Cpc, constant.as_bytes(), &rules).unwrap();
+    assert!(said.contains("inside a scope"), "{said}");
+    assert!(!check(&t, include_str!("forged/nested-assume.smt2"), constant.as_bytes()));
+    // The assumption of the second outside the scope: the checker itself
+    // refuses it, because the reference asserts it of the constant.
+    let outside = include_str!("forged/nested-assume.cpc")
+        .replacen("(assume-push @s true)\n", "", 1)
+        .replacen("(step-pop @p8 :rule scope :premises (@p7))\n", "", 1);
+    let checked =
+        t.checker.check_all(include_str!("forged/nested-assume.smt2").as_bytes(), ".smt2", outside.as_bytes(), LIMIT, &t.tmp).unwrap();
+    assert!(!checked.certifies(), "{checked:?}");
+    // The honest proof has neither, and is accepted as before.
+    let honest = proof(&t);
+    assert!(dp_cert::fragment::in_fragment(&honest, &rules), "{}", String::from_utf8_lossy(&honest));
+    assert!(check(&t, PROBLEM, &honest));
+    std::fs::remove_dir_all(&t.tmp).unwrap();
+}
+
 // P-ID: P5.3.4, P5.3.1
 //
 // R5.3 criterion 8 (input binding). A certificate records its input

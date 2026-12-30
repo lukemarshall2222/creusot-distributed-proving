@@ -295,7 +295,7 @@ fn a_cycle_has_no_plan_and_an_unused_negation_is_discharged() {
     let skeleton = |open: &[u64]| Skeleton {
         parsed: true,
         format: Format::Cpc,
-        commands: vec![Command { kind: CommandKind::Step, rule_pinned: true }],
+        commands: vec![Command { kind: CommandKind::Step, rule_pinned: true, closed: false, nested: false }],
         open: open.to_vec(),
     };
     let lemma = |id: u64, used: &[u64]| Element { id, kind: Kind::Lemma, text: 100 + id, deps: vec![1], used: used.to_vec(), names: vec![] };

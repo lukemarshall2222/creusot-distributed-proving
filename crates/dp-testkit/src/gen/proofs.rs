@@ -26,21 +26,28 @@ pub const KINDS: [CommandKind; 5] = [
 
 /// Any command.
 pub fn arb_command() -> impl Strategy<Value = Command> {
-    (prop::sample::select(KINDS.to_vec()), any::<bool>()).prop_map(|(kind, rule_pinned)| Command { kind, rule_pinned })
+    (prop::sample::select(KINDS.to_vec()), any::<bool>(), any::<bool>(), any::<bool>())
+        .prop_map(|(kind, rule_pinned, closed, nested)| Command { kind, rule_pinned, closed, nested })
 }
 
 /// The commands of a proof: in the fragment, or with one banned command
 /// when `banned`.
 fn commands(banned: bool) -> impl Strategy<Value = Vec<Command>> {
     let good: Vec<Command> = vec![
-        Command { kind: CommandKind::Assume, rule_pinned: false },
-        Command { kind: CommandKind::AssumePush, rule_pinned: false },
-        Command { kind: CommandKind::Step, rule_pinned: true },
-        Command { kind: CommandKind::StepPop, rule_pinned: true },
+        Command { kind: CommandKind::Assume, rule_pinned: false, closed: true, nested: false },
+        Command { kind: CommandKind::AssumePush, rule_pinned: false, closed: true, nested: false },
+        Command { kind: CommandKind::AssumePush, rule_pinned: false, closed: true, nested: true },
+        Command { kind: CommandKind::Step, rule_pinned: true, closed: false, nested: true },
+        Command { kind: CommandKind::StepPop, rule_pinned: true, closed: false, nested: true },
     ];
     let bad = prop_oneof![
-        Just(Command { kind: CommandKind::Other, rule_pinned: true }),
-        Just(Command { kind: CommandKind::Step, rule_pinned: false }),
+        Just(Command { kind: CommandKind::Other, rule_pinned: true, closed: true, nested: false }),
+        Just(Command { kind: CommandKind::Step, rule_pinned: false, closed: true, nested: false }),
+        // An assumption of a formula that is not closed, and an `assume`
+        // inside a scope.
+        Just(Command { kind: CommandKind::Assume, rule_pinned: true, closed: false, nested: false }),
+        Just(Command { kind: CommandKind::AssumePush, rule_pinned: true, closed: false, nested: false }),
+        Just(Command { kind: CommandKind::Assume, rule_pinned: true, closed: true, nested: true }),
     ];
     (prop::collection::vec(prop::sample::select(good), 1..6), bad, any::<prop::sample::Index>()).prop_map(
         move |(mut commands, bad, at)| {
@@ -236,7 +243,12 @@ fn skeleton_request(s: &Skeleton) -> Sexp {
     Sexp::list([
         number(u64::from(s.parsed)),
         Sexp::atom(format_name(s.format)),
-        Sexp::list(s.commands.iter().map(|c| Sexp::list([Sexp::atom(kind(c.kind)), number(u64::from(c.rule_pinned))]))),
+        Sexp::list(s.commands.iter().map(|c| Sexp::list([
+            Sexp::atom(kind(c.kind)),
+            number(u64::from(c.rule_pinned)),
+            number(u64::from(c.closed)),
+            number(u64::from(c.nested)),
+        ]))),
         numbers(&s.open),
     ])
 }

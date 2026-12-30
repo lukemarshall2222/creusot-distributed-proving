@@ -8,7 +8,9 @@
 ;
 ; Which rules a step may name is no matter of this grammar: the
 ; supported-fragment check (`dp_core::fragment::fragment_ok`) asks for a
-; rule of the pinned CPC signature.
+; rule of the pinned CPC signature. It also asks that the term of an
+; assumption is a closed formula, and that an `assume` stands outside
+; every scope that an `assume-push` opened and no `step-pop` has closed.
 
 proof       = ws *(command ws)
 

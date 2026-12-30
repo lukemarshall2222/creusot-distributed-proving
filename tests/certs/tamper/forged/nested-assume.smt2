@@ -1,0 +1,6 @@
+(set-logic ALL)
+(declare-fun f (Int) Int)
+(declare-const x Int)
+(assert (= (f x) 0))
+(assert (not (= (f 1) 0)))
+(check-sat)

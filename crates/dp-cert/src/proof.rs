@@ -468,35 +468,177 @@ fn variable(term: &Term) -> Option<(String, &Term)> {
 
 const BINDERS: [&str; 3] = ["forall", "exists", "lambda"];
 
+/// The text of a symbol without the bars of a quoted symbol.
+fn unquoted(a: &str) -> &str {
+    a.strip_prefix('|').and_then(|a| a.strip_suffix('|')).unwrap_or(a)
+}
+
+/// The variables of a binder that a CPC proof writes with a list:
+/// `(forall (@list (@var "x" T) …) body)`. Each with its name and the
+/// whole term, which is what the checker knows a variable by: its name
+/// and its sort. `None` for any other term, for a list with something
+/// that is no variable in it, and for one that has a name twice.
+fn bound_list(items: &[Term]) -> Option<Vec<(String, &Term)>> {
+    let [Term::Atom(binder), Term::List(list), _] = items else { return None };
+    if !BINDERS.contains(&binder.as_str()) || list.first().and_then(Term::as_atom) != Some("@list") {
+        return None;
+    }
+    let mut out: Vec<(String, &Term)> = Vec::new();
+    for v in &list[1..] {
+        let (name, _) = variable(v)?;
+        if out.iter().any(|(other, _)| *other == name) {
+            return None;
+        }
+        out.push((name, v));
+    }
+    Some(out)
+}
+
+/// The names that a binder in the syntax of a print binds:
+/// `(forall ((x T) …) body)`. The checker reads that syntax too.
+fn bound_pairs(items: &[Term]) -> Option<Vec<String>> {
+    let [Term::Atom(binder), Term::List(pairs), _] = items else { return None };
+    if !BINDERS.contains(&binder.as_str()) {
+        return None;
+    }
+    pairs
+        .iter()
+        .map(|p| match p {
+            Term::List(p) if p.len() == 2 => p[0].as_atom().map(symbol_of),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the variable `term`, of the name `name`, is the one that the
+/// innermost binder of that name binds.
+fn is_bound(bound: &[(String, Option<&Term>)], name: &str, term: &Term) -> bool {
+    bound.iter().rev().find(|(n, _)| n == name).is_some_and(|(_, v)| *v == Some(term))
+}
+
+/// Whether a formula has no free variable, and nothing that the checker
+/// computes a term from (R5.3 criterion 19; `dp_core::fragment`).
+///
+/// A variable is `(@var "x" T)`; the checker knows it by its name and its
+/// sort. It is bound where it stands in the body of a `forall`, `exists`
+/// or `lambda` whose `@list` has the same term; anywhere else it counts as
+/// free. The word `@var` in any other place, a `@list` of a binder with
+/// something else than variables in it, and every symbol that starts with
+/// `eo::` or `$` (the checker's own operators and the programs of the
+/// signature, which make terms when the proof is read) make a formula one
+/// that is not closed. The answer errs on that side only: a formula that
+/// is closed in fact may be refused, and then its Result stays unchecked.
+pub fn closed(term: &Term) -> bool {
+    fn go<'a>(term: &'a Term, bound: &mut Vec<&'a Term>) -> bool {
+        match term {
+            Term::Atom(a) => {
+                let a = unquoted(a);
+                a != "@var" && !a.starts_with("eo::") && !a.starts_with('$')
+            }
+            Term::List(items) => {
+                if items.first().and_then(Term::as_atom).map(unquoted) == Some("@var") {
+                    return match variable(term) {
+                        Some((_, sort)) => bound.contains(&term) && go(sort, bound),
+                        None => false,
+                    };
+                }
+                // A binder with a list that is not one of variables.
+                if let [Term::Atom(binder), Term::List(list), _] = items.as_slice() {
+                    if BINDERS.contains(&binder.as_str())
+                        && list.first().and_then(Term::as_atom).map(unquoted) == Some("@list")
+                        && bound_list(items).is_none()
+                    {
+                        return false;
+                    }
+                }
+                if let Some(variables) = bound_list(items) {
+                    // The sorts are read outside the binder.
+                    if !variables.iter().all(|(_, v)| variable(v).is_some_and(|(_, sort)| go(sort, bound))) {
+                        return false;
+                    }
+                    let before = bound.len();
+                    bound.extend(variables.into_iter().map(|(_, v)| v));
+                    let body = go(&items[2], bound);
+                    bound.truncate(before);
+                    return body;
+                }
+                items.iter().all(|t| go(t, bound))
+            }
+        }
+    }
+    go(term, &mut Vec::new())
+}
+
 /// The term in the form in which formulas are compared (R5.2, match): a
 /// CPC proof writes a bound variable as `(@var "x" T)` and a list of them
 /// as `(@list …)`, where the print of a Goal has `x` and `((x T))`; and a
 /// quoted symbol that needs no quotes is the symbol.
+///
+/// A variable is the name only where its binder binds it. A free
+/// `(@var "x" T)` stays as it is written, so that it is not the constant
+/// `x` of a print. And under a binder of `x`, a bare `x` in a proof is the
+/// constant, which a print cannot name there: it becomes `;x`, which no
+/// term of a print is.
 pub fn normal(term: &Term) -> Term {
-    match term {
-        Term::Atom(a) => {
-            match a.strip_prefix('|').and_then(|a| a.strip_suffix('|')) {
-                Some(inner) => Term::Atom(symbol(inner)),
-                None => term.clone(),
-            }
-        }
-        Term::List(items) => {
-            if let Some((name, _)) = variable(term) {
-                return Term::Atom(name);
-            }
-            if let [Term::Atom(binder), Term::List(bound), body] = items.as_slice() {
-                if BINDERS.contains(&binder.as_str()) && bound.first().and_then(Term::as_atom) == Some("@list") {
-                    let pairs: Option<Vec<Term>> = bound[1..]
-                        .iter()
-                        .map(|v| variable(v).map(|(name, sort)| Term::list([Term::Atom(name), normal(sort)])))
-                        .collect();
-                    if let Some(pairs) = pairs {
-                        return Term::list([Term::atom(binder.clone()), Term::List(pairs), normal(body)]);
-                    }
+    fn go<'a>(term: &'a Term, bound: &mut Vec<(String, Option<&'a Term>)>) -> Term {
+        match term {
+            Term::Atom(a) => {
+                let name = symbol_of(a);
+                // The innermost binder of the name is one of a proof.
+                if bound.iter().rev().find(|(n, _)| *n == name).is_some_and(|(_, v)| v.is_some()) {
+                    return Term::Atom(format!(";{name}"));
                 }
+                Term::Atom(name)
             }
-            Term::List(items.iter().map(normal).collect())
+            Term::List(items) => {
+                if let Some((name, _)) = variable(term) {
+                    if is_bound(bound, &name, term) {
+                        return Term::Atom(name);
+                    }
+                    return Term::List(items.iter().map(|t| go(t, bound)).collect());
+                }
+                if let Some(variables) = bound_list(items) {
+                    let pairs: Vec<Term> = variables
+                        .iter()
+                        .map(|(name, v)| {
+                            let sort = variable(v).map_or_else(|| Term::List(Vec::new()), |(_, sort)| go(sort, bound));
+                            Term::list([Term::Atom(name.clone()), sort])
+                        })
+                        .collect();
+                    let before = bound.len();
+                    bound.extend(variables.into_iter().map(|(name, v)| (name, Some(v))));
+                    let body = go(&items[2], bound);
+                    bound.truncate(before);
+                    return Term::list([items[0].clone(), Term::List(pairs), body]);
+                }
+                if let Some(names) = bound_pairs(items) {
+                    let Term::List(pairs) = &items[1] else { unreachable!("bound_pairs read a list") };
+                    let pairs: Vec<Term> = pairs
+                        .iter()
+                        .map(|p| match p {
+                            Term::List(p) => Term::list([Term::Atom(symbol_of(p[0].as_atom().unwrap_or_default())), go(&p[1], bound)]),
+                            Term::Atom(_) => p.clone(),
+                        })
+                        .collect();
+                    let before = bound.len();
+                    bound.extend(names.into_iter().map(|name| (name, None)));
+                    let body = go(&items[2], bound);
+                    bound.truncate(before);
+                    return Term::list([items[0].clone(), Term::List(pairs), body]);
+                }
+                Term::List(items.iter().map(|t| go(t, bound)).collect())
+            }
         }
+    }
+    go(term, &mut Vec::new())
+}
+
+/// An atom as it is compared: a quoted symbol that needs no quotes is the
+/// symbol.
+fn symbol_of(a: &str) -> String {
+    match a.strip_prefix('|').and_then(|a| a.strip_suffix('|')) {
+        Some(inner) => symbol(inner),
+        None => a.to_string(),
     }
 }
 
@@ -505,7 +647,7 @@ pub fn normal(term: &Term) -> Term {
 pub fn in_cpc(term: &Term) -> Term {
     fn go(term: &Term, bound: &mut Vec<(String, Term)>) -> Term {
         match term {
-            Term::Atom(a) => match bound.iter().rev().find(|(name, _)| name == a) {
+            Term::Atom(a) => match bound.iter().rev().find(|(name, _)| name == unquoted(a)) {
                 Some((name, sort)) => Term::list([Term::atom("@var"), Term::Atom(format!("\"{name}\"")), sort.clone()]),
                 None => term.clone(),
             },
@@ -617,7 +759,8 @@ impl Proof {
 /// not parsed. A text with a command outside the fragment is parsed and
 /// has that command, so that the plan aborts for the reason banned
 /// command; a command of the fragment that has not its shape makes the
-/// text one that is not parsed.
+/// text one that is not parsed. An assumption that has not its shape is
+/// one whose formula is not read as closed, and so a banned command.
 pub fn skeleton(format: Format, text: &[u8], rules: &BTreeSet<String>, limit: usize, keys: &mut Keys) -> (Skeleton, Option<Proof>) {
     let unread = || Skeleton { parsed: false, format, commands: Vec::new(), open: Vec::new() };
     if text.len() > limit {
@@ -721,6 +864,101 @@ mod tests {
         assert_ne!(keys.of(&proof), keys.of(&term("x")));
     }
 
+    // Found 2026-12-22: a variable was the name wherever it stood, so that
+    // an assumption about the variable `x` passed for the Assertion about
+    // the constant `x`.
+    #[test]
+    fn a_variable_is_its_name_only_where_its_binder_binds_it() {
+        // Free: not the constant.
+        assert_ne!(key(&term("(= (f (@var \"x\" Int)) 0)")), key(&term("(= (f x) 0)")));
+        assert_eq!(normal(&term("(= (f (@var \"x\" Int)) 0)")).print(), "(= (f (@var \"x\" Int)) 0)");
+        // Bound by a binder of another sort, or of another name: free.
+        let other_sort = term("(forall (@list (@var \"x\" Bool)) (= (f (@var \"x\" Int)) 0))");
+        assert_ne!(key(&other_sort), key(&term("(forall ((x Bool)) (= (f x) 0))")));
+        let other_name = term("(forall (@list (@var \"y\" Int)) (= (f (@var \"x\" Int)) 0))");
+        assert_ne!(key(&other_name), key(&term("(forall ((y Int)) (= (f x) 0))")));
+        // After its binder has ended: free.
+        let after = term("(and (forall (@list (@var \"x\" Int)) (p (@var \"x\" Int))) (p (@var \"x\" Int)))");
+        assert_ne!(key(&after), key(&term("(and (forall ((x Int)) (p x)) (p x))")));
+        // Under a binder of `x`, a bare `x` of a proof is the constant,
+        // which the print cannot name there.
+        let constant = term("(exists (@list (@var \"x\" Int)) (p x))");
+        assert_ne!(key(&constant), key(&term("(exists ((x Int)) (p x))")));
+        assert_ne!(key(&term("(exists (@list (@var \"x\" Int)) (p |x|))")), key(&term("(exists ((x Int)) (p x))")));
+        // An inner binder of the same name and another sort hides the outer
+        // variable in a print, and not in a proof.
+        let hidden = term("(forall (@list (@var \"x\" Int)) (exists (@list (@var \"x\" Bool)) (p (@var \"x\" Int))))");
+        assert_ne!(key(&hidden), key(&term("(forall ((x Int)) (exists ((x Bool)) (p x)))")));
+        // A list with a name twice, or with something that is no variable.
+        assert_ne!(
+            key(&term("(forall (@list (@var \"x\" Int) (@var \"x\" Bool)) (p (@var \"x\" Int)))")),
+            key(&term("(forall ((x Int) (x Bool)) (p x))"))
+        );
+        assert_ne!(key(&term("(forall (@list x) (p x))")), key(&term("(forall ((x Int)) (p x))")));
+        // What is bound is still compared as before, nested and shadowed.
+        for (proof, print) in [
+            ("(forall (@list (@var \"x\" Int)) (exists (@list (@var \"y\" Int)) (< (@var \"x\" Int) (@var \"y\" Int))))", "(forall ((x Int)) (exists ((y Int)) (< x y)))"),
+            ("(forall (@list (@var \"x\" Int)) (exists (@list (@var \"x\" Int)) (p (@var \"x\" Int))))", "(forall ((x Int)) (exists ((x Int)) (p x)))"),
+            ("(and x (forall (@list (@var \"x\" Int)) (p (@var \"x\" Int))))", "(and x (forall ((x Int)) (p x)))"),
+            ("(lambda (@list (@var \"a b\" (Array Int Int))) (select (@var \"a b\" (Array Int Int)) 0))", "(lambda ((|a b| (Array Int Int))) (select |a b| 0))"),
+        ] {
+            assert_eq!(key(&term(proof)), key(&term(print)), "{proof}");
+            assert_eq!(in_cpc(&term(print)), term(proof), "{print}");
+        }
+    }
+
+    #[test]
+    fn a_formula_is_closed_if_every_variable_stands_under_its_binder() {
+        for text in [
+            "true",
+            "(> x 0)",
+            "(not (= (f 1) 0))",
+            "(forall (@list (@var \"x\" Int)) (> (@var \"x\" Int) 0))",
+            "(forall (@list (@var \"x\" Int) (@var \"y\" (Array Int Int))) (= (select (@var \"y\" (Array Int Int)) (@var \"x\" Int)) c))",
+            "(forall (@list (@var \"x\" Int)) (exists (@list (@var \"y\" Int)) (< (@var \"x\" Int) (@var \"y\" Int))))",
+            "(not (forall (@list (@var \"x\" Int)) (exists (@list (@var \"x\" Bool)) (p (@var \"x\" Int) (@var \"x\" Bool)))))",
+            "(forall ((x Int)) (> x 0))",
+            "(= \"@var\" s)",
+            "(= \"eo::var\" \"$f\")",
+        ] {
+            assert!(closed(&term(text)), "{text}");
+        }
+        for text in [
+            // The assumption of the first forged certificate.
+            "(@var \"b\" Bool)",
+            // That of the second.
+            "(= (f (@var \"x\" Int)) 0)",
+            "(not (@var \"b\" Bool))",
+            // Another sort, another name, and after the binder.
+            "(forall (@list (@var \"x\" Bool)) (= (f (@var \"x\" Int)) 0))",
+            "(forall (@list (@var \"y\" Int)) (= (f (@var \"x\" Int)) 0))",
+            "(and (forall (@list (@var \"x\" Int)) (p (@var \"x\" Int))) (p (@var \"x\" Int)))",
+            // In the list of a binder that is none of the three, in a sort,
+            // and under a binder in the syntax of a print.
+            "(set.comprehension (@list (@var \"x\" Int)) true (@var \"x\" Int))",
+            "(forall (@list (@var \"x\" (Array Int (@var \"t\" Type)))) true)",
+            "(forall ((x Int)) (p (@var \"x\" Int)))",
+            // A variable that is not written as one.
+            "(@var \"b\")",
+            "(@var b Bool)",
+            "(|@var| \"b\" Bool)",
+            "(f @var)",
+            "((@var \"b\") Bool)",
+            "(_ @var \"b\" Bool)",
+            // What the checker computes a term from.
+            "(eo::var \"b\" Bool)",
+            "(p (eo::add 1 2))",
+            "(|eo::var| \"b\" Bool)",
+            "($mk_cong_rhs x true)",
+            // A list of a binder with something else than variables, and
+            // with a name twice.
+            "(forall (@list x) (p x))",
+            "(forall (@list (@var \"x\" Int) (@var \"x\" Bool)) (p (@var \"x\" Int)))",
+        ] {
+            assert!(!closed(&term(text)), "{text}");
+        }
+    }
+
     #[test]
     fn a_skeleton_says_why_a_text_is_no_proof_of_the_fragment() {
         let rules: BTreeSet<String> = ["refl".to_string()].into();
@@ -735,8 +973,12 @@ mod tests {
             let (s, proof) = read(text, &mut keys);
             assert!(s.parsed && proof.is_none() && !fragment_ok(s.format, &s.commands), "{text}");
         }
-        // No commands, a command without its shape, and a text over the limit.
-        for text in ["(assume @p1 x", "(assume @p1)", &format!("(assume @p1 {})", "x".repeat(64))] {
+        // An assumption without its shape is read as one of a formula that
+        // is not closed: outside as well.
+        let (s, proof) = read("(assume @p1)", &mut keys);
+        assert!(s.parsed && proof.is_none() && !fragment_ok(s.format, &s.commands));
+        // No commands, a step without its shape, and a text over the limit.
+        for text in ["(assume @p1 x", "(step @p1 :rule refl :args)", &format!("(assume @p1 {})", "x".repeat(64))] {
             let (s, proof) = read(text, &mut keys);
             assert!(!s.parsed && proof.is_none(), "{text}");
         }

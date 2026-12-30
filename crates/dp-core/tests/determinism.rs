@@ -953,7 +953,7 @@ const FUNCTIONS: [(&str, Call); 117] = [
         let skeleton = |r: &mut Rng| compose_plan::Skeleton {
             parsed: r.below(8) != 0,
             format: fragment::Format::Cpc,
-            commands: (0..r.below(3)).map(|_| ProofCommand { kind: CommandKind::Assume, rule_pinned: false }).collect(),
+            commands: (0..r.below(3)).map(|_| ProofCommand { kind: CommandKind::Assume, rule_pinned: false, closed: true, nested: false }).collect(),
             open: numbers(r, 4, 12),
         };
         let target = skeleton(r);
@@ -1149,7 +1149,7 @@ fn proof_command(r: &mut Rng) -> ProofCommand {
         CommandKind::StepPop,
         CommandKind::Other,
     ];
-    ProofCommand { kind: kinds[r.below(5) as usize], rule_pinned: r.below(4) != 0 }
+    ProofCommand { kind: kinds[r.below(5) as usize], rule_pinned: r.below(4) != 0, closed: r.below(4) != 0, nested: r.below(4) == 0 }
 }
 
 fn proof_format(_: &mut Rng) -> fragment::Format {

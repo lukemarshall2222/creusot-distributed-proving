@@ -23,6 +23,11 @@
 //!   what the checker knows;
 //! - a rule of its own: two lines that prove false from nothing, which
 //!   the pinned checker accepts when it is left to itself;
+//! - an assumption that the checker lets generalise (found 2026-12-22):
+//!   a proof of false from nothing that assumes a free variable in a
+//!   scope, and one that assumes false inside a scope. The pinned checker
+//!   accepts each for every reference, with no command and no rule but
+//!   those of the fragment;
 //! - a step taken on trust;
 //! - wrong option: proofs that the pinned checker accepts under another
 //!   option list than the recorded one, and not under that one: a proof of
@@ -107,6 +112,18 @@ fn canaries(own: &Certificate, other: &Certificate) -> Vec<(String, Certificate)
     out.push((
         "a rule of its own".into(),
         with("(declare-rule dp_canary () :conclusion false)\n(step @p1 false :rule dp_canary)\n".into()),
+    ));
+    out.push(("a free variable in a scope".into(), with(include_str!("../certs/tamper/forged/free-variable.cpc").into())));
+    out.push((
+        "an `assume` inside a scope".into(),
+        with(
+            "(assume-push @dp_s true)\n(assume @dp_canary false)\n\
+(step-pop @dp_p1 :rule scope :premises (@dp_canary))\n\
+(step @dp_p2 :rule process_scope :premises (@dp_p1) :args (false))\n\
+(step @dp_p3 :rule evaluate :args ((not true)))\n\
+(step @dp_p4 :rule eq_resolve :premises (@dp_p2 @dp_p3))\n"
+                .into(),
+        ),
     ));
     out.push(("trust step".into(), with(format!("{proof}(step @dp_canary false :rule trust)\n"))));
     // Wrong option.
