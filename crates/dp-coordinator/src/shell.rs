@@ -52,6 +52,11 @@ pub struct Operator {
     pub registry: Option<SignedRegistry>,
 }
 
+/// How long a connection may stay without a first message, in
+/// microseconds, before the Coordinator closes it. A working value, not a
+/// proposal for an open parameter.
+pub const FIRST_MESSAGE_WAIT: u64 = 30_000_000;
+
 pub struct Shell<E: Env> {
     pub env: E,
     state: Option<State>,
@@ -70,6 +75,12 @@ pub struct Shell<E: Env> {
     credentials: Vec<(String, [u8; 32])>,
     /// What a Worker's hello has to sign, by connection.
     challenges: BTreeMap<Peer, Hash>,
+    /// The connections that have sent nothing yet, each with the time at
+    /// which it was made. One that stays so for [`FIRST_MESSAGE_WAIT`] is
+    /// closed: the listener keeps a bounded number of connections open,
+    /// and peers that say nothing must not hold them.
+    silent: BTreeMap<Peer, u64>,
+    first_message_wait: u64,
     /// The Printed_Goals by Task_Hash, each with the Front_Ends that sent it.
     blobs: BTreeMap<Hash, (TaskBlob, BTreeSet<Peer>)>,
     /// The Workers that wait for a Printed_Goal that is not here.
@@ -228,6 +239,8 @@ impl<E: Env> Shell<E> {
             operator,
             credentials: Vec::new(),
             challenges: BTreeMap::new(),
+            silent: BTreeMap::new(),
+            first_message_wait: FIRST_MESSAGE_WAIT,
             blobs: BTreeMap::new(),
             wanted: BTreeMap::new(),
             revocations: durable.revocations,
@@ -345,6 +358,7 @@ impl<E: Env> Shell<E> {
     /// The connection is gone, and with it what was kept for it.
     fn peer_gone(&mut self, peer: Peer) {
         self.challenges.remove(&peer);
+        self.silent.remove(&peer);
         self.blobs.retain(|_, (_, owners)| {
             owners.remove(&peer);
             !owners.is_empty()
@@ -566,10 +580,20 @@ impl<E: Env> Shell<E> {
         let now = self.env.now();
         match event {
             NetEvent::Connected(peer) => {
-                // No step of the machine: the peer is nobody yet.
-                let nonce = self.env.random()?;
-                self.challenges.insert(peer, nonce);
-                self.trace.send(&mut self.env, peer, &Message::Challenge { nonce });
+                // No step of the machine: the peer is nobody yet. Without
+                // a nonce for it the connection is refused; the
+                // Coordinator goes on for the peers that it has.
+                match self.env.random() {
+                    Ok(nonce) => {
+                        self.challenges.insert(peer, nonce);
+                        self.silent.insert(peer, now);
+                        self.trace.send(&mut self.env, peer, &Message::Challenge { nonce });
+                    }
+                    Err(e) => {
+                        eprintln!("dp-coordinator: a connection is refused: no random bytes for its challenge: {e}");
+                        self.env.close(peer);
+                    }
+                }
                 Ok(())
             }
             NetEvent::Disconnected(peer) => {
@@ -578,6 +602,7 @@ impl<E: Env> Shell<E> {
                 Ok(())
             }
             NetEvent::Message(peer, msg, message) => {
+                self.silent.remove(&peer);
                 self.trace.received(&self.env, peer, msg, &message);
                 let mut refusal = String::new();
                 let input = match &message {
@@ -714,6 +739,11 @@ impl<E: Env> Shell<E> {
         }
     }
 
+    /// Another limit than [`FIRST_MESSAGE_WAIT`], in microseconds.
+    pub fn set_first_message_wait(&mut self, micros: u64) {
+        self.first_message_wait = micros;
+    }
+
     /// One turn: at most one event, and a tick when one is due.
     pub fn turn(&mut self, wait: Duration) -> io::Result<()> {
         if let Some(event) = self.env.poll(wait) {
@@ -723,6 +753,14 @@ impl<E: Env> Shell<E> {
         if now - self.last_tick >= self.tick_period {
             self.last_tick = now;
             self.step(Input::Tick { now }, None, "")?;
+            // The disconnection of each arrives as an event of its own.
+            let late: Vec<Peer> =
+                self.silent.iter().filter(|(_, since)| now.saturating_sub(**since) >= self.first_message_wait).map(|(peer, _)| *peer).collect();
+            for peer in late {
+                self.silent.remove(&peer);
+                self.challenges.remove(&peer);
+                self.env.close(peer);
+            }
         }
         let now = self.env.now();
         self.trace.end_turn(&mut self.env, now)

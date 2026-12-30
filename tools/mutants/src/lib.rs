@@ -10,8 +10,14 @@
 //!   a run that did not cover its file);
 //! - the share of the targets' mutants that were caught is below the
 //!   threshold;
-//! - an exclusion matches no surviving mutant, gives no reason or names no
-//!   artifact.
+//! - an exclusion matches no surviving mutant or more than one, gives no
+//!   reason or names no artifact.
+//!
+//! An exclusion names its mutant by file, function, mutation text and the
+//! text of the mutated line, and by no line number (R7.13, P7.13.6): lines
+//! that are added above a function do not change which mutant is meant,
+//! and a change of the mutated line itself ends the exclusion, as it
+//! should, since the artifact was made for the line as it was.
 //!
 //! `check_targets` is the static part, run in `ci/traceability`'s job:
 //! the functions that the Soundness-critical rows of the Traceability_Table
@@ -124,10 +130,15 @@ pub struct Exclusions {
 #[serde(deny_unknown_fields)]
 pub struct Exclusion {
     pub file: String,
-    /// The line of the mutated place.
-    pub line: u64,
-    /// The mutant's description, as after the position in its name.
+    /// The function of the mutated place.
+    pub function: String,
+    /// The mutant's description, as after the position in its name: the
+    /// mutation text, which ends with ` in <function>`.
     pub mutant: String,
+    /// The mutated line of the source, without the white space around it.
+    /// It tells two mutants of one function with the same mutation text
+    /// apart, and it is the only line of the function with this text.
+    pub code: String,
     pub reason: String,
     pub artifact: String,
     /// An artifact that the gate runs itself: a Kani harness that must
@@ -227,7 +238,7 @@ pub fn check_artifacts(root: &Path, exclusions: &Exclusions) -> Vec<String> {
     for e in &exclusions.exclusion {
         if let Some(artifact) = &e.kani {
             if let Err(why) = run_kani(root, e, artifact) {
-                problems.push(format!("exclusion `{}` at {}:{}: {why}", e.mutant, e.file, e.line));
+                problems.push(format!("exclusion `{}` at `{}` of {}: {why}", e.mutant, e.code, e.file));
             }
         }
     }
@@ -239,10 +250,12 @@ pub fn check_artifacts(root: &Path, exclusions: &Exclusions) -> Vec<String> {
 /// the gate runs itself.
 pub fn gate(root: &Path, mutants: &[Mutant]) -> Result<(Verdict, Vec<Score>, Vec<String>), String> {
     let (targets, exclusions) = read_targets(root)?;
+    let mutants = &with_code(root, mutants);
     let mut verdict = judge(mutants, &targets, &exclusions, &logic_of(root, &targets));
     let (scores, crate_problems) = judge_crates(mutants, &targets);
     let mut problems = std::mem::take(&mut verdict.problems);
     problems.extend(crate_problems);
+    problems.extend(check_exclusions(root, &exclusions));
     problems.extend(check_artifacts(root, &exclusions));
     Ok((verdict, scores, problems))
 }
@@ -253,6 +266,9 @@ pub struct Mutant {
     pub file: String,
     pub function: String,
     pub line: u64,
+    /// The mutated line of the source, without the white space around it;
+    /// empty until the sources are read ([`with_code`]).
+    pub code: String,
     /// The name without `file:line:column: `.
     pub description: String,
     /// `CaughtMutant`, `MissedMutant`, `Timeout` or `Unviable`.
@@ -277,9 +293,107 @@ pub fn outcomes(json: &str) -> Result<Vec<Mutant>, String> {
         // `Outcome::rank_u8` and `<impl T for U>::f` are named by their last part.
         let function = text(&mutant["function"]["function_name"]).unwrap_or_default();
         let function = function.rsplit("::").next().unwrap_or_default().to_string();
-        out.push(Mutant { file, function, line, description, summary });
+        out.push(Mutant { file, function, line, code: String::new(), description, summary });
     }
     Ok(out)
+}
+
+/// The mutants, each with the line of the source that it changes, read
+/// from the sources under `root`: those that the run mutated.
+pub fn with_code(root: &Path, mutants: &[Mutant]) -> Vec<Mutant> {
+    let mut sources: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut out = mutants.to_vec();
+    for m in &mut out {
+        let lines = sources.entry(m.file.as_str()).or_insert_with(|| {
+            fs::read_to_string(root.join(&m.file)).map(|s| s.lines().map(|l| l.trim().to_string()).collect()).unwrap_or_default()
+        });
+        m.code = (m.line as usize).checked_sub(1).and_then(|at| lines.get(at)).cloned().unwrap_or_default();
+    }
+    out
+}
+
+/// The name of the function that a line declares.
+fn declared(line: &str) -> Option<&str> {
+    let mut rest = line.trim_start();
+    loop {
+        let before = rest;
+        for prefix in ["pub(crate) ", "pub(super) ", "pub ", "const ", "unsafe ", "async "] {
+            rest = rest.strip_prefix(prefix).unwrap_or(rest);
+        }
+        if rest == before {
+            break;
+        }
+    }
+    let name = rest.strip_prefix("fn ")?;
+    Some(&name[..name.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(name.len())])
+}
+
+/// The lines of the functions of the name in a source, without the white
+/// space around each: from each declaration to the next declaration of a
+/// function.
+fn lines_of<'a>(source: &'a str, function: &str) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    for line in source.lines() {
+        if let Some(name) = declared(line) {
+            inside = name == function;
+        }
+        if inside {
+            out.push(line.trim());
+        }
+    }
+    out
+}
+
+/// The static check of the exclusions (P7.13.2, P7.13.6), without a run:
+/// each names a function of its file and a mutation of that function, and
+/// its line is exactly one line of the function; an artifact that is a
+/// diff is there and changes that line.
+pub fn check_exclusions(root: &Path, exclusions: &Exclusions) -> Vec<String> {
+    let mut problems = Vec::new();
+    for e in &exclusions.exclusion {
+        let no = |why: String| format!("exclusion `{}` at `{}` of {}: {why}", e.mutant, e.code, e.file);
+        if !e.mutant.ends_with(&format!(" in {}", e.function)) {
+            problems.push(no(format!("the mutation text is not one of the function `{}`", e.function)));
+        }
+        let Ok(source) = fs::read_to_string(root.join(&e.file)) else {
+            problems.push(no("no such file".to_string()));
+            continue;
+        };
+        let lines = lines_of(&source, &e.function);
+        if lines.is_empty() {
+            problems.push(no(format!("the file has no function `{}`", e.function)));
+            continue;
+        }
+        match lines.iter().filter(|l| **l == e.code.trim()).count() {
+            1 => {}
+            0 => problems.push(no(format!("the function `{}` has no such line", e.function))),
+            n => problems.push(no(format!("the function `{}` has {n} such lines; the entry names one mutant", e.function))),
+        }
+        // `replace < with <= in f`: the line has what is replaced.
+        if let Some(replaced) = e.mutant.strip_prefix("replace ").and_then(|m| m.split(" with ").next()) {
+            if !e.code.contains(replaced) {
+                problems.push(no(format!("the line has no `{replaced}` to replace")));
+            }
+        }
+        let first = e.artifact.split([' ', ':']).next().unwrap_or_default();
+        if first.ends_with(".diff") {
+            match fs::read_to_string(root.join(first)) {
+                Err(_) => problems.push(no(format!("its artifact {first} does not exist"))),
+                Ok(diff) => {
+                    let removed: Vec<&str> =
+                        diff.lines().filter(|l| l.starts_with('-') && !l.starts_with("---")).map(|l| l[1..].trim()).collect();
+                    if removed != [e.code.trim()] {
+                        problems.push(no(format!("its artifact {first} is no change of that line alone")));
+                    }
+                    if diff.lines().next().and_then(|l| l.strip_prefix("--- ")) != Some(e.file.as_str()) {
+                        problems.push(no(format!("its artifact {first} is no diff of the file")));
+                    }
+                }
+            }
+        }
+    }
+    problems
 }
 
 /// The names of the logic functions of a Rust source: functions with a
@@ -334,7 +448,7 @@ pub fn judge(
     logic: &BTreeMap<String, BTreeSet<String>>,
 ) -> Verdict {
     let mut v = Verdict::default();
-    let mut used = vec![false; exclusions.exclusion.len()];
+    let mut used = vec![0usize; exclusions.exclusion.len()];
     for (i, e) in exclusions.exclusion.iter().enumerate() {
         if e.reason.trim().is_empty() || e.artifact.trim().is_empty() {
             v.problems.push(format!("exclusion {i} ({}): no reason or no artifact", e.mutant));
@@ -355,9 +469,14 @@ pub fn judge(
             // A mutant that makes the tests hang was noticed.
             "CaughtMutant" | "Timeout" => v.caught += 1,
             "MissedMutant" => {
-                match exclusions.exclusion.iter().position(|e| e.file == m.file && e.line == m.line && e.mutant == m.description) {
+                // By file, function, mutation text and the text of the
+                // line; by no line number (P7.13.6).
+                let named = |e: &Exclusion| {
+                    e.file == m.file && e.function == m.function && e.mutant == m.description && e.code.trim() == m.code.trim()
+                };
+                match exclusions.exclusion.iter().position(named) {
                     Some(i) => {
-                        used[i] = true;
+                        used[i] += 1;
                         v.excluded += 1;
                     }
                     None => {
@@ -371,8 +490,10 @@ pub fn judge(
         }
     }
     for (e, used) in exclusions.exclusion.iter().zip(&used) {
-        if !used {
-            v.problems.push(format!("exclusion `{}` at {}:{}: no surviving mutant matches it", e.mutant, e.file, e.line));
+        match *used {
+            1 => {}
+            0 => v.problems.push(format!("exclusion `{}` at `{}` of {}: no surviving mutant matches it", e.mutant, e.code, e.file)),
+            n => v.problems.push(format!("exclusion `{}` at `{}` of {}: {n} surviving mutants match it; an entry names one", e.mutant, e.code, e.file)),
         }
     }
     let judged = v.caught + v.missed;
@@ -561,35 +682,125 @@ mod tests {
 
     #[test]
     fn a_surviving_mutant_of_a_target_fails_unless_it_is_excluded() {
+        const CODE: &str = "if entries[k].goal < goal {";
         let mut list = GOOD.to_vec();
-        list.push(("src/verdict.rs", "Outcome::rank_u8", "replace < with <= in position", "MissedMutant"));
-        let mutants = outcomes(&run(&list)).unwrap();
+        list.push(("src/verdict.rs", "position", "replace < with <= in position", "MissedMutant"));
+        let read = |list: &[(&str, &str, &str, &str)], code: &str| -> Vec<Mutant> {
+            let mut mutants = outcomes(&run(list)).unwrap();
+            mutants.iter_mut().for_each(|m| m.code = code.to_string());
+            mutants
+        };
+        let mutants = read(&list, CODE);
         let v = judge(&mutants, &targets(), &Exclusions::default(), &logic());
         assert_eq!(v.missed, 1);
         assert!(v.problems.iter().any(|p| p.contains("src/verdict.rs:10: the tests do not catch: replace < with <= in position")), "{v:?}");
         assert!(v.problems.iter().any(|p| p.contains("2 of 3 mutants")), "{v:?}");
         // With an exclusion that names its artifact, it passes.
-        let exclusion_at = |line: u64, artifact: &str| Exclusions {
+        let exclusion_of = |function: &str, mutant: &str, code: &str, artifact: &str| Exclusions {
             exclusion: vec![Exclusion {
                 file: "src/verdict.rs".into(),
-                line,
-                mutant: "replace < with <= in position".into(),
+                function: function.into(),
+                mutant: mutant.into(),
+                code: code.into(),
                 reason: "equivalent".into(),
                 artifact: artifact.into(),
                 kani: None,
             }],
         };
-        let exclusion = |artifact: &str| exclusion_at(10, artifact);
+        let exclusion = |artifact: &str| exclusion_of("position", "replace < with <= in position", CODE, artifact);
         let v = judge(&mutants, &targets(), &exclusion("proof X"), &logic());
         assert_eq!((v.missed, v.excluded, v.problems.len()), (0, 1, 0), "{v:?}");
-        // The same change at another line is another mutant.
-        let v = judge(&mutants, &targets(), &exclusion_at(11, "proof X"), &logic());
+        // P7.13.6: the same mutant at any other line is the same mutant.
+        let mut moved = mutants.clone();
+        moved.iter_mut().for_each(|m| m.line += 57);
+        let v = judge(&moved, &targets(), &exclusion("proof X"), &logic());
+        assert_eq!((v.missed, v.excluded, v.problems.len()), (0, 1, 0), "{v:?}");
+        // The same change of another line, of another function, or another
+        // change of the line, is another mutant.
+        for other in [
+            exclusion_of("position", "replace < with <= in position", "if entries[k].goal < other {", "proof X"),
+            exclusion_of("label", "replace < with <= in position", CODE, "proof X"),
+            exclusion_of("position", "replace < with > in position", CODE, "proof X"),
+        ] {
+            let v = judge(&mutants, &targets(), &other, &logic());
+            assert_eq!((v.missed, v.excluded), (1, 0), "{v:?}");
+            assert!(v.problems.iter().any(|p| p.contains("no surviving mutant matches it")), "{v:?}");
+        }
+        // The line as the mutant has it now, when it was changed.
+        let v = judge(&read(&list, "if entries[k].goal < goal && ready {"), &targets(), &exclusion("proof X"), &logic());
         assert_eq!((v.missed, v.excluded), (1, 0), "{v:?}");
+        // Two surviving mutants that one entry names: the entry is not of
+        // one mutant.
+        let mut twice = list.clone();
+        twice.push(("src/verdict.rs", "position", "replace < with <= in position", "MissedMutant"));
+        let v = judge(&read(&twice, CODE), &targets(), &exclusion("proof X"), &logic());
+        assert!(v.problems.iter().any(|p| p.contains("2 surviving mutants match it")), "{v:?}");
         // Without an artifact, or when the mutant is caught, the exclusion fails.
         assert!(!judge(&mutants, &targets(), &exclusion(" "), &logic()).problems.is_empty());
-        let caught = outcomes(&run(&GOOD)).unwrap();
+        let caught = read(&GOOD, CODE);
         let v = judge(&caught, &targets(), &exclusion("proof X"), &logic());
         assert!(v.problems.iter().any(|p| p.contains("no surviving mutant matches it")), "{v:?}");
+    }
+
+    // P-ID: P7.13.2, P7.13.6
+    // The exclusions of the repository name lines that are there, and
+    // still do when lines are added above their functions.
+    #[test]
+    fn the_exclusions_of_the_repository_name_their_mutants_by_no_line_number() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let (_, exclusions) = read_targets(&root).unwrap();
+        assert!(!exclusions.exclusion.is_empty());
+        assert_eq!(check_exclusions(&root, &exclusions), Vec::<String>::new());
+        // A copy of the files of the exclusions and of their artifacts,
+        // each file with lines in front and a line before each function.
+        let copy = std::env::temp_dir().join(format!("mutants-gate-shift-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&copy);
+        let place = |path: &str, text: &str| {
+            fs::create_dir_all(copy.join(path).parent().unwrap()).unwrap();
+            fs::write(copy.join(path), text).unwrap();
+        };
+        for e in &exclusions.exclusion {
+            let source = fs::read_to_string(root.join(&e.file)).unwrap();
+            let shifted: String = source.lines().map(|l| if declared(l).is_some() { format!("// moved\n{l}\n") } else { format!("{l}\n") }).collect();
+            place(&e.file, &format!("// one more line\n// and another\n{shifted}"));
+            let diff = e.artifact.split([' ', ':']).next().unwrap();
+            place(diff, &fs::read_to_string(root.join(diff)).unwrap());
+        }
+        assert_eq!(check_exclusions(&copy, &exclusions), Vec::<String>::new());
+        // A mutant of the shifted sources is the one that the entry names:
+        // its line is another, its text the same.
+        for e in &exclusions.exclusion {
+            let source = fs::read_to_string(copy.join(&e.file)).unwrap();
+            let original = fs::read_to_string(root.join(&e.file)).unwrap();
+            let at = |text: &str| text.lines().position(|l| l.trim() == e.code).unwrap() as u64 + 1;
+            assert!(at(&source) > at(&original) + 2, "{}", e.code);
+            let mutant = Mutant {
+                file: e.file.clone(),
+                function: e.function.clone(),
+                line: at(&source),
+                code: String::new(),
+                description: e.mutant.clone(),
+                summary: "MissedMutant".into(),
+            };
+            assert_eq!(with_code(&copy, &[mutant])[0].code, e.code);
+        }
+        // What the check finds: a line that the function does not have, a
+        // function that the file does not have, a mutation text of another
+        // function, and an artifact that changes another line.
+        let changed = |change: fn(&mut Exclusion)| {
+            let mut changed = exclusions.clone();
+            change(&mut changed.exclusion[0]);
+            check_exclusions(&root, &changed).join("\n")
+        };
+        assert!(changed(|e| e.code.push_str(" // edited")).contains("has no such line"));
+        assert!(changed(|e| e.function = "no_such_function".into()).contains("the file has no function"));
+        assert!(changed(|e| e.mutant.push_str("_other")).contains("is not one of the function"));
+        assert!(changed(|e| e.artifact = e.artifact.replace(".diff", "_missing.diff")).contains("does not exist"));
+        let second = exclusions.exclusion[1].artifact.clone();
+        let mut swapped = exclusions.clone();
+        swapped.exclusion[0].artifact = second;
+        assert!(check_exclusions(&root, &swapped).join("\n").contains("is no change of that line alone"));
+        fs::remove_dir_all(copy).unwrap();
     }
 
     #[test]
@@ -620,8 +831,9 @@ mod tests {
     #[test]
     fn the_targets_of_the_repository_are_consistent() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let (targets, _) = read_targets(&root).unwrap();
-        let problems = check_targets(&root, &targets).unwrap();
+        let (targets, exclusions) = read_targets(&root).unwrap();
+        let mut problems = check_targets(&root, &targets).unwrap();
+        problems.extend(check_exclusions(&root, &exclusions));
         assert!(problems.is_empty(), "{}", problems.join("\n"));
     }
 
@@ -656,6 +868,7 @@ mod tests {
             file: file.to_string(),
             function: "f".to_string(),
             line: 1,
+            code: String::new(),
             description: "replace f".to_string(),
             summary: summary.to_string(),
         };

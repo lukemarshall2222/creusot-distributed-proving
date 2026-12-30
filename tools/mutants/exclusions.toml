@@ -1,8 +1,14 @@
 # Mutants of targets that the tests cannot catch because they are
-# equivalent to the original (R7.13 criterion 7). Each entry names the
-# mutant as cargo-mutants prints it, with its line, and the artifact that
-# shows the equivalence. The gate fails on an entry that matches no
-# surviving mutant, so an entry cannot outlive its mutant.
+# equivalent to the original (R7.13 criterion 7). Each entry names one
+# mutant by its file, its function, the mutation text that cargo-mutants
+# prints, and the text of the mutated line (`code`, without the white
+# space around it), and it names the artifact that shows the equivalence.
+# No entry has a line number: lines that are added above a function do
+# not change which mutant is meant (P7.13.6). A change of the mutated line
+# itself ends the entry, because the artifact was made for the line as it
+# was. The gate fails on an entry that matches no surviving mutant or more
+# than one, and `mutants-gate --check` on an entry whose line is not
+# exactly one line of its function or whose diff does not change it.
 #
 # The artifacts are the mutants themselves as diffs in equivalent/, and
 # tools/mutants/equivalence.sh, which applies them and has Creusot prove
@@ -12,56 +18,64 @@
 
 [[exclusion]]
 file = "crates/dp-core/src/calibration.rs"
-line = 39
+function = "scale"
 mutant = "replace > with >= in scale"
+code = "let low = if velocity != 0 && part > u64::MAX / velocity {"
 reason = "Chooses between two computations of the same number: part * velocity / 10^6, directly or with the velocity split. At equality the product still fits, so both branches are defined and equal."
-artifact = "tools/mutants/equivalent/calibration_scale_line39.diff: Creusot proves result@ == scaled(micros@, velocity@) for the mutant"
+artifact = "tools/mutants/equivalent/calibration_scale_low.diff: Creusot proves result@ == scaled(micros@, velocity@) for the mutant"
 
 [[exclusion]]
 file = "crates/dp-core/src/calibration.rs"
-line = 45
+function = "scale"
 mutant = "replace > with >= in scale"
+code = "if high > u64::MAX - low {"
 reason = "At equality high + low is the largest time itself, which is what the other branch returns."
-artifact = "tools/mutants/equivalent/calibration_scale_line45.diff: Creusot proves result@ == scaled(micros@, velocity@) for the mutant"
+artifact = "tools/mutants/equivalent/calibration_scale_high.diff: Creusot proves result@ == scaled(micros@, velocity@) for the mutant"
 
 [[exclusion]]
 file = "crates/dp-core/src/labels.rs"
-line = 125
+function = "most_informative"
 mutant = "replace < with <= in most_informative"
+code = "if o.rank_u8() < best.rank_u8() {"
 reason = "Replaces the best outcome so far by one of the same rank, and two outcomes of one rank are the same outcome (rank_injective)."
-artifact = "tools/mutants/equivalent/labels_most_informative_line125.diff: Creusot proves the contract of most_informative for the mutant; with the lemma rank_injective the contract fixes the result"
+artifact = "tools/mutants/equivalent/labels_most_informative.diff: Creusot proves the contract of most_informative for the mutant; with the lemma rank_injective the contract fixes the result"
 
 [[exclusion]]
 file = "crates/dp-core/src/verdict.rs"
-line = 353
+function = "position"
 mutant = "replace > with >= in position"
+code = "if entries[k].goal > goal {"
 reason = "The case of equality returned in the line before, so the comparison is never reached with equal Goals."
-artifact = "tools/mutants/equivalent/verdict_position_line353.diff: Creusot proves the contract of position for the mutant, which fixes Ok(k) and Err(k)"
+artifact = "tools/mutants/equivalent/verdict_position.diff: Creusot proves the contract of position for the mutant, which fixes Ok(k) and Err(k)"
 
 [[exclusion]]
 file = "crates/dp-core/src/certification.rs"
-line = 518
+function = "cert_start"
 mutant = "replace < with <= in cert_start"
+code = "Some(deadline) if deadline < accepted => deadline,"
 reason = "Chooses the earlier of the acceptance and the Race deadline. At equality the two are the same time, so either branch returns it."
-artifact = "tools/mutants/equivalent/certification_cert_start_line518.diff: Creusot proves the contract of cert_start for the mutant, which fixes the result as the smaller of the two"
+artifact = "tools/mutants/equivalent/certification_cert_start.diff: Creusot proves the contract of cert_start for the mutant, which fixes the result as the smaller of the two"
 
 [[exclusion]]
 file = "crates/dp-core/src/certification.rs"
-line = 545
+function = "leaves_start"
 mutant = "replace > with >= in leaves_start"
+code = "if r.accepted > last {"
 reason = "Replaces the latest acceptance so far by an equal one."
-artifact = "tools/mutants/equivalent/certification_leaves_start_line545.diff: Creusot proves the contract of leaves_start for the mutant, which fixes the result: the Race deadline, or the latest acceptance where every leaf has a Result and that is earlier"
+artifact = "tools/mutants/equivalent/certification_leaves_start_last.diff: Creusot proves the contract of leaves_start for the mutant, which fixes the result: the Race deadline, or the latest acceptance where every leaf has a Result and that is earlier"
 
 [[exclusion]]
 file = "crates/dp-core/src/certification.rs"
-line = 553
+function = "leaves_start"
 mutant = "replace < with <= in leaves_start"
+code = "if last < race {"
 reason = "Chooses the earlier of the latest acceptance and the Race deadline. At equality the two are the same time."
-artifact = "tools/mutants/equivalent/certification_leaves_start_line553.diff: Creusot proves the contract of leaves_start for the mutant, which fixes the result"
+artifact = "tools/mutants/equivalent/certification_leaves_start_race.diff: Creusot proves the contract of leaves_start for the mutant, which fixes the result"
 
 [[exclusion]]
 file = "crates/dp-core/src/certification.rs"
-line = 590
+function = "later"
 mutant = "replace > with >= in later"
+code = "if limit == 0 || at > u64::MAX - limit {"
 reason = "At equality at + limit is the largest time itself, which is what the other branch returns."
-artifact = "tools/mutants/equivalent/certification_later_line590.diff: Creusot proves result@ == after(at, limit) for the mutant"
+artifact = "tools/mutants/equivalent/certification_later.diff: Creusot proves result@ == after(at, limit) for the mutant"

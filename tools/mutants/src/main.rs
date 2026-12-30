@@ -1,4 +1,5 @@
-//! `mutants-gate --check [ROOT]`: the static check of the target list.
+//! `mutants-gate --check [ROOT]`: the static check of the target list and
+//! of the exclusions.
 //! `mutants-gate --files [ROOT]`: the files to mutate, one per line.
 //! `mutants-gate --crates [ROOT]`: the crates with a score threshold, each
 //! with the packages whose tests judge it.
@@ -9,7 +10,7 @@
 
 use std::{path::PathBuf, process::ExitCode};
 
-use mutants_gate::{check_targets, gate, outcomes, read_targets};
+use mutants_gate::{check_exclusions, check_targets, gate, outcomes, read_targets};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -21,9 +22,13 @@ fn main() -> ExitCode {
     let judging = first.ends_with(".json");
     let root = PathBuf::from(if judging { "." } else { args.get(1).map_or(".", String::as_str) });
     let run = || -> Result<Vec<String>, String> {
-        let (targets, _) = read_targets(&root)?;
+        let (targets, exclusions) = read_targets(&root)?;
         match first.as_str() {
-            "--check" => check_targets(&root, &targets),
+            "--check" => {
+                let mut problems = check_targets(&root, &targets)?;
+                problems.extend(check_exclusions(&root, &exclusions));
+                Ok(problems)
+            }
             "--files" => {
                 let mut files: Vec<&str> = targets.target.iter().map(|t| t.file.as_str()).collect();
                 files.dedup();

@@ -526,3 +526,42 @@ fn another_configuration_than_the_recorded_one_is_not_confirmed() {
     changed("driver", &|r| r.config.driver = Some("other".into()));
     fs::remove_dir_all(dir).unwrap();
 }
+
+// R7.6 criterion 9 (exit status 0 only when every proof-labelled Verdict
+// is confirmed). Found 2026-12-22: a why3find that ended before it had
+// named a Goal left a report without entries, and the exit status 0.
+#[test]
+fn a_why3find_that_ends_early_confirms_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(e) = env() else { return };
+    let dir = project("early");
+    prove(&e, &dir);
+    let (status, report) = replay(&e, &dir, &e.lock);
+    assert_eq!(status, Some(0), "{report}");
+    // A stand-in that is why3find up to the first messages that it writes,
+    // and gone after them. The Lock_File pins it, so that it is what the
+    // replay runs.
+    let real = fs::canonicalize(&e.why3find).unwrap();
+    let pinned = dp_formats::hash::sha256(&fs::read(&real).unwrap()).to_hex();
+    assert!(e.lock.contains(&pinned), "the Lock_File does not pin why3find");
+    for (messages, what) in [(1, "after its greeting"), (3, "after two more messages")] {
+        let script = format!("#!/bin/sh\n'{}' \"$@\" | head -n {messages}\n", real.display());
+        let stand_in = dir.join("why3find-early");
+        fs::write(&stand_in, &script).unwrap();
+        fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).unwrap();
+        let lock = e.lock.replace(&pinned, &dp_formats::hash::sha256(script.as_bytes()).to_hex());
+        let early = Env { why3find: stand_in.clone(), lock: lock.clone(), frontend: e.frontend.clone(), replay: e.replay.clone() };
+        let out = tool(&early, &early.replay, &dir, &lock, &["arith.mlw"]);
+        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(2), "why3find gone {what}: {stdout}{stderr}");
+        assert!(!stdout.contains("confirmed"), "why3find gone {what}: {stdout}");
+        fs::remove_file(stand_in).unwrap();
+    }
+    // A project without a Goal: nothing to confirm is no confirmation.
+    fs::write(dir.join("arith.mlw"), "module Arith\n  use int.Int\nend\n").unwrap();
+    let _ = fs::remove_dir_all(dir.join("why3find.proofs"));
+    let out = tool(&e, &e.replay, &dir, &e.lock, &["arith.mlw"]);
+    assert_eq!(out.status.code(), Some(2), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nothing is confirmed"), "{out:?}");
+    fs::remove_dir_all(dir).unwrap();
+}

@@ -296,6 +296,26 @@ pub struct OsEnv {
     /// Hashes of solver binaries by path, with the stamp of the file when
     /// it was hashed.
     hashed: BTreeMap<PathBuf, (FileStamp, Hash)>,
+    /// The system's random source, opened once: a read of it needs no
+    /// file descriptor that the open connections may have used up.
+    random: fs::File,
+}
+
+/// How many accepted connections one listener keeps open; one more is
+/// closed at once. A working value, not a proposal for an open parameter:
+/// a connection takes two file descriptors and a thread, and the usual
+/// limit of a process is 256 descriptors, which the files, the solver
+/// runs and the connections that the process makes itself share.
+pub const MAX_CONNECTIONS: usize = 64;
+
+/// One accepted connection among those that its listener counts; it is
+/// counted until its reader ends.
+struct Accepted(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for Accepted {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// What identifies the contents of a file between two looks at it without
@@ -311,8 +331,10 @@ fn file_stamp(path: &Path) -> io::Result<FileStamp> {
 }
 
 /// Turns what arrives on one connection into events.
-fn read_loop(peer: Peer, mut connection: Connection, tx: Sender<(NetEvent, Option<TcpStream>)>) {
+fn read_loop(peer: Peer, mut connection: Connection, tx: Sender<(NetEvent, Option<TcpStream>)>, accepted: Option<Accepted>) {
     thread::spawn(move || loop {
+        // Counted until this thread ends.
+        let _accepted = &accepted;
         let event = match connection.poll(Duration::from_secs(3600)) {
             Event::Message(envelope) => NetEvent::Message(peer, envelope.id, envelope.message),
             Event::Idle => continue,
@@ -346,6 +368,7 @@ impl OsEnv {
             channels: BTreeMap::new(),
             tmp,
             hashed: BTreeMap::new(),
+            random: fs::File::open("/dev/urandom")?,
         })
     }
 
@@ -353,21 +376,41 @@ impl OsEnv {
         next.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
     }
 
-    /// Accepts connections on `address`; returns the bound address.
+    /// Accepts connections on `address`, at most [`MAX_CONNECTIONS`] at a
+    /// time; returns the bound address.
     pub fn listen(&mut self, address: &str) -> io::Result<std::net::SocketAddr> {
+        self.listen_at_most(address, MAX_CONNECTIONS)
+    }
+
+    /// Accepts connections on `address` and keeps at most `most` of them
+    /// open: one more is closed at once, and is no event. So the peers of
+    /// a listener cannot use up the file descriptors of its process.
+    pub fn listen_at_most(&mut self, address: &str, most: usize) -> io::Result<std::net::SocketAddr> {
         let listener = TcpListener::bind(address)?;
         let bound = listener.local_addr()?;
         let tx = self.tx.clone();
         let next = self.next_peer.clone();
+        let open = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else {
+                    // Without a file descriptor for it, a connection that
+                    // waits fails again at once: wait for one to close.
+                    thread::sleep(Duration::from_millis(50));
+                    continue;
+                };
+                if open.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= most {
+                    open.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    continue;
+                }
+                let accepted = Accepted(open.clone());
                 let peer = OsEnv::fresh_peer(&next);
                 let Ok(writer) = stream.try_clone() else { continue };
                 let Ok(connection) = Connection::new(stream) else { continue };
                 if tx.send((NetEvent::Connected(peer), Some(writer))).is_err() {
                     return;
                 }
-                read_loop(peer, connection, tx.clone());
+                read_loop(peer, connection, tx.clone(), Some(accepted));
             }
         });
         Ok(bound)
@@ -466,13 +509,13 @@ impl Env for OsEnv {
         let peer = OsEnv::fresh_peer(&self.next_peer);
         self.names.insert(peer, connection_name(writer.local_addr(), writer.peer_addr()));
         self.writers.insert(peer, (writer, 0));
-        read_loop(peer, connection, self.tx.clone());
+        read_loop(peer, connection, self.tx.clone(), None);
         Ok(peer)
     }
 
     fn random(&mut self) -> io::Result<Hash> {
         let mut bytes = [0u8; 32];
-        io::Read::read_exact(&mut fs::File::open("/dev/urandom")?, &mut bytes)?;
+        io::Read::read_exact(&mut self.random, &mut bytes)?;
         Ok(Hash(bytes))
     }
 
@@ -628,5 +671,48 @@ mod channel_tests {
         assert!(taken >= 1);
         assert!(!channel.write(&import(b"false")));
         assert!(UnixStream::connect(&path).is_err(), "a closed socket still takes a solver");
+    }
+}
+
+#[cfg(test)]
+mod listener_tests {
+    use super::*;
+
+    // Audit item 7 of 2026-12-22: a listener keeps a bounded number of
+    // connections open, so that its peers cannot use up the file
+    // descriptors of its process.
+    #[test]
+    fn a_listener_keeps_at_most_its_number_of_connections_open() {
+        let mut env = OsEnv::new("dp-listener-test").unwrap();
+        let address = env.listen_at_most("127.0.0.1:0", 2).unwrap();
+        let connected = |env: &mut OsEnv| {
+            let mut peers = Vec::new();
+            while let Some(event) = env.poll(Duration::from_millis(300)) {
+                if let NetEvent::Connected(peer) = event {
+                    peers.push(peer);
+                }
+            }
+            peers
+        };
+        let first = TcpStream::connect(address).unwrap();
+        let _second = TcpStream::connect(address).unwrap();
+        assert_eq!(connected(&mut env).len(), 2);
+        // One more is closed at once, and is no event.
+        let mut third = TcpStream::connect(address).unwrap();
+        third.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(connected(&mut env).len(), 0);
+        assert!(matches!(io::Read::read(&mut third, &mut [0u8; 1]), Ok(0) | Err(_)), "the third connection is open");
+        // When one of the two has ended, the next is taken.
+        drop(first);
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut taken = 0;
+        let mut kept = Vec::new();
+        while taken == 0 && Instant::now() < end {
+            kept.push(TcpStream::connect(address).unwrap());
+            taken = connected(&mut env).len();
+        }
+        assert_eq!(taken, 1);
+        // The random source needs no new file.
+        assert_ne!(env.random().unwrap(), env.random().unwrap());
     }
 }

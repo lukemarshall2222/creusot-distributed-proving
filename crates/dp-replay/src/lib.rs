@@ -230,6 +230,10 @@ pub enum ReplayError {
     Bridge(BridgeError),
     Io(std::io::Error),
     Pin(String),
+    /// why3find did not go through the proof files to their end, or there
+    /// was no Goal entry in them: what a report of this run confirms is
+    /// not what the proof files claim.
+    Incomplete(String),
 }
 
 impl std::fmt::Display for ReplayError {
@@ -238,6 +242,7 @@ impl std::fmt::Display for ReplayError {
             ReplayError::Bridge(e) => write!(f, "{e}"),
             ReplayError::Io(e) => write!(f, "{e}"),
             ReplayError::Pin(m) => write!(f, "pinned dependency check failed: {m}"),
+            ReplayError::Incomplete(m) => write!(f, "nothing is confirmed: {m}"),
         }
     }
 }
@@ -354,6 +359,8 @@ struct Replay {
     runs: u64,
     /// The re-run of the check in progress.
     rerun: Option<Rerun>,
+    /// why3find said that it has gone through the proof files.
+    done: bool,
 }
 
 impl Replay {
@@ -716,6 +723,11 @@ impl Replay {
                 }
                 Ok(self.bridge.send(&ToWhy3find::Answer { rid, result })?)
             }
+            // why3find has gone through every proof file.
+            FromWhy3find::Done => {
+                self.done = true;
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
@@ -732,7 +744,7 @@ impl Replay {
 
     /// One entry per Goal entry of the proof files, whether why3find made
     /// a call for it or not.
-    fn finish(mut self) -> Report {
+    fn finish(mut self) -> (Report, Bridge) {
         for (file, proof) in std::mem::take(&mut self.files) {
             for ((theory, goal, steps), leaf) in proof.leaves {
                 let entry = leaf.member.as_deref().map(|m| DpEntry::from_member(m, ENTRY_LIMIT));
@@ -769,11 +781,16 @@ impl Replay {
                 });
             }
         }
-        self.report
+        (self.report, self.bridge)
     }
 }
 
 /// Replays the proof files of the given arguments.
+///
+/// A run is a replay only if why3find went through the proof files to
+/// their end and they had a Goal entry (found 2026-12-22: a why3find that
+/// ended early left a report without entries, or without those of the
+/// files that it had not reached, and with it the exit status 0).
 pub fn replay(config: Config) -> Result<Report, ReplayError> {
     let platform = current_platform();
     let why3find = fs::canonicalize(&config.why3find)
@@ -807,9 +824,25 @@ pub fn replay(config: Config) -> Result<Report, ReplayError> {
         report: Report::default(),
         runs: 0,
         rerun: None,
+        done: false,
     };
     let result = replay.run();
     let _ = fs::remove_dir_all(&tmp);
     result?;
-    Ok(replay.finish())
+    let done = replay.done;
+    let (report, bridge) = replay.finish();
+    let status = bridge.wait()?;
+    if !done {
+        return Err(ReplayError::Incomplete(format!(
+            "why3find ended ({status}) before it had gone through the proof files; {} Goal entries were read",
+            report.entries.len()
+        )));
+    }
+    if status.code().is_none() {
+        return Err(ReplayError::Incomplete(format!("why3find was ended from outside ({status})")));
+    }
+    if report.entries.is_empty() {
+        return Err(ReplayError::Incomplete("the proof files of the arguments have no Goal entry".to_string()));
+    }
+    Ok(report)
 }

@@ -2,7 +2,10 @@
 //! Verdicts of the proof files on this machine (design C17, R7.6).
 //!
 //! Exit status: 0 when every proof-labelled Verdict is confirmed, 1 when
-//! one is not, 3 when one is contradicted, 2 for a usage or setup error.
+//! one is not, 3 when one is contradicted, 2 for a usage or setup error,
+//! and 2 as well when why3find did not go through the proof files to
+//! their end or they have no Goal entry: then nothing is reported as
+//! confirmed.
 //!
 //! The report is one line per Goal entry on the standard output, starting
 //! with the replay outcome (`confirmed`, `timed-out`, `unknown`,

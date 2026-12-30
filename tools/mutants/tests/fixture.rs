@@ -66,12 +66,21 @@ fn targets(functions: &[&str], crate_threshold: Option<f64>) -> String {
     text
 }
 
+/// The text of the line that a mutant changes, as an exclusion names it:
+/// the entry has no line number.
+fn code_of(mutant: &Mutant) -> String {
+    let source = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixture").join(FILE)).unwrap();
+    source.lines().nth(mutant.line as usize - 1).unwrap().trim().to_string()
+}
+
 fn exclusion(mutant: &Mutant, diff: &str, harness: &str) -> String {
     format!(
-        "[[exclusion]]\nfile = \"{FILE}\"\nline = {}\nmutant = \"{}\"\nreason = \"the mutant computes the same function\"\n\
+        "[[exclusion]]\nfile = \"{FILE}\"\nfunction = \"{}\"\nmutant = \"{}\"\ncode = \"{}\"\nreason = \"the mutant computes the same function\"\n\
          artifact = \"the Kani harness {harness}, for all pairs of u8\"\n\n\
          [exclusion.kani]\ndiff = \"{diff}\"\npackage = \"fixture\"\nharness = \"{harness}\"\n",
-        mutant.line, mutant.description
+        mutant.function,
+        mutant.description,
+        code_of(mutant)
     )
 }
 

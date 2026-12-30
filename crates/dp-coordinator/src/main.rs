@@ -22,6 +22,8 @@ const USAGE: &str = "usage:
       [--silence-seconds S]   a Worker that is silent for longer is lost
       [--front-end-silence-seconds S]   the same for a Front_End
       [--beat-seconds S] [--retries N] [--trace FILE] [--state FILE]
+      [--first-message-seconds S]   a connection that has sent nothing for
+                                    longer is closed
       [--with-parent yes]   stop when the process that started it is gone
   The operator's commands are those of dp-operator.";
 
@@ -106,6 +108,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if options.contains_key("--first-message-seconds") {
+        shell.set_first_message_wait(seconds("--first-message-seconds", 30.0));
+    }
     eprintln!("dp-coordinator: listening on {bound}");
     // For tests and scripts: a Coordinator whose parent process is gone
     // stops, so an aborted test leaves nothing running.
